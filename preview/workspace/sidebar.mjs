@@ -1,4 +1,4 @@
-import { DEFAULT_CONTAINER, projectTabs, isBlank, domainOf } from './core.mjs'
+import { DEFAULT_CONTAINER, projectTabs, isBlank, domainOf, isManagementPage } from './core.mjs'
 const shell = document.getElementById('workspace-shell')
 const classic = document.getElementById('root_container')
 const win = await browser.windows.getCurrent()
@@ -147,7 +147,7 @@ function init() {
       ['Move to workspace…', () => offerTransfer({tabIds:ids})], ['Copy links as Markdown',()=>copyMarkdown({tabIds:ids})]]
     if (n === 1) {
       items.push(['New child tab',()=>run('newTab',{parentId:tab.id})])
-      if(tab.bookmarkId)items.push(['Reset to original bookmark URL',()=>run('resetBookmark',{tabId:tab.id})],['Detach live tab from bookmark',()=>run('detach',{tabId:tab.id})])
+      if(tab.bookmarkId)items.push(['Reset to original bookmark URL',()=>run('resetBookmark',{tabId:tab.id})],['Remove bookmark (keep tab)',()=>run('removeLiveBookmark',{tabId:tab.id})],['Detach live tab from bookmark',()=>run('detach',{tabId:tab.id})])
       const domain=domainOf(tab.url)
       if(domain) {
         const existing=(state.domainRoutes??[]).find(r=>r.domain===domain&&r.containerId===state.workspace.containerId)
@@ -217,14 +217,14 @@ function init() {
     selected = new Set([...selected].filter(id=>validIds.has(id)))
     visibleOrder = []
     const identityName = id => identities.find(i => i.cookieStoreId === id)?.name ?? (id === DEFAULT_CONTAINER ? 'Default identity' : 'Missing identity')
-    const scrolls = Object.fromEntries([...shell.querySelectorAll('.ws-scroll')].map(e => [e.id,e.scrollTop]))
+    const scrollTop = shell.querySelector('.ws-content')?.scrollTop ?? 0
     shell.classList.toggle('ws-shelf-collapsed', !ws.bookmarksVisible)
     const contents = []
     const identityChoices = [{cookieStoreId:DEFAULT_CONTAINER,name:'Default identity'},...identities]
     const footer = h('footer','ws-footer')
     const identity = btn(identityName(ws.containerId), 'Change workspace identity', e=>{
       const items = identityChoices.map(i=>[`${i.cookieStoreId===ws.containerId?'✓ ':''}${i.name}`,()=>{
-        if(i.cookieStoreId!==ws.containerId || tabs.some(t=>t.cookieStoreId!==i.cookieStoreId)) {pendingIdentity={containerId:i.cookieStoreId,nameLabel:i.name};render()}
+        if(i.cookieStoreId!==ws.containerId || tabs.some(t=>t.cookieStoreId!==i.cookieStoreId&&!isManagementPage(t.url))) {pendingIdentity={containerId:i.cookieStoreId,nameLabel:i.name};render()}
       }])
       items.push(['Create identity…',()=>{pendingIdentity={create:true};render()}])
       contextMenu(e,items)
@@ -264,7 +264,7 @@ function init() {
     }
     if(pendingIdentity) {
       const panel=h('section','ws-confirm-delete')
-      panel.append(h('p','', 'Change identity? Tabs using another container will be reopened. Their page state and back/forward history may be lost.'))
+      panel.append(h('p','', 'Change identity? Web tabs in another container will reopen and may lose page state and history. Firefox management pages stay in their original identity.'))
       const actions=h('div','ws-line')
       if(pendingIdentity.create) panel.append(field('Create and switch','',name=>{pendingIdentity=null;run('changeIdentity',{name})},'Identity name'))
       else actions.append(btn('Switch to '+pendingIdentity.nameLabel,'Confirm identity change',()=>{const {containerId}=pendingIdentity;pendingIdentity=null;run('changeIdentity',{containerId})},'ws-primary'))
@@ -291,8 +291,23 @@ function init() {
       actions.append(btn('Cancel','Cancel deletion',()=>{deleteTarget=null;render()}),btn('Delete permanently','Confirm permanent workspace deletion',async()=>{const target=deleteTarget;deleteTarget=null;render();await run('deleteWorkspace',{workspaceId:target,confirmed:true})},'ws-danger'))
       panel.append(actions);contents.push(panel)
     }
-    const wrong = tabs.filter(t => t.cookieStoreId !== ws.containerId)
-    if (wrong.length) contents.push(h('p', 'ws-warning', `${wrong.length} tab(s) use another identity. They are not silently reopened.`))
+    const wrong = tabs.filter(t => t.cookieStoreId !== ws.containerId && !isManagementPage(t.url))
+    if (wrong.length) contents.push(h('p', 'ws-warning', `${wrong.length} tab(s) use another identity. Change identity again to migrate them.`))
+    // Only mismatched rows get an indicator. Do not imply that the container
+    // default is the actual identity of a preserved native management page.
+    const markIdentity = (row, tab) => {
+      if (!tab || tab.cookieStoreId === ws.containerId) return
+      const mark = h('span', 'ws-identity-mismatch', '!')
+      mark.title = `Actual identity: ${identityName(tab.cookieStoreId)}. This tab does not use the workspace identity.`
+      mark.setAttribute('aria-label', mark.title); row.append(mark)
+    }
+    const folderIcon = (expanded) => {
+      const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg')
+      svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true'); svg.setAttribute('class', 'ws-folder-icon')
+      const path = document.createElementNS(ns, 'path')
+      path.setAttribute('d', expanded ? 'M3 7V5a2 2 0 0 1 2-2h5l3 3h7a2 2 0 0 1 2 2v1h-5a2 2 0 0 0-1.8 1.2L12 18H4a1 1 0 0 1-1-1V7Zm1 13h15a2 2 0 0 0 1.9-1.3l2.3-6.1a1 1 0 0 0-.9-1.4h-5.4l-3.1 7.4a2 2 0 0 1-1.9 1.4H4Z' : 'M3 5a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5Z')
+      path.setAttribute('fill', 'currentColor'); svg.append(path); return svg
+    }
     const setup = ws.fresh && !tabs.some(t => !emptyUrl(t.url)) && !root.children?.length
     if ((setup && !tabs.some(t=>t.url===setupUrl)) || launcher) {
       const section = h('section', 'ws-launcher')
@@ -354,7 +369,7 @@ function init() {
       } else row.append(h('span', 'ws-icon', t.discarded ? '○' : '◇'))
       const main = btn(t.title || t.url || 'New tab', t.url || 'New tab', e => selectTab(e,t,()=>run('activate', { tabId:t.id, ...(t.bookmarkId ? {bookmarkId:t.bookmarkId} : {}) })), 'ws-main')
       if (t.active) main.setAttribute('aria-current','page')
-      main.draggable = true; row.append(main)
+      main.draggable = true; row.append(main); markIdentity(row, t)
       dropOn(row, item => { if (item.kind === 'tab' && (item.ids?.length ?? 1) === 1 && item.id!==t.id) run('moveTab', {tabId:item.id,parentId:t.id}) })
       host.append(row)
       if (!t.folded) children.forEach((child,i) => renderTab(child, [...path,i < children.length-1], host, seen))
@@ -381,7 +396,9 @@ function init() {
         // Explicitly draggable title avoids native text/selection drag taking
         // precedence when the drag starts on a button in Firefox.
         folderTitle.draggable = true
-        row.append(btn(expanded?'▾':'▸', 'Toggle folder', () => run('expand',{bookmarkId:b.id}), 'ws-tree-control'), folderTitle)
+        const folderToggle = btn('', 'Toggle folder', () => run('expand',{bookmarkId:b.id}), 'ws-tree-control ws-folder-toggle')
+        folderToggle.setAttribute('aria-expanded', String(expanded)); folderToggle.append(folderIcon(expanded))
+        row.append(folderToggle, folderTitle)
         row.addEventListener('contextmenu',e=>contextMenu(e,[['Create nested folder…',()=>folderForm(b.id)],['Turn into new workspace',()=>offerTransfer({folderId:b.id,newOnly:true})],['Move folder to workspace…',()=>offerTransfer({folderId:b.id})],['Copy folder links as Markdown',()=>copyMarkdown({bookmarkId:b.id})]]))
         dropOn(row, item => saveDrop(item,b.id))
         host.append(row)
@@ -395,7 +412,7 @@ function init() {
         // the open-bookmark command (which may need to navigate a new tab).
         const main = btn(b.title || b.url,b.url,e=>t?selectTab(e,t,()=>run('activate',{tabId:t.id,bookmarkId:b.id})):run('openBookmark',{bookmarkId:b.id}),'ws-main')
         if (t?.active) main.setAttribute('aria-current','page')
-        row.append(main)
+        row.append(main); markIdentity(row, t)
         if(!t)row.addEventListener('contextmenu',e=>contextMenu(e,[['Copy link as Markdown',()=>copyMarkdown({bookmarkId:b.id})]]))
         main.draggable = true
         host.append(row)
@@ -403,24 +420,17 @@ function init() {
       }
     }
     if (ws.bookmarksVisible) {
-      const list = h('div','ws-scroll ws-bookmarks'); list.id='workspace-bookmarks'
+      const list = h('div','ws-bookmarks'); list.id='workspace-bookmarks'
       dropOn(list, item=>saveDrop(item,root.id))
       list.addEventListener('contextmenu', e=>{if(!e.target.closest('.ws-line'))contextMenu(e,[['New bookmark folder…',()=>folderForm(root.id)],['Hide bookmarks',()=>run('toggle')]])})
       for (const b of (root.children??[]).filter(visibleBookmark)) renderBookmark(b,[],list)
       if (!list.childElementCount) list.append(h('p','ws-note','Drag tabs here to save them.'))
       contents.push(list)
-      const divider = h('div','ws-divider'); divider.setAttribute('role','separator'); divider.setAttribute('aria-label','Resize bookmark section'); divider.setAttribute('aria-orientation','horizontal'); divider.tabIndex=0
-      let ratio = Number(sessionStorage.getItem(`workspace-shelf:${ws.id}`))
-      list.style.flexBasis = ratio ? `${ratio*100}%` : 'auto'
-      if (!ratio) list.style.maxHeight = '40%'
-      const resize = next => { ratio = Math.max(.08,Math.min(.7,next)); list.style.maxHeight='70%'; list.style.flexBasis=`${ratio*100}%`; sessionStorage.setItem(`workspace-shelf:${ws.id}`,String(ratio)) }
-      divider.addEventListener('pointerdown',e=>{divider.setPointerCapture(e.pointerId);e.preventDefault()})
-      divider.addEventListener('pointermove',e=>{if(divider.hasPointerCapture(e.pointerId))resize((e.clientY-list.getBoundingClientRect().top)/shell.clientHeight)})
-      divider.addEventListener('keydown',e=>{if(e.key==='ArrowUp'||e.key==='ArrowDown'){e.preventDefault();resize((ratio || list.clientHeight/shell.clientHeight)+(e.key==='ArrowUp'?-.05:.05))}})
+      const divider = h('div','ws-divider'); divider.setAttribute('role','separator'); divider.setAttribute('aria-label','Bookmarks and tabs'); divider.setAttribute('aria-orientation','horizontal')
       contents.push(divider)
     }
     // If a folder is folded, an attached tab is still reachable via its bookmark path.
-    const tabList = h('div','ws-scroll ws-tabs'); tabList.id='workspace-tabs'
+    const tabList = h('div','ws-tabs'); tabList.id='workspace-tabs'
     // Keep the active bookmark as the first row of the same scrolling list.
     // No separate fixed strip, search box or section heading when collapsed.
     if (!ws.bookmarksVisible && active?.bookmarkId) renderTab(active,[],tabList)
@@ -428,11 +438,20 @@ function init() {
     const detach = item => { if(item.kind==='bookmark'&&item.tabId)run('detach',{tabId:item.tabId}); else if(item.kind==='tab'&&(item.ids?.length??1)===1)run('moveTab',{tabId:item.id,parentId:null}) }
     dropOn(tabList,detach)
     tabList.addEventListener('contextmenu',e=>{if(!e.target.closest('.ws-line'))manage(e)})
-    contents.push(tabList,footer)
-    shell.replaceChildren(...contents)
-    for (const el of shell.querySelectorAll('.ws-scroll')) el.scrollTop = scrolls[el.id]??0
+    contents.push(tabList)
+    const pane = h('div','ws-content ws-scroll'); pane.id = 'workspace-content'
+    pane.append(...contents); shell.replaceChildren(pane,footer)
+    pane.scrollTop = scrollTop
     updateSelection()
   }
+  // Block zoom gestures inside the Arcbery document only. Do not change
+  // Firefox's webpage zoom settings or install global browser shortcuts.
+  const blockWheelZoom = e => { if (!classicMode && (e.ctrlKey || e.metaKey)) e.preventDefault() }
+  document.addEventListener('wheel', blockWheelZoom, { capture:true, passive:false })
+  document.addEventListener('keydown', e => {
+    if (!classicMode && (e.ctrlKey || e.metaKey) && !e.altKey &&
+        (['+','-','=','0'].includes(e.key) || ['NumpadAdd','NumpadSubtract'].includes(e.code))) e.preventDefault()
+  }, {capture:true})
   shell.addEventListener('dragend',clearDrag)
   document.addEventListener('pointerdown', e=>{if(menu&&!menu.contains(e.target))closeMenu()})
   document.addEventListener('keydown', e=>{if(e.key==='Escape'&&menu){e.preventDefault();closeMenu();return}})

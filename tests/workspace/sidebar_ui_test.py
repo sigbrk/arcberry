@@ -77,7 +77,11 @@ with sync_playwright() as p:
     assert page.locator('.ws-tree-elbow').count() >= 5
     assert page.locator('.ws-tree-trunk').count() >= 2
     assert page.locator('.ws-tree-stem').count() >= 3
-    print('PASS: minimal layout, larger rows, tree guides')
+    assert page.locator('.ws-folder-icon').count() == 2
+    assert page.locator('.ws-folder-icon').first.evaluate('(e)=>e.getBoundingClientRect().width') == 20
+    assert page.locator('.ws-folder-toggle[aria-expanded="true"]').count() == 2
+    assert page.locator('.ws-divider').evaluate('(e)=>e.getBoundingClientRect().height') >= 3
+    print('PASS: minimal layout, larger rows, tree guides, prominent folder icons and divider')
     page.locator('.ws-bookmark .ws-main').filter(has_text='Docs').click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='activate')")
     assert page.evaluate('harness.calls.at(-1).arg') == {'tabId':3,'bookmarkId':'b2'}
@@ -143,5 +147,32 @@ with sync_playwright() as p:
     page.get_by_role('menuitem',name='Route ordinary.example here').click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='routeDomain'&&c.arg.url==='https://ordinary.example/')")
     print('PASS: domain routing menu')
+    page.locator('[data-bookmark-id="b2"] .ws-main').click(button='right')
+    page.get_by_role('menuitem',name='Remove bookmark (keep tab)').click()
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='removeLiveBookmark'&&c.arg.tabId===3)")
+    print('PASS: remove-bookmark context action')
+    # Populate a shelf and ordinary tree each larger than the viewport. Both
+    # must flow within the same scrolling surface, without section scrollbars.
+    page.evaluate('''()=>{for(let i=0;i<45;i++)harness.state.root.children.push({id:'long-b'+i,title:'Bookmark '+i,url:'https://b.example/'+i});for(let i=0;i<30;i++)harness.state.tabs.push({id:100+i,title:'Tab '+i,url:'https://t.example/'+i,active:false,cookieStoreId:'firefox-default',parentId:null,folded:false});harness.emit()}''')
+    page.wait_for_function("document.querySelectorAll('#workspace-tabs .ws-tab').length>=32")
+    assert page.locator('.ws-scroll').count() == 1
+    assert page.locator('#workspace-content').evaluate('(e)=>e.scrollHeight>e.clientHeight')
+    assert page.locator('#workspace-bookmarks').evaluate('(e)=>getComputedStyle(e).overflowY') == 'visible'
+    assert page.locator('#workspace-tabs').evaluate('(e)=>getComputedStyle(e).overflowY') == 'visible'
+    footer_y = page.locator('.ws-footer').bounding_box()['y']
+    page.locator('#workspace-content').evaluate('(e)=>e.scrollTop=e.scrollHeight')
+    assert page.locator('[data-tab-id="129"]').is_visible()
+    assert page.locator('[data-tab-id="129"]').bounding_box()['y'] < footer_y
+    assert page.locator('.ws-footer').bounding_box()['y'] == footer_y
+    assert page.locator('#workspace-bookmarks').bounding_box()['y'] < 0
+    print('PASS: bookmark and tab rows share one scroll pane, footer stays fixed')
+    # Normal scrolling remains available; only modified wheel/pinch and zoom
+    # keystrokes dispatched inside the extension document are cancelled.
+    assert page.evaluate('''()=>{const el=document.querySelector('#workspace-content');const wheel=opts=>!el.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,deltaY:10,...opts}));const key=opts=>!el.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,...opts}));return wheel({ctrlKey:true})&&wheel({metaKey:true})&&!wheel({})&&key({metaKey:true,key:'+'})&&key({ctrlKey:true,key:'-'})&&!key({metaKey:true,key:'d'})}''')
+    print('PASS: sidebar zoom events cancelled without disabling normal scroll or bookmark shortcut')
+    page.evaluate("()=>{harness.state.tabs.find(t=>t.id===2).cookieStoreId='firefox-container-1';harness.emit()}")
+    page.wait_for_function("document.querySelector('[data-tab-id=\"2\"] .ws-identity-mismatch')!==null")
+    assert 'Work' in page.locator('[data-tab-id="2"] .ws-identity-mismatch').get_attribute('title')
+    print('PASS: preserved management page displays its actual identity')
     assert not errors,errors
     browser.close()
