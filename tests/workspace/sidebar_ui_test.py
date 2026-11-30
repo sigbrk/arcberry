@@ -239,6 +239,67 @@ with sync_playwright() as p:
     page.get_by_role('menuitem',name='Remove bookmark (keep tab)').click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='removeLiveBookmark'&&c.arg.tabId===3)")
     print('PASS: remove-bookmark context action')
+    # Mixed selections: first Shift-click is selection-only, even on a folder.
+    nested = page.locator('[data-bookmark-id="nested"]')
+    nested.locator('.ws-main').focus(); page.keyboard.press('Escape')
+    before = page.evaluate('harness.calls.length')
+    expanded = nested.locator('.ws-folder-toggle').get_attribute('aria-expanded')
+    nested.locator('.ws-main').click(modifiers=['Shift'])
+    assert nested.get_attribute('aria-selected') == 'true'
+    assert nested.locator('.ws-folder-toggle').get_attribute('aria-expanded') == expanded
+    assert page.evaluate('harness.calls.length') == before
+    page.locator('[data-bookmark-id="root-b"] .ws-main').click(modifiers=['Meta'])
+    page.locator('[data-tab-id="1"] .ws-main').click(modifiers=['Meta'])
+    assert page.locator('[aria-selected="true"]').count() == 3
+    nested.locator('.ws-main').click(button='right')
+    page.get_by_role('menuitem',name='Create new folder (3 items)…').click()
+    page.get_by_placeholder('New bookmark folder name').fill('Mixed folder')
+    page.get_by_placeholder('New bookmark folder name').press('Enter')
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='groupTabs'&&c.arg.name==='Mixed folder')")
+    args = page.evaluate("harness.calls.filter(c=>c.workspaceAction==='groupTabs').at(-1).arg")
+    assert set(args['bookmarkIds']) == {'nested','root-b'} and args['tabIds'] == [1], args
+    print('PASS: first Shift-click selects folder without opening, mixed selection groups folders/bookmarks/tabs')
+    # Range selection across different row types must not navigate.
+    nested.locator('.ws-main').focus(); page.keyboard.press('Escape')
+    nested.locator('.ws-main').click(modifiers=['Shift'])
+    page.locator('[data-bookmark-id="root-b"] .ws-main').click(modifiers=['Shift'])
+    assert nested.get_attribute('aria-selected') == 'true'
+    assert page.locator('[data-bookmark-id="b2"]').get_attribute('aria-selected') == 'true'
+    assert page.locator('[data-bookmark-id="root-b"]').get_attribute('aria-selected') == 'true'
+    page.locator('[data-bookmark-id="root-b"] .ws-main').click(button='right')
+    page.get_by_role('menuitem',name='Move to workspace…').click()
+    page.get_by_role('button',name='Confirm workspace transfer').click()
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='transfer'&&c.arg.bookmarkIds?.includes('nested'))")
+    print('PASS: mixed range selection transfers selected folder and visible rows')
+    # Hover delete is reversible and reserves the same width as ordinary tabs.
+    page.mouse.move(0,0)
+    parent = page.locator('[data-bookmark-id="folder"]')
+    folder_delete = parent.locator('.ws-folder-delete')
+    assert folder_delete.evaluate('(e)=>getComputedStyle(e).opacity') == '0'
+    width = parent.locator('.ws-main').bounding_box()['width']
+    parent.hover()
+    assert folder_delete.evaluate('(e)=>getComputedStyle(e).opacity') == '1'
+    assert parent.locator('.ws-main').bounding_box()['width'] == width
+    folder_delete.click()
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='deleteFolder'&&c.arg.folderId==='folder')")
+    page.get_by_role('button',name='Undo folder deletion').wait_for()
+    page.get_by_role('button',name='Undo folder deletion').click()
+    page.wait_for_function("harness.calls.at(-1).workspaceAction==='undo'")
+    print('PASS: hover-only folder delete and accessible Undo button')
+    for modifier in ['Meta','Control']:
+        before = page.evaluate("harness.calls.filter(c=>c.workspaceAction==='undo').length")
+        parent.locator('.ws-main').focus()
+        page.keyboard.press(modifier+'+z')
+        page.wait_for_function("harness.calls.filter(c=>c.workspaceAction==='undo').length>"+str(before))
+    page.locator('.ws-identity').click(button='right')
+    page.get_by_role('menuitem',name='Rename workspace…').click()
+    rename = page.get_by_placeholder('Workspace name'); rename.fill('Editing')
+    before = page.evaluate("harness.calls.filter(c=>c.workspaceAction==='undo').length")
+    rename.press('Control+z'); rename.press('Meta+z')
+    page.wait_for_timeout(120)
+    assert page.evaluate("harness.calls.filter(c=>c.workspaceAction==='undo').length") == before
+    rename.press('Escape')
+    print('PASS: Cmd/Ctrl+Z undo in sidebar, text-input undo unaffected')
     # Populate a shelf and ordinary tree each larger than the viewport. Both
     # must flow within the same scrolling surface, without section scrollbars.
     page.evaluate('''()=>{for(let i=0;i<45;i++)harness.state.root.children.push({id:'long-b'+i,title:'Bookmark '+i,url:'https://b.example/'+i});for(let i=0;i<30;i++)harness.state.tabs.push({id:100+i,title:'Tab '+i,url:'https://t.example/'+i,active:false,cookieStoreId:'firefox-default',parentId:null,folded:false});harness.emit()}''')

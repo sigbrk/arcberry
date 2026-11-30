@@ -141,3 +141,7 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 .ws-line.ws-active-branch .ws-folder-toggle { color: light-dark(#416da9,#b5d0ff); }
 .ws-launcher-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .ws-launcher-head .ws-section-label { margin: 0; }
+
+/* Folder deletion uses the same reserved hover target as tab closure. */
+#workspace-shell .ws-folder-delete:hover { color: light-dark(#a62e19,#ffb6a6); }
+#workspace-shell .ws-undo-toast { margin-inline-start:auto; color:var(--ws-muted); font-size:12px; padding:3px 6px; }
