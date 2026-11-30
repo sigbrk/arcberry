@@ -266,28 +266,45 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     await api.tabs.update(tab.id, { active: true })
     ws.fresh = false; await closeHidden(id, ws)
   }
-  async function saveTabs(id, ws, tabIds, parentId, folderName) {
+  function bookmarkSelection(ws, nodes, bookmarkIds, { allowRoot = false } = {}) {
+    const chosen = [...new Set(bookmarkIds)].map(bid => nodes.get(bid))
+    if (chosen.some(n => !n || (!allowRoot && n.id === ws.folderId) || n.type === 'separator')) {
+      throw Error('Choose bookmarks or folders in this workspace.')
+    }
+    const branches = chosen.map(node => ({ node, branch: flattenBookmarks(node) }))
+    const roots = branches.filter(a => !branches.some(b => b !== a && b.branch.has(a.node.id)))
+    const branch = new Map(roots.flatMap(r => [...r.branch]))
+    if (Object.values(registry.workspaces).some(w => w.id !== ws.id && branch.has(w.folderId))) {
+      throw Error('Folder contains another workspace.')
+    }
+    return { roots: roots.map(r => r.node), branch }
+  }
+  async function saveTabs(id, ws, tabIds, parentId, folderName, bookmarkIds = []) {
     const tabs = await tabsFor(id, ws), ids = new Set(tabIds)
     const selected = tabs.filter(t => ids.has(t.id))
-    if (!ids.size || selected.length !== ids.size || selected.some(t =>
+    if ((!ids.size && !bookmarkIds.length) || selected.length !== ids.size || selected.some(t =>
       !matchesIdentity(t, ws.containerId) || !t.url || emptyUrl(t.url))) {
       throw Error('Select nonblank tabs in this workspace identity.')
     }
     const { nodes } = await treeFor(ws)
     const parent = nodes.get(parentId ?? ws.folderId)
     if (!parent || parent.url || parent.type === 'separator') throw Error('Choose a workspace folder.')
+    const { roots, branch } = bookmarkSelection(ws, nodes, bookmarkIds)
+    if (branch.has(parent.id)) throw Error('Cannot move a folder into itself or its descendants.')
     const title = folderName === undefined ? null : String(folderName).trim()
     if (title === '') throw Error('Enter a folder name.')
     // Validate the entire selection before creating anything. Use the saved URL
     // of attached tabs, not the page they have since navigated to.
     const plans = [], seenUrls = new Set(), seenBookmarks = new Set()
     for (const tab of selected) {
+      // A selected folder already includes its saved descendants, including live bookmarks.
+      if (branch.has(tab.bookmarkId)) continue
       const attached = tab.bookmarkId ? nodes.get(tab.bookmarkId) : null
       const url = attached?.url ?? tab.url
       if (seenUrls.has(url)) throw Error('Selected tabs have duplicate bookmark URLs. Select one per URL.')
       seenUrls.add(url)
       const existing = attached ?? (title === null ? parent.children?.find(b => b.url === url) : null)
-      if (existing && (seenBookmarks.has(existing.id) || tabs.some(t => t.bookmarkId === existing.id && t.id !== tab.id))) {
+      if (existing && (branch.has(existing.id) || seenBookmarks.has(existing.id) || tabs.some(t => t.bookmarkId === existing.id && t.id !== tab.id))) {
         throw Error('A selected URL already has another live bookmark tab in this folder.')
       }
       if (existing) seenBookmarks.add(existing.id)
@@ -301,6 +318,13 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         dest = await api.bookmarks.create({ parentId: parent.id, title })
         undo.push(() => api.bookmarks.remove(dest.id))
       }
+      for (const node of roots) {
+        if (node.parentId === dest.id) continue
+        const previous = { parentId: node.parentId, ...(Number.isInteger(node.index) ? {index:node.index} : {}) }
+        undo.push(() => api.bookmarks.move(node.id, previous))
+        await api.bookmarks.move(node.id, { parentId: dest.id })
+        if ((await api.bookmarks.get(node.id))[0]?.parentId !== dest.id) throw Error('Firefox did not move the bookmark.')
+      }
       for (const { tab, existing, oldBinding } of plans) {
         let bookmark = existing
         if (!bookmark) {
@@ -309,8 +333,9 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         } else if (bookmark.parentId !== dest.id) {
           const bid = bookmark.id, previous = { parentId: bookmark.parentId }
           if (Number.isInteger(bookmark.index)) previous.index = bookmark.index
-          await api.bookmarks.move(bid, { parentId: dest.id })
           undo.push(() => api.bookmarks.move(bid, previous))
+          await api.bookmarks.move(bid, { parentId: dest.id })
+          if ((await api.bookmarks.get(bid))[0]?.parentId !== dest.id) throw Error('Firefox did not move the bookmark.')
         }
         await api.sessions.setTabValue(tab.id, TAB_KEY, { workspaceId: ws.id, bookmarkId: bookmark.id })
         undo.push(() => oldBinding ? api.sessions.setTabValue(tab.id, TAB_KEY, oldBinding) : api.sessions.removeTabValue(tab.id, TAB_KEY))
@@ -324,6 +349,46 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     ws.bookmarksVisible = true; ws.fresh = false
     ws.expanded = [...new Set([...ws.expanded, dest.id, parent.id])]
     trees.delete(ws.id)
+  }
+  async function deleteFolder(id, ws, folderId) {
+    // Soft-delete by moving native IDs outside all workspace roots. This keeps
+    // even deeply nested bookmarks recoverable after an extension restart.
+    trees.delete(ws.id)
+    const { nodes } = await treeFor(ws), folder = nodes.get(folderId)
+    if (!folder || folder.url || folder.type === 'separator' || folder.id === ws.folderId) throw Error('Choose a nested workspace folder.')
+    const { branch } = bookmarkSelection(ws, nodes, [folderId])
+    let trash = registry.deletedFoldersId ? await getNode(registry.deletedFoldersId) : null
+    if (!trash || trash.url || trash.parentId !== 'unfiled_____' || trash.id === registry.rootId ||
+        Object.values(registry.workspaces).some(w => w.folderId === trash.id)) {
+      trash = await api.bookmarks.create({parentId:'unfiled_____', title:'Arcbery — Deleted folders'})
+      registry.deletedFoldersId = trash.id; await save()
+    }
+    if(nodes.has(trash.id)) throw Error('Deleted-folders location overlaps this workspace.')
+    const previous = {parentId:folder.parentId,...(Number.isInteger(folder.index)?{index:folder.index}:{})}
+    const expanded = ws.expanded.filter(bid => branch.has(bid))
+    // Preserve raw tab bindings while the folder is in trash; validBinding
+    // ignores IDs outside the workspace, so the tabs appear as ordinary tabs.
+    // On undo only unchanged bindings can reattach, never overwrite new ones.
+    await api.bookmarks.move(folder.id,{parentId:trash.id})
+    const moved = (await api.bookmarks.get(folder.id))[0]
+    if (moved?.parentId !== trash.id) throw Error('Firefox did not remove the folder from this workspace.')
+    trees.delete(ws.id)
+    ws.expanded = ws.expanded.filter(bid => !branch.has(bid))
+    pushUndo({kind:'deleteFolder',source:ws.id,folderId,trashId:trash.id,previous,expanded})
+  }
+  async function undoFolderDeletion(ws, entry) {
+    trees.delete(ws.id)
+    const { nodes } = await treeFor(ws)
+    const parent = nodes.get(entry.previous.parentId), folder = await getNode(entry.folderId)
+    if (!parent || parent.url || parent.type === 'separator') throw Error('Original folder location no longer exists. Recover it from Other Bookmarks → Arcbery — Deleted folders.')
+    if (!folder || folder.parentId !== entry.trashId) throw Error('Deleted folder has already been moved or removed.')
+    const branch = flattenBookmarks((await api.bookmarks.getSubTree(folder.id))[0])
+    if (Object.values(registry.workspaces).some(w=>branch.has(w.folderId))) throw Error('Deleted folder contains a workspace; undo refused.')
+    await api.bookmarks.move(folder.id,entry.previous)
+    if ((await api.bookmarks.get(folder.id))[0]?.parentId !== parent.id) throw Error('Firefox did not restore the folder.')
+    trees.delete(ws.id)
+    ws.expanded = [...new Set([...ws.expanded,...entry.expanded,parent.id])]
+    ws.bookmarksVisible = true
   }
   async function removeLiveBookmark(ws, tab) {
     const {nodes} = await treeFor(ws)
@@ -553,9 +618,10 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     if (arg.folderId && (!folder || (folder.id === ws.folderId && !reverse?.promoted) || folder.url || folder.type === 'separator')) throw Error('Choose a bookmark folder in this workspace.')
     const bookmark = arg.bookmarkId ? nodes.get(arg.bookmarkId) : null
     if (arg.bookmarkId && (!bookmark?.url || folder)) throw Error('Choose a saved bookmark in this workspace.')
-    const branch = folder ? flattenBookmarks(folder) : bookmark ? flattenBookmarks(bookmark) : null
-    if (branch && Object.values(registry.workspaces).some(w => w.id !== ws.id && branch.has(w.folderId))) throw Error('Folder contains another workspace.')
-    const ids = new Set(branch ? source.filter(t => t.bookmarkId && branch.has(t.bookmarkId)).map(t=>t.id) : arg.tabIds ?? [])
+    const explicitIds = [...(arg.bookmarkIds ?? []), ...(folder ? [folder.id] : []), ...(bookmark ? [bookmark.id] : [])]
+    const explicit = bookmarkSelection(ws, nodes, explicitIds, {allowRoot: !!reverse?.promoted})
+    const branch = explicit.roots.length ? explicit.branch : null
+    const ids = new Set([...(arg.tabIds ?? []), ...(branch ? source.filter(t => t.bookmarkId && branch.has(t.bookmarkId)).map(t=>t.id) : [])])
     if (branch) {
       // Include ordinary descendants of the folder's live bookmarks, but not
       // bookmarks belonging to an unrelated folder.
@@ -591,7 +657,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     }
     // Move native bookmark nodes (not copies). Keep bookmark IDs and URLs.
     const destRoot = await folderFor(dest)
-    const movingNodes = folder ? [folder] : bookmark ? [bookmark] : selected.filter(t=>t.bookmarkId).map(t=>nodes.get(t.bookmarkId))
+    const movingNodes = [...explicit.roots, ...selected.filter(t=>t.bookmarkId && !branch?.has(t.bookmarkId)).map(t=>nodes.get(t.bookmarkId))]
     const sourceRootNode = (await api.bookmarks.getSubTree(ws.folderId))[0]
     const destRootNode = (await api.bookmarks.getSubTree(destRoot))[0]
     const sourceNodes = flattenBookmarks(sourceRootNode), destinationNodes = flattenBookmarks(destRootNode)
@@ -634,7 +700,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       }
       // For a folder promoted into a new workspace, use that folder itself as
       // the workspace root. Existing destinations receive it as a nested folder.
-      promoted = !!folder && !arg.workspaceId
+      promoted = !!folder && !arg.workspaceId && movingNodes.length === 1 && !(arg.tabIds?.length) && explicit.roots.length === 1
       for (const node of movingNodes) {
         const previous = {parentId:node.parentId}; if(Number.isInteger(node.index))previous.index=node.index
         const prior = reverse?.nodes.find(n=>n.id===node.id)
@@ -670,13 +736,13 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       }
       if (movingNodes.length) {
         dest.bookmarksVisible = true
-        if (folder) dest.expanded = [...new Set([...dest.expanded, ...ws.expanded.filter(x=>branch.has(x)),folder.id])]
+        if (branch) dest.expanded = [...new Set([...dest.expanded, ...ws.expanded.filter(x=>branch.has(x)), ...explicit.roots.filter(n=>!n.url).map(n=>n.id)])]
       }
       // Verify using fresh native subtrees, not possibly stale UI caches. A
       // successful move must have exactly one owning workspace, by native ID.
       const movedSource = flattenBookmarks((await api.bookmarks.getSubTree(ws.folderId))[0])
       const movedDest = flattenBookmarks((await api.bookmarks.getSubTree(dest.folderId))[0])
-      const movedIds = branch ? [...branch.keys()] : movingNodes.map(n=>n.id)
+      const movedIds = [...new Set([...(branch?.keys() ?? []), ...movingNodes.map(n=>n.id)])]
       if (movedIds.some(bid=>movedSource.has(bid) || !movedDest.has(bid))) {
         throw Error('Bookmark transfer could not be verified. Attempting rollback.')
       }
@@ -704,7 +770,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     if (promoted && !(await api.bookmarks.getChildren(destRoot)).length) await api.bookmarks.remove(destRoot).catch(warn)
     await capture(destId); await capture(id)
     if (!reverse && selected.every(t=>t.cookieStoreId===sourceContainer)) pushUndo({kind:'transfer',source:ws.id,dest:dest.id,
-      sourceContainer,destContainer, folderId:folder?.id, bookmarkId:bookmark?.id, promoted, nodes:originalNodes, trees:originalTrees,
+      sourceContainer,destContainer, folderId:folder?.id, bookmarkId:bookmark?.id, bookmarkIds:arg.bookmarkIds, promoted, nodes:originalNodes, trees:originalTrees,
       originalIds:selected.map(t=>t.id), moved:selected.map(t=>map.get(t.id)), branchIds:branch?[...branch.keys()]:[]})
     if (!autoRoute || selected.some(t=>t.active)) { await api.windows.update(destId,{focused:true}); lastFocused=destId }
     notifyRegistry()
@@ -717,7 +783,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const tabs = await tabsFor(destId,dest), {nodes} = await treeFor(dest)
     if (entry.moved.some(id=>!tabs.some(t=>t.id===id && t.cookieStoreId===dest.containerId))) throw Error('A transferred tab was closed or moved; undo refused.')
     if (entry.nodes.some(n=>!nodes.has(n.id))) throw Error('A transferred bookmark was removed; undo refused.')
-    await transfer(destId,dest,{workspaceId:source.id,folderId:entry.folderId,bookmarkId:entry.bookmarkId,tabIds:entry.moved},entry)
+    await transfer(destId,dest,{workspaceId:source.id,folderId:entry.folderId,bookmarkId:entry.bookmarkId,bookmarkIds:entry.bookmarkIds,tabIds:entry.moved},entry)
   }
   async function closeWithUndo(id, ws, ids) {
     const tabs = await tabsFor(id,ws), selected = tabs.filter(t=>ids.includes(t.id))
@@ -764,7 +830,11 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const entry = lastUndo(ws)
     if(!entry) throw Error('No Arcbery action to undo. Firefox’s native Undo Close Tab also remains available.')
     if(entry.kind==='transfer') await undoTransfer(entry)
-    else { await undoClose(id,ws,entry); await save(); await capture(id); notify(id) }
+    else {
+      if(entry.kind==='deleteFolder') await undoFolderDeletion(ws,entry)
+      else await undoClose(id,ws,entry)
+      await save(); await capture(id); notify(id)
+    }
     undoLog.splice(undoLog.indexOf(entry),1);notifyRegistry()
   }
   async function unloadIdle(now=Date.now()) {
@@ -852,8 +922,9 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         if(arg.bookmarkId!=null) {const node=nodes.get(arg.bookmarkId);if(!node)throw Error('Bookmark is outside workspace.');return {text:markdownLinks(node)}}
         const tabs=await tabsFor(id,ws), ids=new Set(arg.tabIds??[])
         const chosen=tabs.filter(t=>ids.has(t.id))
-        if(!chosen.length || chosen.length!==ids.size) throw Error('Choose tabs in this workspace.')
-        return {text:markdownLinks({children:chosen.map(t=>t.bookmarkId?nodes.get(t.bookmarkId):t)})}
+        if((!chosen.length && !arg.bookmarkIds?.length) || chosen.length!==ids.size) throw Error('Choose tabs or bookmarks in this workspace.')
+        const { roots, branch } = bookmarkSelection(ws, nodes, arg.bookmarkIds ?? [])
+        return {text:markdownLinks({children:[...roots, ...chosen.filter(t=>!branch.has(t.bookmarkId)).map(t=>t.bookmarkId?nodes.get(t.bookmarkId):t)]})}
       }
       case 'resetBookmark': {
         const t=await tabInWindow(arg.tabId), {nodes}=await treeFor(ws)
@@ -889,8 +960,9 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         await removeLiveBookmark(ws, tab); break
       }
       case 'saveTab': await saveTabs(id, ws, [arg.tabId], arg.parentId); break
-      case 'saveTabs': await saveTabs(id, ws, arg.tabIds ?? [], arg.parentId); break
-      case 'groupTabs': await saveTabs(id, ws, arg.tabIds ?? [], arg.parentId, arg.name ?? ''); break
+      case 'saveTabs': await saveTabs(id, ws, arg.tabIds ?? [], arg.parentId, undefined, arg.bookmarkIds ?? []); break
+      case 'groupTabs': await saveTabs(id, ws, arg.tabIds ?? [], arg.parentId, arg.name ?? '', arg.bookmarkIds ?? []); break
+      case 'deleteFolder': await deleteFolder(id, ws, arg.folderId); break
       case 'detach': await tabInWindow(arg.tabId); await api.sessions.removeTabValue(arg.tabId, TAB_KEY); break
       case 'activate': {
         const tab = await tabInWindow(arg.tabId)

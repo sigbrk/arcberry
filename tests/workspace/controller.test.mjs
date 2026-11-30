@@ -740,3 +740,94 @@ test('collapsing a parent bookmark folder preserves live descendants, nested dis
   assert.ok(s.workspace.expanded.includes(parent.id));assert.ok(s.workspace.expanded.includes(nested.id))
   assert.deepEqual(s.tabs.map(t=>t.id).sort(),ids)
 })
+
+test('group selected folders and tabs, without duplicating selected descendants or closing live tabs', async()=>{
+  const f=await fixture(), id=f.first.id, tab=(await f.state(id)).tabs[0]
+  await f.cmd(id,'groupTabs',{tabIds:[tab.id],name:'Old folder'})
+  let s=await f.state(id), folder=s.root.children[0], live=folder.children[0]
+  await f.cmd(id,'folder',{name:'Nested',parentId:folder.id})
+  const child=await f.api.bookmarks.create({parentId:folder.id,title:'Saved',url:'https://saved.example/'})
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://second.example/'})
+  await f.settle()
+  await f.cmd(id,'groupTabs',{tabIds:[tab.id,b.id],bookmarkIds:[folder.id,child.id],name:'Grouped'})
+  await f.settle();s=await f.state(id)
+  assert.equal(s.root.children.length,1)
+  const group=s.root.children[0];assert.equal(group.title,'Grouped');assert.equal(group.children.length,2)
+  const moved=group.children.find(x=>x.id===folder.id)
+  assert.ok(moved.children.some(x=>x.id===live.id));assert.ok(moved.children.some(x=>x.id===child.id))
+  assert.equal(s.tabs.find(t=>t.id===tab.id).bookmarkId,live.id)
+  assert.ok(s.tabs.find(t=>t.id===b.id).bookmarkId);assert.equal(s.tabs.length,2)
+})
+test('mixed folder and tab transfer and undo preserve original bookmark IDs and hierarchy',async()=>{
+  const f=await fixture(),id=f.first.id, t=(await f.state(id)).tabs[0]
+  await f.cmd(id,'groupTabs',{tabIds:[t.id],name:'Folder'})
+  const folder=(await f.state(id)).root.children[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://other.example/'})
+  await f.settle();await f.cmd(id,'transfer',{bookmarkIds:[folder.id,folder.children[0].id],tabIds:[b.id]});await f.settle()
+  const destId=[...f.wins.keys()].find(x=>x!==id)
+  assert.equal((await f.state(id)).root.children.length,0)
+  assert.equal((await f.state(destId)).root.children[0].id,folder.id)
+  assert.ok((await f.state(destId)).tabs.some(x=>x.id===b.id))
+  await f.cmd(destId,'undo');await f.settle();const s=await f.state(id)
+  assert.equal(s.root.children[0].id,folder.id);assert.equal(s.tabs.find(x=>x.id===t.id).bookmarkId,folder.children[0].id)
+  assert.ok(s.tabs.some(x=>x.id===b.id));assert.equal((await f.state(destId)).root.children.length,0)
+})
+test('folder delete is recoverable with native IDs; live tabs stay open and undo reattaches without reload',async()=>{
+  const f=await fixture(),id=f.first.id,t=(await f.state(id)).tabs[0]
+  await f.cmd(id,'groupTabs',{tabIds:[t.id],name:'Important'});let s=await f.state(id)
+  const folder=s.root.children[0], b=folder.children[0]
+  await f.cmd(id,'folder',{parentId:folder.id,name:'Nested'})
+  await f.api.tabs.update(t.id,{url:'https://example.org/changed'})
+  await f.settle();await f.cmd(id,'deleteFolder',{folderId:folder.id});await f.settle();s=await f.state(id)
+  const trash=f.storage[STORAGE_KEY].deletedFoldersId
+  assert.equal(s.root.children.length,0);assert.equal(f.nodes.get(folder.id).parentId,trash)
+  assert.equal(f.nodes.get(b.id).parentId,folder.id);assert.equal(s.tabs[0].id,t.id);assert.equal(s.tabs[0].bookmarkId,null)
+  assert.equal(s.tabs[0].url,'https://example.org/changed');assert.ok(s.undoAvailable)
+  await f.cmd(id,'undo');await f.settle();s=await f.state(id)
+  assert.equal(s.root.children[0].id,folder.id);assert.equal(s.root.children[0].children.length,2)
+  assert.equal(s.tabs[0].bookmarkId,b.id);assert.equal(s.tabs[0].id,t.id);assert.equal(s.tabs[0].url,'https://example.org/changed')
+  assert.ok(s.workspace.expanded.includes(folder.id));assert.equal(s.undoAvailable,false)
+})
+test('undo folder deletion does not overwrite a new bookmark binding',async()=>{
+  const f=await fixture(),id=f.first.id,t=(await f.state(id)).tabs[0]
+  await f.cmd(id,'groupTabs',{tabIds:[t.id],name:'Original'});const folder=(await f.state(id)).root.children[0]
+  await f.cmd(id,'deleteFolder',{folderId:folder.id});await f.cmd(id,'saveTab',{tabId:t.id});await f.settle()
+  const newBinding=(await f.state(id)).tabs[0].bookmarkId
+  await f.cmd(id,'undo');await f.settle();const s=await f.state(id)
+  assert.equal(s.tabs[0].bookmarkId,newBinding);assert.ok(s.root.children.some(n=>n.id===folder.id))
+})
+test('deleted folder survives controller restart as native recovery data',async()=>{
+  const f=await fixture(),id=f.first.id,t=(await f.state(id)).tabs[0]
+  await f.cmd(id,'groupTabs',{tabIds:[t.id],name:'Recoverable'});const folder=(await f.state(id)).root.children[0]
+  await f.cmd(id,'deleteFolder',{folderId:folder.id});await f.settle()
+  const controller=createWorkspaceController(f.api,{uuid:()=> 'new-workspace',warn:()=>{}})
+  await controller.start();await controller.idle()
+  const s=await controller.command(id,'state'),trash=f.storage[STORAGE_KEY].deletedFoldersId
+  assert.equal(s.root.children.length,0);assert.equal(s.undoAvailable,false)
+  assert.equal(f.nodes.get(folder.id).parentId,trash);assert.ok(f.nodes.has(folder.children[0].id))
+})
+test('failed folder deletion leaves original folder and no undo entry',async()=>{
+  const f=await fixture(),id=f.first.id,t=(await f.state(id)).tabs[0]
+  await f.cmd(id,'groupTabs',{tabIds:[t.id],name:'Keep'});const folder=(await f.state(id)).root.children[0]
+  const move=f.api.bookmarks.move;f.api.bookmarks.move=async (bid,arg)=>bid===folder.id?f.api.bookmarks.get(bid).then(([n])=>n):move(bid,arg)
+  await assert.rejects(f.cmd(id,'deleteFolder',{folderId:folder.id}),/did not remove/)
+  const s=await f.state(id);assert.equal(s.root.children[0].id,folder.id);assert.equal(s.tabs[0].bookmarkId,folder.children[0].id);assert.equal(s.undoAvailable,false)
+})
+test('folder grouping rejects cycles and other-workspace IDs before mutation',async()=>{
+  const f=await fixture(),id=f.first.id,t=(await f.state(id)).tabs[0]
+  await f.cmd(id,'groupTabs',{tabIds:[t.id],name:'Outer'});const folder=(await f.state(id)).root.children[0]
+  await f.cmd(id,'folder',{parentId:folder.id,name:'Inner'});await f.settle()
+  const inner=(await f.state(id)).root.children[0].children.find(n=>n.title==='Inner')
+  await assert.rejects(f.cmd(id,'groupTabs',{bookmarkIds:[folder.id],parentId:inner.id,name:'Cycle'}),/itself or its descendants/)
+  assert.equal((await f.state(id)).root.children[0].id,folder.id)
+  const other=f.addWindow();await f.controller.idle();await f.cmd(other.id,'folder',{name:'Other'})
+  const foreign=(await f.state(other.id)).root.children[0].id
+  await assert.rejects(f.cmd(id,'deleteFolder',{folderId:foreign}),/nested workspace folder/)
+  await assert.rejects(f.cmd(id,'groupTabs',{bookmarkIds:[foreign],name:'Foreign'}),/in this workspace/)
+})
+test('Markdown mixed selection includes nested folder only once',async()=>{
+  const f=await fixture(),id=f.first.id,t=(await f.state(id)).tabs[0]
+  await f.cmd(id,'groupTabs',{tabIds:[t.id],name:'Docs'});const folder=(await f.state(id)).root.children[0]
+  const text=(await f.cmd(id,'markdown',{bookmarkIds:[folder.id,folder.children[0].id],tabIds:[t.id]})).text
+  assert.equal((text.match(/\(<https:\/\/example.org\/>\)/g)??[]).length,1);assert.match(text,/\*\*Docs\*\*/)
+})
