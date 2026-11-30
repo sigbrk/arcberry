@@ -42,7 +42,9 @@
     "search",
     "theme",
     "identity",
-    "bookmarks"
+    "bookmarks",
+    "alarms",
+    "clipboardWrite"
   ],
   "optional_permissions": [
     "<all_urls>",
@@ -495,6 +497,9 @@
         "mac": "MacCtrl+Shift+B"
       },
       "description": "Toggle workspace bookmarks"
+    },
+    "workspace_undo": {
+      "description": "Undo last Arcbery action"
     }
   },
   "browser_action": {

@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Arcbery",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Arcbery development preview: window-based workspaces, tree tabs and live bookmarks. Based on Sidebery.",
   "browser_specific_settings": {
     "gecko": {
@@ -21,7 +21,9 @@
     "contextualIdentities",
     "storage",
     "unlimitedStorage",
-    "sessions"
+    "sessions",
+    "alarms",
+    "clipboardWrite"
   ],
   "icons": {
     "48": "icon.svg"
@@ -59,6 +61,9 @@
         "mac": "MacCtrl+Shift+T"
       },
       "description": "Toggle workspace sidebar"
+    },
+    "workspace_undo": {
+      "description": "Undo last Arcbery action"
     }
   }
 }

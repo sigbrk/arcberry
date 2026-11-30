@@ -31,6 +31,7 @@ fixture = {
              tab(3, 'Docs changed', 'https://docs.example/changed', bookmark='b2'),
              tab(4, 'Child', 'https://child.example/', parent=3),
              tab(5, 'Ordinary child', 'https://other.example/', parent=1)],
+    'undoAvailable': True, 'domainRoutes': [],
     'identities': [{'name':'Work','cookieStoreId':'firefox-container-1','colorCode':'#4488ee'}], 'workspaces': [{'id':'other','name':'Research','status':'closed','containerId':identity,'updated':1}],
 }
 mock = r'''
@@ -41,7 +42,8 @@ const toggle = () => {
   state.workspace.bookmarksVisible = !state.workspace.bookmarksVisible;
   if (!state.workspace.bookmarksVisible) state.tabs=state.tabs.filter(t=>!t.bookmarkId||t.active||t.url.startsWith('about:'));
 };
-window.harness = {calls, state, toggle:()=>{toggle();emit()}, emit};
+window.harness = {calls, state, toggle:()=>{toggle();emit()}, emit, clipboard:''};
+Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{harness.clipboard=text}}});
 const browser = {
   windows:{getCurrent:async()=>({id:1,type:'normal',incognito:false})},
   sidebarAction:{close:async()=>{}},
@@ -49,6 +51,8 @@ const browser = {
     sendMessage:async m=>{
       if(m.workspaceAction==='state')return structuredClone(state);
       calls.push(structuredClone(m));
+      if(m.workspaceAction==='markdown')return {text:'- [Docs](<https://docs.example/>)'};
+      if(m.workspaceAction==='unloadPolicy')state.workspace.unloadMinutes=m.arg.minutes;
       if(m.workspaceAction==='toggle')toggle();
       if(m.workspaceAction==='activate')state.tabs.forEach(t=>t.active=t.id===m.arg.tabId);
       emit();return true;
@@ -117,5 +121,27 @@ with sync_playwright() as p:
     page.evaluate("""()=>{const src=document.querySelector('[data-bookmark-id=\"nested\"] .ws-main'), target=document.querySelector('[data-bookmark-id=\"folder\"]');const dt=new DataTransfer();for(const [el,type] of [[src,'dragstart'],[target,'dragenter'],[target,'dragover'],[target,'drop'],[src,'dragend']])el.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer:dt}));}""")
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='moveBookmark'&&c.arg.bookmarkId==='nested'&&c.arg.parentId==='folder')")
     print('PASS: folder-to-folder drag target')
+    page.locator('[data-bookmark-id="b2"] .ws-main').click(button='right')
+    page.get_by_role('menuitem',name='Reset to original bookmark URL').click()
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='resetBookmark'&&c.arg.tabId===3)")
+    print('PASS: reset bookmark context menu')
+    page.locator('[data-bookmark-id="folder"] .ws-main').click(button='right')
+    page.get_by_role('menuitem',name='Copy folder links as Markdown').click()
+    page.wait_for_function("harness.clipboard.includes('https://docs.example/')")
+    assert page.evaluate('harness.calls.at(-1).arg.bookmarkId') == 'folder'
+    print('PASS: Markdown folder copy')
+    page.locator('.ws-identity').click(button='right')
+    page.get_by_role('menuitem',name='Undo last Arcbery action').click()
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='undo')")
+    print('PASS: undo action menu')
+    page.locator('.ws-identity').click(button='right')
+    page.get_by_role('menuitem',name='Unload inactive tabs…').click()
+    page.get_by_role('menuitem',name='After 30 minutes').click()
+    page.wait_for_function("harness.state.workspace.unloadMinutes===30")
+    print('PASS: per-workspace unloading settings')
+    page.locator('[data-tab-id="1"] .ws-main').click(button='right')
+    page.get_by_role('menuitem',name='Route ordinary.example here').click()
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='routeDomain'&&c.arg.url==='https://ordinary.example/')")
+    print('PASS: domain routing menu')
     assert not errors,errors
     browser.close()

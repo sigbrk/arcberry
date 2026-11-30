@@ -1,13 +1,13 @@
-import { DEFAULT_CONTAINER, projectTabs, isBlank } from './core.mjs'
+import { DEFAULT_CONTAINER, projectTabs, isBlank, domainOf } from './core.mjs'
 const shell = document.getElementById('workspace-shell')
 const classic = document.getElementById('root_container')
 const win = await browser.windows.getCurrent()
 if (shell && win.type === 'normal' && !win.incognito) init()
 
 function init() {
-  let state, error = '', timer, loading = false, refreshAgain = false, lastKey = '', launcher = false, editing = false
+  let state, error = '', status = '', timer, loading = false, refreshAgain = false, lastKey = '', launcher = false, editing = false
   let classicMode = false, drag = null, menu = null, deleteTarget = null
-  let pendingTransfer = null, pendingIdentity = null, renameOpen = false
+  let pendingTransfer = null, pendingIdentity = null, renameOpen = false, routingOpen = false
   let selected = new Set(), anchor = null, visibleOrder = []
   const setupUrl = browser.runtime.getURL('workspace/setup.html')
   const emptyUrl = url => isBlank(url) || url === setupUrl
@@ -24,7 +24,7 @@ function init() {
   }
   const msg = (action, arg) => browser.runtime.sendMessage({ workspaceCommand: 1, windowId: win.id, workspaceAction: action, arg })
   async function run(action, arg) {
-    error = ''
+    error = ''; status = ''
     let ok = false
     try { const result = await msg(action, arg); if (result?.error) throw Error(result.error); ok = true }
     catch (err) { error = String(err.message ?? err) }
@@ -42,7 +42,7 @@ function init() {
       if (!classicMode) { shell.hidden = false; document.body.classList.add('workspace-mode') }
       // Do not destroy controls on irrelevant session writes.
       const { snapshot, updated, ...workspace } = next.workspace
-      const key = JSON.stringify([workspace, next.tabs, next.root, next.identities, next.workspaces.map(({updated,...w})=>w), error])
+      const key = JSON.stringify([workspace, next.tabs, next.root, next.identities, next.workspaces.map(({updated,...w})=>w), next.undoAvailable, next.domainRoutes, error, status])
       if (key !== lastKey && !editing && !drag && !menu) { lastKey = key; render() }
     } catch (err) {
       console.error('Workspace sidebar:', err)
@@ -127,16 +127,33 @@ function init() {
     input.addEventListener('keydown', e => { if(e.key === 'Escape'){e.preventDefault(); editing=false; form.remove(); schedule()} })
     shell.prepend(form); input.focus()
   }
+  async function copyMarkdown(arg) {
+    error='';status=''
+    try {
+      const result=await msg('markdown',arg)
+      if(result?.error)throw Error(result.error)
+      if(!result?.text)throw Error('No links to copy.')
+      await navigator.clipboard.writeText(result.text)
+      status='Markdown links copied.';setTimeout(()=>{if(status==='Markdown links copied.'){status='';lastKey='';schedule()}},2000)
+    } catch(err) {error=String(err.message??err)}
+    lastKey='';schedule()
+  }
   function offerTransfer(arg) { pendingTransfer = arg; render() }
   function tabContext(e, tab) {
     if (!selected.has(tab.id)) { selected = new Set([tab.id]); anchor = tab.id; updateSelection() }
     const n = selected.size, ids = [...selected]
     const items = [[`Create new folder${n > 1 ? ` (${n} tabs)` : ''}…`, groupSelected],
       ['Save to bookmarks', async () => { if(await run('saveTabs',{tabIds:ids})){selected.clear(); anchor=null; updateSelection()} }],
-      ['Move to workspace…', () => offerTransfer({tabIds:ids})]]
+      ['Move to workspace…', () => offerTransfer({tabIds:ids})], ['Copy links as Markdown',()=>copyMarkdown({tabIds:ids})]]
     if (n === 1) {
       items.push(['New child tab',()=>run('newTab',{parentId:tab.id})])
-      if(tab.bookmarkId)items.push(['Detach live tab from bookmark',()=>run('detach',{tabId:tab.id})])
+      if(tab.bookmarkId)items.push(['Reset to original bookmark URL',()=>run('resetBookmark',{tabId:tab.id})],['Detach live tab from bookmark',()=>run('detach',{tabId:tab.id})])
+      const domain=domainOf(tab.url)
+      if(domain) {
+        const existing=(state.domainRoutes??[]).find(r=>r.domain===domain&&r.containerId===state.workspace.containerId)
+        if(existing?.workspaceId===state.workspace.id)items.push([`Remove routing for ${domain}`,()=>run('routeDomain',{url:tab.url,remove:true})])
+        else items.push([`Route ${domain} here`,()=>run('routeDomain',{url:tab.url})])
+      }
     }
     items.push([n>1?`Close ${n} tabs`:'Close tab',()=>run('closeTabs',{tabIds:ids})])
     contextMenu(e,items)
@@ -218,6 +235,9 @@ function init() {
       ['New tab',()=>run('newTab')],['New bookmark folder…',()=>folderForm(root.id)],
       ['Rename workspace…',()=>{renameOpen=true;render();shell.querySelector('.ws-rename-form input')?.focus()}],
       ['Manage workspaces…',()=>{launcher=!launcher;render()}],
+      ...(state.undoAvailable?[['Undo last Arcbery action',()=>run('undo')],['Forget last undo action',()=>run('dismissUndo')]]:[]),
+      ['Domain routing…',()=>{routingOpen=!routingOpen;render()}],
+      ['Unload inactive tabs…',()=>{contextMenu({preventDefault(){},stopPropagation(){},clientX:10,clientY:innerHeight-50},[0,15,30,60,120].map(minutes=>[`${(ws.unloadMinutes??0)===minutes?'✓ ':''}${minutes?`After ${minutes} minutes`:'Off'}`,()=>run('unloadPolicy',{minutes})]))}],
       ['Close workspace',()=>run('closeWorkspace')],['Delete workspace permanently…',()=>{deleteTarget=ws.id;render()}],
       ...(classic?[['Switch to classic Sidebery',switchClassic]]:[])]
     const manage = e=>contextMenu(e,actions())
@@ -227,6 +247,15 @@ function init() {
       if(!ws.bookmarksVisible) { void run('toggle'); }
       const form=field('Create folder','',name=>{form.remove();run('folder',{name,parentId})},'Folder name')
       shell.prepend(form);form.querySelector('input').focus()
+    }
+    if(routingOpen) {
+      const panel=h('section','ws-confirm-delete')
+      panel.append(h('p','','Route new tabs to this workspace (same identity only). Subdomains are included.'),
+        field('Add domain','',value=>run('routeDomain',{url:/^https?:\/\//i.test(value)?value:'https://'+value}),'example.com'))
+      for(const r of (state.domainRoutes??[]).filter(r=>r.workspaceId===ws.id)) {
+        const row=h('div','ws-line');row.append(h('span','ws-main',r.domain),btn('×','Remove '+r.domain,()=>run('routeDomain',{url:'https://'+r.domain,remove:true})));panel.append(row)
+      }
+      panel.append(btn('Done','Close routing settings',()=>{routingOpen=false;render()})); contents.push(panel)
     }
     if(renameOpen) {
       const form=field('Rename',ws.name,name=>{renameOpen=false;run('rename',{name})},'Workspace name')
@@ -253,6 +282,7 @@ function init() {
       panel.append(actions);contents.push(panel)
     }
     if (error) contents.push(h('p', 'ws-error', error))
+    if(status) contents.push(h('p','ws-note',status))
     const doomed = deleteTarget === ws.id ? ws : workspaces.find(w=>w.id===deleteTarget)
     if (doomed) {
       const panel=h('section','ws-confirm-delete'); panel.setAttribute('role','group');panel.setAttribute('aria-label','Confirm permanent deletion')
@@ -352,7 +382,7 @@ function init() {
         // precedence when the drag starts on a button in Firefox.
         folderTitle.draggable = true
         row.append(btn(expanded?'▾':'▸', 'Toggle folder', () => run('expand',{bookmarkId:b.id}), 'ws-tree-control'), folderTitle)
-        row.addEventListener('contextmenu',e=>contextMenu(e,[['Create nested folder…',()=>folderForm(b.id)],['Turn into new workspace',()=>offerTransfer({folderId:b.id,newOnly:true})],['Move folder to workspace…',()=>offerTransfer({folderId:b.id})]]))
+        row.addEventListener('contextmenu',e=>contextMenu(e,[['Create nested folder…',()=>folderForm(b.id)],['Turn into new workspace',()=>offerTransfer({folderId:b.id,newOnly:true})],['Move folder to workspace…',()=>offerTransfer({folderId:b.id})],['Copy folder links as Markdown',()=>copyMarkdown({bookmarkId:b.id})]]))
         dropOn(row, item => saveDrop(item,b.id))
         host.append(row)
         children.forEach((child,i) => renderBookmark(child,[...path,i < children.length-1],host))
@@ -366,6 +396,7 @@ function init() {
         const main = btn(b.title || b.url,b.url,e=>t?selectTab(e,t,()=>run('activate',{tabId:t.id,bookmarkId:b.id})):run('openBookmark',{bookmarkId:b.id}),'ws-main')
         if (t?.active) main.setAttribute('aria-current','page')
         row.append(main)
+        if(!t)row.addEventListener('contextmenu',e=>contextMenu(e,[['Copy link as Markdown',()=>copyMarkdown({bookmarkId:b.id})]]))
         main.draggable = true
         host.append(row)
         if (t && !t.folded) children.forEach((child,i) => renderTab(child,[...path,i < children.length-1],host))
