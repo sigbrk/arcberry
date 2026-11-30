@@ -1,9 +1,9 @@
-/* Optional, reversible, profile-local Firefox chrome customization.
- * Keeps native titlebar controls intact; does not modify Firefox binaries.
- * Enable toolkit.legacyUserProfileCustomizations.stylesheets, place in chrome/,
- * and restart Firefox. Remove this rule if the native tab strip is needed.
- * Not tested against the current macOS Firefox chrome layout.
+/* Optional Firefox profile customization. Enable
+ * toolkit.legacyUserProfileCustomizations.stylesheets and restart Firefox.
+ * This is not part of the WebExtension and is not loaded by installing its ZIP.
  */
+
+/* Hide the native horizontal tabs without hiding the window controls. */
 #TabsToolbar > .toolbar-items {
   visibility: collapse !important;
 }
@@ -11,14 +11,22 @@
   min-height: 0 !important;
 }
 
-/* Optional: hide Firefox's redundant outer sidebar header. This applies to
- * all native/extension sidebar panels in this profile. The workspace panel
- * has its own compact title and close button. Remove these rules if you
- * want Firefox's sidebar selector/header back. Use the sidebar shortcut. */
-/* Namespace-independent selectors also work in existing stylesheets with
- * a default XUL namespace; the revamped header can be an HTML custom element. */
-*|*[id="sidebar-header"],
-*|*[id="sidebar-panel-header"],
-*|sidebar-panel-header {
+/* Classic header and Firefox 160+ shared header in the main chrome document.
+ * Hide only the header, never #sidebar-box, #sidebar or its browser stack.
+ * These selectors affect all panels in this profile. */
+#sidebar-box #sidebar-header,
+#sidebar-box #sidebar-panel-header,
+#sidebar-box *|sidebar-panel-header {
   display: none !important;
+  visibility: collapse !important;
+}
+
+/* Firefox 140–159 revamped extension header, in a separate chrome document.
+ * See Mozilla bug 2077206 for the header's move in Firefox 160. */
+@-moz-document url-prefix("chrome://browser/content/webext-panels.xhtml") {
+  #webextpanels-window #sidebar-panel-header,
+  #webextpanels-window *|sidebar-panel-header {
+    display: none !important;
+    visibility: collapse !important;
+  }
 }
