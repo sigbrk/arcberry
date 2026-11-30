@@ -25,7 +25,7 @@ export function validBinding(workspace, tab, binding, nodes) {
 // local-file and other non-web URLs when an extension tries to reopen them.
 export const canAutoReopen = url => /^https?:\/\//i.test(url ?? '')
 export function collapsedClosures(tabs, activeId, nodes) {
-  return tabs.filter(t => t.bookmarkId && t.id !== activeId &&
+  return tabs.filter(t => t.bookmarkId && t.id !== activeId && !inSplitView(t) &&
     canAutoReopen(t.url) && canAutoReopen(nodes?.get(t.bookmarkId)?.url)).map(t => t.id)
 }
 export function matchingTab(tabs, bookmark, containerId) {
@@ -50,4 +50,28 @@ export function projectTabs(tabs, { shelfVisible = true } = {}) {
     }
   }
   return { roots, children, attached }
+}
+
+// Firefox 149+ exposes splitViewId, -1 when there is no split.
+export const inSplitView = tab => Number.isInteger(tab.splitViewId) && tab.splitViewId >= 0
+export function domainOf(url) {
+  try { const u=new URL(url); return ['http:','https:'].includes(u.protocol) ? u.hostname.toLowerCase().replace(/\.$/,'') : null } catch { return null }
+}
+// Use the original saved URL for bookmarks; preserve folder hierarchy and
+// escape Markdown syntax and line breaks in arbitrary page titles.
+export function markdownLinks(node) {
+  const lines=[]
+  const title=s=>String(s??'').replace(/[\r\n]+/g,' ').replace(/[\\\[\]*_`<>]/g,'\\$&')
+  const walk=(n,depth)=>{
+    if(!n || n.type==='separator')return
+    const indent='  '.repeat(depth)
+    if(n.url) {
+      const url=String(n.url).replace(/[\s<>\\]/g,c=>encodeURIComponent(c))
+      lines.push(`${indent}- [${title(n.title||n.url)}](<${url}>)`)
+    } else {
+      if(n.title)lines.push(`${indent}- **${title(n.title)}**`)
+      for(const child of n.children??[])walk(child,depth+(n.title?1:0))
+    }
+  }
+  walk(node,0);return lines.join('\n')
 }
