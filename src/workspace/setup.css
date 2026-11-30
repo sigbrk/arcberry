@@ -28,3 +28,12 @@ button.primary { background: var(--accent); color: light-dark(white,#161d2b); bo
 .ws-status { text-transform: capitalize; white-space: nowrap; }
 #error { color: light-dark(#a62e19,#ffb6a6); font-size: 13px; margin-bottom: 12px; }
 #status { margin: 12px 0 0; font-size: 12px; }
+
+.ws-group-label { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; font-weight: 600; margin: 8px 0 2px; }
+.ws-choice-row { display: flex; gap: 4px; align-items: stretch; min-width: 0; }
+.ws-choice-row .ws-choice { flex: 1; min-width: 0; }
+.ws-row-button { font-size: 11px; padding: 5px 7px; white-space: nowrap; }
+.ws-danger { color: light-dark(#a62e19,#ffb6a6); }
+.ws-confirm { border: 1px solid var(--line); border-radius: 7px; padding: 9px; }
+.ws-confirm p { margin: 0 0 8px; color: var(--fg); font-size: 12px; }
+.ws-confirm button { margin-right: 5px; font-size: 12px; }

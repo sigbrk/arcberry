@@ -6,7 +6,7 @@ if (shell && win.type === 'normal' && !win.incognito) init()
 
 function init() {
   let state, error = '', timer, loading = false, refreshAgain = false, lastKey = '', launcher = false, editing = false
-  let classicMode = false, search = '', drag = null, menu = null
+  let classicMode = false, search = '', drag = null, menu = null, deleteTarget = null
   let selected = new Set(), anchor = null, visibleOrder = []
   const setupUrl = browser.runtime.getURL('workspace/setup.html')
   const emptyUrl = url => isBlank(url) || url === setupUrl
@@ -212,8 +212,8 @@ function init() {
     const scrolls = Object.fromEntries([...shell.querySelectorAll('.ws-scroll')].map(e => [e.id,e.scrollTop]))
     const header = h('header', 'ws-header'), label = h('div', 'ws-heading')
     const title = h('strong', 'ws-title', ws.name)
-    title.tabIndex = 0; title.title = 'Right-click to rename workspace'
-    title.addEventListener('contextmenu',e=>contextMenu(e,[['Rename',()=>inlineRename(title,ws.name)]]))
+    title.tabIndex = 0; title.title = 'Right-click for workspace actions'
+    title.addEventListener('contextmenu',e=>contextMenu(e,[['Rename',()=>inlineRename(title,ws.name)],['Delete permanently…',()=>{deleteTarget=ws.id;render()}]]))
     title.addEventListener('dblclick',()=>inlineRename(title,ws.name))
     title.addEventListener('keydown',e=>{if(e.key==='F2'){e.preventDefault();inlineRename(title,ws.name)}})
     label.append(title, h('small', '', identityName(ws.containerId)))
@@ -222,6 +222,14 @@ function init() {
     if (classic) header.append(btn('⋯', 'Switch to classic Sidebery', switchClassic))
     const contents = [header]
     if (error) contents.push(h('p', 'ws-error', error))
+    const doomed = deleteTarget === ws.id ? ws : workspaces.find(w=>w.id===deleteTarget)
+    if (doomed) {
+      const panel=h('section','ws-confirm-delete'); panel.setAttribute('role','group');panel.setAttribute('aria-label','Confirm permanent deletion')
+      panel.append(h('p','','Permanently delete “'+doomed.name+'”, all its bookmarks and saved tabs? '+(doomed.id===ws.id?'This window will close. ':'')+'The container will be kept.'))
+      const actions=h('div','ws-line')
+      actions.append(btn('Cancel','Cancel deletion',()=>{deleteTarget=null;render()}),btn('Delete permanently','Confirm permanent workspace deletion',async()=>{const target=deleteTarget;deleteTarget=null;render();await run('deleteWorkspace',{workspaceId:target,confirmed:true})},'ws-danger'))
+      panel.append(actions);contents.push(panel)
+    }
     const wrong = tabs.filter(t => t.cookieStoreId !== ws.containerId)
     if (wrong.length) contents.push(h('p', 'ws-warning', `${wrong.length} tab(s) use another identity. They are not silently reopened.`))
     const setup = ws.fresh && !tabs.some(t => !emptyUrl(t.url)) && !root.children?.length
@@ -239,17 +247,16 @@ function init() {
       section.append(h('div', 'ws-section-label', 'Workspaces'))
       const list = h('div', 'ws-workspaces')
       for (const w of [...workspaces].sort((a,b) => b.updated-a.updated)) {
-        if (!setup && w.status !== 'open') continue
         const row = h('div', 'ws-line')
-        row.append(btn(w.name, `${w.status}: ${w.name} · ${identityName(w.containerId)}`, () => run('restore', { workspaceId: w.id }), 'ws-main'), h('small', '', w.status))
+        if (setup || w.status === 'open') row.append(btn(w.name, `${w.status==='open'?'Focus existing window':'Restore'}: ${w.name} · ${identityName(w.containerId)}`, () => run('restore', { workspaceId: w.id }), 'ws-main'))
+        else { const name=h('span','ws-main',w.name);name.title='Open a new window (⌘N) to restore this workspace';row.append(name) }
+        row.append(h('small', '', w.status==='open'?'Focus':w.status))
         if (w.status === 'closed') row.append(btn('↧', 'Archive workspace', () => run('archive', { workspaceId: w.id })))
-        if (w.status !== 'open') row.append(btn('×', 'Delete workspace metadata; keep bookmarks', () => {
-          if (confirm(`Delete workspace ${w.name}? Native bookmarks and its container will be retained.`)) run('deleteWorkspace', { workspaceId: w.id })
-        }))
+        if (w.status !== 'open') row.append(btn('×', 'Delete workspace permanently', () => { deleteTarget=w.id;render() },'ws-danger'))
         list.append(row)
       }
       if (!list.childElementCount) list.append(h('small', 'ws-note', 'No other workspaces.'))
-      section.append(list, btn('Close workspace', 'Save and close this workspace', () => run('closeWorkspace')))
+      section.append(list, btn('Close workspace', 'Save and close this workspace', () => run('closeWorkspace')), btn('Delete this workspace…', 'Permanently delete this workspace', () => {deleteTarget=ws.id;render()},'ws-danger'))
       contents.push(section)
     }
     const bar = h('div', 'ws-section-head')

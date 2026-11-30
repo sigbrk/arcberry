@@ -11,6 +11,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   const enqueue = fn => { const result = tail.then(fn); tail = result.catch(warn); return result }
   const save = () => api.storage.local.set({ [STORAGE_KEY]: registry })
   const notify = windowId => { void api.runtime.sendMessage({ workspaceChanged: true, windowId }).catch(() => {}) }
+  const notifyRegistry = () => { for (const id of windows.keys()) notify(id) }
   const current = id => registry.workspaces[windows.get(id)]
   const getNode = async id => { try { return (await api.bookmarks.get(id))[0] } catch { return null } }
   const getWindow = async id => { try { return await api.windows.get(id) } catch { return null } }
@@ -74,9 +75,33 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     ws.updated = Date.now(); await save()
   }
   async function bindWindow(id, ws) {
+    if ([...windows].some(([owner, workspaceId]) => owner !== id && workspaceId === ws.id)) {
+      throw Error('Workspace already belongs to another window.')
+    }
     await api.sessions.setWindowValue(id, WINDOW_KEY, ws.id)
     windows.set(id, ws.id); ws.status = 'open'; await save()
-    await setTitle(id, ws)
+    await setTitle(id, ws); notifyRegistry()
+  }
+  // Do not treat a transient windows.get failure as evidence that a window is
+  // closed. Resolve ownership against a successful live-window enumeration.
+  async function openWindowFor(ws) {
+    const live = (await api.windows.getAll({ windowTypes: ['normal'] })).filter(isManagedWindow)
+    const ids = new Set(live.map(w => w.id))
+    for (const [id, workspaceId] of windows) {
+      if (workspaceId !== ws.id) continue
+      if (ids.has(id)) return id
+      windows.delete(id); treeOverrides.delete(id)
+    }
+    // Native session restoration can deliver onCreated late. Check untracked
+    // windows before allowing a second owner. A tracked mapping is authoritative.
+    for (const win of live) {
+      if (windows.has(win.id)) continue
+      if (await api.sessions.getWindowValue(win.id, WINDOW_KEY) === ws.id) {
+        await initWindow(win); return win.id
+      }
+    }
+    ws.status = ws.status === 'archived' ? 'archived' : 'closed'
+    return null
   }
   async function setTitle(id, ws) {
     // Browser chrome has its own header; keep its title useful even without userChrome.css.
@@ -162,7 +187,9 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   }
   async function requireEmpty(id, ws) {
     const tabs = await tabsFor(id, ws), { root } = await treeFor(ws)
-    if (!ws.fresh || root.children?.length || tabs.some(t => !emptyUrl(t.url) || t.bookmarkId)) {
+    const nativeTabs = await api.tabs.query({ windowId: id })
+    if (!ws.fresh || root.children?.length || tabs.some(t => !emptyUrl(t.url) || t.bookmarkId) ||
+        nativeTabs.some(t => !emptyUrl(t.url) || (t.pendingUrl && !emptyUrl(t.pendingUrl)))) {
       throw Error('Restore or change identity in a fresh empty workspace (⌘N).')
     }
     return tabs
@@ -256,10 +283,28 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   }
   async function restore(id, from, targetId) {
     const target = registry.workspaces[targetId]
-    if (!target || target.id === from.id) return
-    const openId = [...windows].find(([, v]) => v === targetId)?.[0]
-    if (openId !== undefined && await getWindow(openId)) {
-      await api.windows.update(openId, { focused: true }); return
+    if (!target) throw Error('Workspace no longer exists.')
+    if (target.id === from.id) return
+    const openId = await openWindowFor(target)
+    if (openId !== null) {
+      // Focus an existing workspace instead of cloning its tabs. Only dispose
+      // of the source when it is still a genuinely empty provisional window.
+      let empty = false
+      if (from.fresh) { try { await requireEmpty(id, from); empty = true } catch {} }
+      await api.windows.update(openId, { focused: true }); lastFocused = openId
+      if (empty) { try { await requireEmpty(id, from) } catch { empty = false } }
+      if (empty) {
+        await api.windows.remove(id)
+        windows.delete(id); treeOverrides.delete(id); from.status = 'closed'; await save(); notifyRegistry()
+        // Do not remove bookmarks added externally while the window was closing.
+        try {
+          if (from.folderId && !(await api.bookmarks.getChildren(from.folderId)).length) {
+            await api.bookmarks.remove(from.folderId)
+            delete registry.workspaces[from.id]; trees.delete(from.id)
+          }
+        } catch (err) { warn(err) }
+      }
+      await save(); notifyRegistry(); return
     }
     const oldTabs = await requireEmpty(id, from)
     if (!await identityExists(target.containerId)) throw Error('The saved container no longer exists.')
@@ -302,6 +347,45 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     }
     if (oldTabs.length) await api.tabs.remove(oldTabs.map(t => t.id)).catch(warn)
     await closeHidden(id, target)
+    notifyRegistry()
+  }
+  // Only explicit confirmation can remove native bookmarks and the snapshot.
+  // Never delete a shared container or a folder that belongs to another workspace.
+  async function deleteWorkspace(id, targetId, confirmed) {
+    if (confirmed !== true) throw Error('Confirm permanent workspace deletion.')
+    const target = registry.workspaces[targetId]
+    if (!target) throw Error('Workspace no longer exists.')
+    const owner = await openWindowFor(target)
+    if (owner !== null && owner !== id) throw Error('Focus that workspace and delete it from its own window.')
+    const folderId = target.folderId
+    if (folderId) {
+      // Check the stored folder is still a direct child of our root, and that
+      // it does not contain another registered workspace (e.g. a native move).
+      // If the user already deleted the folder, safely remove metadata only.
+      const all = flattenBookmarks((await api.bookmarks.getTree())[0])
+      const folder = all.get(folderId)
+      if (folder) {
+        if (folder.url || folder.type === 'separator' || folder.parentId !== registry.rootId || folder.id === registry.rootId) {
+          throw Error('Workspace bookmark folder was moved outside Workspaces. Move it back before deleting.')
+        }
+        const subtree = flattenBookmarks(folder)
+        if (Object.values(registry.workspaces).some(w => w.id !== target.id && w.folderId && subtree.has(w.folderId))) {
+          throw Error('Another workspace uses this folder or a nested folder. Deletion refused.')
+        }
+      }
+      if (owner !== null) {
+        await api.windows.remove(owner)
+        windows.delete(owner); treeOverrides.delete(owner); target.status = 'closed'
+        await save(); notifyRegistry()
+      }
+      if (folder) await api.bookmarks.removeTree(folderId)
+    } else if (owner !== null) {
+      await api.windows.remove(owner)
+      windows.delete(owner); treeOverrides.delete(owner); target.status = 'closed'
+      await save(); notifyRegistry()
+    }
+    delete registry.workspaces[target.id]; trees.delete(target.id)
+    await save(); notifyRegistry()
   }
   async function state(id) {
     const ws = current(id)
@@ -309,7 +393,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const [{ root }, tabs, identities] = await Promise.all([treeFor(ws), tabsFor(id, ws), api.contextualIdentities.query({})])
     return { workspace: ws, root, tabs, identities,
       workspaces: Object.values(registry.workspaces).filter(w => w.id !== ws.id).map(w => ({
-        id: w.id, name: w.name, status: w.status, containerId: w.containerId, updated: w.updated })) }
+        id: w.id, name: w.name, status: [...windows.values()].includes(w.id) ? 'open' : (w.status === 'archived' ? 'archived' : 'closed'), containerId: w.containerId, updated: w.updated })) }
   }
   async function command(id, action, arg = {}) {
     const ws = current(id)
@@ -326,7 +410,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     switch (action) {
       case 'rename': {
         const name = String(arg.name).trim(); if (!name) break
-        await api.bookmarks.update(await folderFor(ws), { title: name }); ws.name = name; await setTitle(id, ws); break
+        await api.bookmarks.update(await folderFor(ws), { title: name }); ws.name = name; await setTitle(id, ws); notifyRegistry(); break
       }
       case 'container': {
         const old = await requireEmpty(id, ws)
@@ -337,7 +421,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         ws.containerId = cid; await save()
         const ids = old.filter(t => t.id !== next.id).map(t => t.id); if (ids.length) await api.tabs.remove(ids); break
       }
-      case 'initialize': await startBrowsing(id, ws, arg); break
+      case 'initialize': await startBrowsing(id, ws, arg); notifyRegistry(); break
       case 'start': { if (ws.fresh) await startBrowsing(id, ws); break }
       case 'toggle': ws.bookmarksVisible = !ws.bookmarksVisible; await save(); await closeHidden(id, ws); break
       case 'expand': {
@@ -406,16 +490,10 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       case 'restore': await restore(id, ws, arg.workspaceId); break
       case 'archive': {
         const target = registry.workspaces[arg.workspaceId]
-        if (target && target.status !== 'open') target.status = 'archived'; break
-      }
-      case 'deleteWorkspace': {
-        const target = registry.workspaces[arg.workspaceId]
-        if (target && target.status !== 'open') {
-          // Native bookmark data and shared containers survive workspace deletion.
-          delete registry.workspaces[target.id]; trees.delete(target.id)
-        }
+        if (target && await openWindowFor(target) === null) { target.status = 'archived'; notifyRegistry() }
         break
       }
+      case 'deleteWorkspace': await deleteWorkspace(id, arg.workspaceId, arg.confirmed); return true
       case 'closeWorkspace': await capture(id); await api.windows.remove(id); return true
       default: throw Error('Unknown workspace action.')
     }
@@ -442,7 +520,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     api.windows.onFocusChanged.addListener(id => { if (windows.has(id)) lastFocused = id })
     api.windows.onRemoved.addListener(id => { void enqueue(async () => {
       const ws = current(id); windows.delete(id); treeOverrides.delete(id)
-      if (ws) { ws.status = 'closed'; await save(); notify(id) }
+      if (ws) { ws.status = [...windows.values()].includes(ws.id) ? 'open' : 'closed'; await save(); notifyRegistry() }
     }).catch(warn) })
     api.tabs.onCreated.addListener(tab => { void refresh(tab.windowId, async () => { await handleNewTab(tab, current(tab.windowId)) }).catch(warn) })
     api.tabs.onActivated.addListener(({ windowId }) => { void refresh(windowId, async () => { await closeHidden(windowId, current(windowId)) }).catch(warn) })

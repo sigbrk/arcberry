@@ -31,7 +31,7 @@ function mockBrowser() {
     windows:{...winEvents,async get(id){return clone(read(wins,id))},async getAll(){return clone([...wins.values()])},async getLastFocused(){return clone(read(wins,focused))},async update(id){focused=id;winEvents.onFocusChanged.emit(id);return clone(read(wins,id))},async remove(id){read(wins,id);wins.delete(id);for(const t of [...tabs.values()])if(t.windowId===id){tabs.delete(t.id);tabEvents.onRemoved.emit(t.id,{windowId:id,isWindowClosing:true})}winEvents.onRemoved.emit(id)}},
     sessions:{async getWindowValue(id,key){return clone(session(sessionWindows,id)[key])},async setWindowValue(id,key,value){session(sessionWindows,id)[key]=clone(value)},async getTabValue(id,key){return clone(session(sessionTabs,id)[key])},async setTabValue(id,key,value){session(sessionTabs,id)[key]=clone(value)},async removeTabValue(id,key){delete session(sessionTabs,id)[key]}},
     tabs:{...tabEvents,async query({windowId}){return clone([...tabs.values()].filter(t=>t.windowId===windowId).sort((a,b)=>a.index-b.index))},async get(id){return clone(read(tabs,id))},async create(info){read(wins,info.windowId);const t={id:seq++,index:[...tabs.values()].filter(t=>t.windowId===info.windowId).length,title:info.url??'New tab',url:'about:newtab',pinned:false,active:false,...info};tabs.set(t.id,t);tabEvents.onCreated.emit(clone(t));if(t.active)active(t);return clone(t)},async update(id,change){const t=read(tabs,id);Object.assign(t,change);if(change.active)active(t);if(Object.keys(change).some(k=>k!=='active'))tabEvents.onUpdated.emit(id,clone(change),clone(t));return clone(t)},async remove(ids){for(const id of Array.isArray(ids)?ids:[ids]){const t=read(tabs,id);tabs.delete(id);tabEvents.onRemoved.emit(id,{windowId:t.windowId,isWindowClosing:false});if(t.active){const next=[...tabs.values()].find(x=>x.windowId===t.windowId);if(next)active(next)}}}},
-    bookmarks:{...bookmarkEvents,async create(info){read(nodes,info.parentId);const n={id:`b${seq++}`,...info};nodes.set(n.id,n);bookmarkEvents.onCreated.emit(n.id,clone(n));return clone(n)},async get(id){return [clone(read(nodes,id))]},async getSubTree(id){return[subtree(id)]},async getChildren(id){return subtree(id).children??[]},async update(id,info){const n=read(nodes,id);Object.assign(n,info);bookmarkEvents.onChanged.emit(id,info);return clone(n)},async move(id,info){const n=read(nodes,id);Object.assign(n,info);bookmarkEvents.onMoved.emit(id,info);return clone(n)},async remove(id){if(subtree(id).children?.length)throw Error('Folder not empty');nodes.delete(id);bookmarkEvents.onRemoved.emit(id,{})}},
+    bookmarks:{...bookmarkEvents,async create(info){read(nodes,info.parentId);const n={id:`b${seq++}`,...info};nodes.set(n.id,n);bookmarkEvents.onCreated.emit(n.id,clone(n));return clone(n)},async get(id){return [clone(read(nodes,id))]},async getTree(){return[subtree('unfiled_____')]},async getSubTree(id){return[subtree(id)]},async getChildren(id){return subtree(id).children??[]},async update(id,info){const n=read(nodes,id);Object.assign(n,info);bookmarkEvents.onChanged.emit(id,info);return clone(n)},async move(id,info){const n=read(nodes,id);Object.assign(n,info);bookmarkEvents.onMoved.emit(id,info);return clone(n)},async remove(id){if(subtree(id).children?.length)throw Error('Folder not empty');nodes.delete(id);bookmarkEvents.onRemoved.emit(id,{})},async removeTree(id){const walk=n=>{for(const child of n.children??[])walk(child);nodes.delete(n.id);bookmarkEvents.onRemoved.emit(n.id,{})};walk(subtree(id))}},
   }
   return { api, addWindow, storage, tabs, wins, nodes, sessionWindows, sessionTabs, identities }
 }
@@ -189,4 +189,73 @@ test('save shortcut leaves blank tabs and private windows unchanged',async()=>{
   const privateTab=(await f.api.tabs.query({windowId:privateWin.id}))[0]
   f.api.commands.onCommand.emit('workspace_save_active_tab',{...privateTab,incognito:true});await f.controller.idle()
   assert.equal(opened,0);assert.equal((await f.state(privateWin.id)).unmanaged,true)
+})
+
+
+test('selecting an open workspace focuses its existing window and removes only the empty provisional workspace',async()=>{
+  const f=await fixture(), id=f.first.id;let s=await f.state(id);await f.cmd(id,'rename',{name:'Project'});await f.cmd(id,'saveActiveTab');await f.settle();s=await f.state(id)
+  const fresh=f.addWindow();await f.settle();const placeholder=await f.state(fresh.id)
+  await f.cmd(fresh.id,'restore',{workspaceId:s.workspace.id});await f.settle()
+  assert.equal(f.wins.has(fresh.id),false);assert.equal((await f.api.windows.getLastFocused()).id,id)
+  assert.equal(f.nodes.has(placeholder.root.id),false);assert.equal(Object.keys(f.storage[STORAGE_KEY].workspaces).length,1)
+  const after=await f.state(id);assert.equal(after.workspace.id,s.workspace.id);assert.deepEqual(after.root,s.root);assert.deepEqual(after.tabs,s.tabs)
+})
+test('focusing an open workspace from a populated window preserves both independent workspaces',async()=>{
+  const f=await fixture(), id=f.first.id;const target=await f.state(id)
+  const second=f.addWindow({url:'https://another.example/',cookieStoreId:f.identity.cookieStoreId});await f.settle();const before=await f.state(second.id)
+  await f.cmd(second.id,'restore',{workspaceId:target.workspace.id});await f.settle()
+  assert.equal(f.wins.size,2);assert.equal((await f.api.windows.getLastFocused()).id,id)
+  const after=await f.state(second.id);assert.equal(after.workspace.id,before.workspace.id);assert.deepEqual(after.tabs,before.tabs)
+})
+test('a failed individual window lookup cannot cause another owner to be bound',async()=>{
+  const f=await fixture(), id=f.first.id;const target=await f.state(id);const fresh=f.addWindow();await f.settle()
+  const get=f.api.windows.get;f.api.windows.get=async key=>{if(key===id)throw Error('Transient lookup failure');return get(key)}
+  await f.cmd(fresh.id,'restore',{workspaceId:target.workspace.id});await f.settle()
+  assert.equal(f.wins.size,1);assert.equal(f.wins.has(id),true);assert.equal(f.sessionWindows.get(id)[WINDOW_KEY],target.workspace.id)
+})
+test('simultaneous restore requests for a closed workspace produce one live window',async()=>{
+  const f=await fixture(), id=f.first.id;const target=await f.state(id);await f.cmd(id,'closeWorkspace');await f.settle()
+  const a=f.addWindow(), b=f.addWindow();await f.settle()
+  await Promise.all([f.cmd(a.id,'restore',{workspaceId:target.workspace.id}),f.cmd(b.id,'restore',{workspaceId:target.workspace.id})]);await f.settle()
+  assert.equal(f.wins.size,1);assert.equal((await f.state(a.id)).workspace.id,target.workspace.id);assert.equal(f.wins.has(b.id),false)
+  assert.equal(Object.keys(f.storage[STORAGE_KEY].workspaces).length,1)
+})
+test('duplicate native window session IDs are assigned separate workspace folders',async()=>{
+  const f=await fixture(), target=await f.state(f.first.id);const dup=f.addWindow({storedId:target.workspace.id,url:'https://duplicate.example/',cookieStoreId:f.identity.cookieStoreId});await f.settle()
+  const after=await f.state(dup.id);assert.notEqual(after.workspace.id,target.workspace.id);assert.notEqual(after.root.id,target.root.id)
+  assert.equal(f.sessionWindows.get(dup.id)[WINDOW_KEY],after.workspace.id);assert.equal((await f.state(f.first.id)).workspace.id,target.workspace.id)
+})
+test('deleting a closed workspace recursively removes its bookmarks and snapshot, not its shared container or other workspaces',async()=>{
+  const f=await fixture(),id=f.first.id;let s=await f.state(id);await f.cmd(id,'groupTabs',{tabIds:[s.tabs[0].id],name:'Nested'});await f.settle();s=await f.state(id)
+  const doomedIds=[s.root.id,s.root.children[0].id,s.root.children[0].children[0].id]
+  const other=f.addWindow({url:'https://other.example/',cookieStoreId:f.identity.cookieStoreId});await f.settle();await f.cmd(other.id,'saveActiveTab');await f.settle();const keep=await f.state(other.id)
+  await f.cmd(id,'closeWorkspace');await f.settle();await f.cmd(other.id,'deleteWorkspace',{workspaceId:s.workspace.id,confirmed:true});await f.settle()
+  assert.equal(f.storage[STORAGE_KEY].workspaces[s.workspace.id],undefined);assert.ok(doomedIds.every(bid=>!f.nodes.has(bid)))
+  assert.deepEqual((await f.state(other.id)).root,keep.root);assert.ok(f.identities.has(f.identity.cookieStoreId));assert.equal((await f.state(other.id)).workspaces.length,0)
+})
+test('deleting the current workspace closes its window and removes its native folder and snapshot',async()=>{
+  const f=await fixture(),id=f.first.id;await f.cmd(id,'saveActiveTab');await f.settle();const s=await f.state(id)
+  const other=f.addWindow();await f.settle();await f.cmd(id,'deleteWorkspace',{workspaceId:s.workspace.id,confirmed:true});await f.settle()
+  assert.equal(f.wins.has(id),false);assert.equal(f.wins.has(other.id),true);assert.equal(f.nodes.has(s.root.id),false);assert.equal(f.storage[STORAGE_KEY].workspaces[s.workspace.id],undefined)
+  assert.ok(!(await f.state(other.id)).workspaces.some(w=>w.id===s.workspace.id));assert.ok(f.identities.has(f.identity.cookieStoreId))
+})
+test('deletion requires confirmation and refuses an open workspace owned by a different window',async()=>{
+  const f=await fixture(),id=f.first.id;await f.cmd(id,'saveActiveTab');await f.settle();const s=await f.state(id)
+  const other=f.addWindow();await f.settle();await assert.rejects(f.cmd(id,'deleteWorkspace',{workspaceId:s.workspace.id}),/Confirm permanent/)
+  await assert.rejects(f.cmd(other.id,'deleteWorkspace',{workspaceId:s.workspace.id,confirmed:true}),/Focus that workspace/)
+  assert.equal(f.wins.size,2);assert.ok(f.nodes.has(s.root.id));assert.ok(f.nodes.has(s.root.children[0].id));assert.ok(f.storage[STORAGE_KEY].workspaces[s.workspace.id])
+})
+test('deletion refuses a moved folder or a folder containing another registered workspace',async()=>{
+  const f=await fixture(),id=f.first.id;const s=await f.state(id);const other=f.addWindow();await f.settle();const b=await f.state(other.id)
+  await f.api.bookmarks.move(b.root.id,{parentId:s.root.id})
+  await assert.rejects(f.cmd(id,'deleteWorkspace',{workspaceId:s.workspace.id,confirmed:true}),/Another workspace uses/)
+  await assert.rejects(f.cmd(other.id,'deleteWorkspace',{workspaceId:b.workspace.id,confirmed:true}),/moved outside Workspaces/)
+  assert.equal(f.wins.size,2);assert.ok(f.nodes.has(s.root.id));assert.ok(f.nodes.has(b.root.id))
+})
+test('if recursive bookmark deletion fails, retain workspace metadata instead of reporting success',async()=>{
+  const f=await fixture(),id=f.first.id;await f.cmd(id,'saveActiveTab');await f.settle();const s=await f.state(id)
+  const other=f.addWindow();await f.settle();await f.cmd(id,'closeWorkspace');await f.settle()
+  f.api.bookmarks.removeTree=async()=>{throw Error('Bookmark write failed')}
+  await assert.rejects(f.cmd(other.id,'deleteWorkspace',{workspaceId:s.workspace.id,confirmed:true}),/Bookmark write failed/)
+  assert.ok(f.storage[STORAGE_KEY].workspaces[s.workspace.id]);assert.ok(f.nodes.has(s.root.children[0].id))
 })
