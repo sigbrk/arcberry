@@ -2,45 +2,165 @@ TAP version 13
 # Subtest: new normal windows inherit the focused workspace container; private windows do not
 ok 1 - new normal windows inherit the focused workspace container; private windows do not
   ---
-  duration_ms: 6.044538
+  duration_ms: 6.549629
   type: 'test'
   ...
 # Subtest: saved bookmark attaches once, survives navigation, and reuses the same tab
 ok 2 - saved bookmark attaches once, survives navigation, and reuses the same tab
   ---
-  duration_ms: 4.115529
+  duration_ms: 5.073266
   type: 'test'
   ...
 # Subtest: collapse closes inactive bookmark tabs, retains active and temporary child tabs; switching away closes the retained bookmark
 ok 3 - collapse closes inactive bookmark tabs, retains active and temporary child tabs; switching away closes the retained bookmark
   ---
-  duration_ms: 4.379526
+  duration_ms: 5.420587
   type: 'test'
   ...
 # Subtest: restore archived workspace in fresh window with session and bookmark IDs intact
 ok 4 - restore archived workspace in fresh window with session and bookmark IDs intact
   ---
-  duration_ms: 4.249966
+  duration_ms: 4.412574
   type: 'test'
   ...
 # Subtest: bookmark matches never cross container and reuse exact URL without modifying it
 ok 5 - bookmark matches never cross container and reuse exact URL without modifying it
   ---
-  duration_ms: 0.176901
+  duration_ms: 0.170451
   type: 'test'
   ...
 # Subtest: other workspace bookmark IDs are rejected and containers can be changed only in a fresh empty workspace
 ok 6 - other workspace bookmark IDs are rejected and containers can be changed only in a fresh empty workspace
   ---
-  duration_ms: 2.46602
+  duration_ms: 3.0445
   type: 'test'
   ...
-1..6
-# tests 6
+# Subtest: late native new-tab URL offers setup even if the initial URL was about:blank
+ok 7 - late native new-tab URL offers setup even if the initial URL was about:blank
+  ---
+  duration_ms: 1.020292
+  type: 'test'
+  ...
+# Subtest: new window with a real URL is not replaced with the setup page
+ok 8 - new window with a real URL is not replaced with the setup page
+  ---
+  duration_ms: 0.91047
+  type: 'test'
+  ...
+# Subtest: setup submits chosen name and new identity, replacing only the blank setup tab
+ok 9 - setup submits chosen name and new identity, replacing only the blank setup tab
+  ---
+  duration_ms: 1.352931
+  type: 'test'
+  ...
+# Subtest: bulk group expands bookmarks and attaches all selected tabs without recreating or closing them
+ok 10 - bulk group expands bookmarks and attaches all selected tabs without recreating or closing them
+  ---
+  duration_ms: 2.846139
+  type: 'test'
+  ...
+# Subtest: saving a tab to the collapsed shelf reveals it rather than closing it
+ok 11 - saving a tab to the collapsed shelf reveals it rather than closing it
+  ---
+  duration_ms: 0.797594
+  type: 'test'
+  ...
+# Subtest: bulk group rejects wrong-container and duplicate URL selections before creating a folder
+ok 12 - bulk group rejects wrong-container and duplicate URL selections before creating a folder
+  ---
+  duration_ms: 0.690666
+  type: 'test'
+  ...
+# Subtest: bulk group rolls back partial bookmark writes and leaves original live tabs intact
+ok 13 - bulk group rolls back partial bookmark writes and leaves original live tabs intact
+  ---
+  duration_ms: 0.694832
+  type: 'test'
+  ...
+# Subtest: save shortcut attaches active tab, reveals bookmarks and is idempotent for nested live bookmarks
+ok 14 - save shortcut attaches active tab, reveals bookmarks and is idempotent for nested live bookmarks
+  ---
+  duration_ms: 0.91676
+  type: 'test'
+  ...
+# Subtest: bookmark shortcut uses keypress window and tab even if a different window has focus
+ok 15 - bookmark shortcut uses keypress window and tab even if a different window has focus
+  ---
+  duration_ms: 0.877992
+  type: 'test'
+  ...
+# Subtest: save shortcut leaves blank tabs and private windows unchanged
+ok 16 - save shortcut leaves blank tabs and private windows unchanged
+  ---
+  duration_ms: 0.688423
+  type: 'test'
+  ...
+# Subtest: selecting an open workspace focuses its existing window and removes only the empty provisional workspace
+ok 17 - selecting an open workspace focuses its existing window and removes only the empty provisional workspace
+  ---
+  duration_ms: 1.315586
+  type: 'test'
+  ...
+# Subtest: focusing an open workspace from a populated window preserves both independent workspaces
+ok 18 - focusing an open workspace from a populated window preserves both independent workspaces
+  ---
+  duration_ms: 0.727
+  type: 'test'
+  ...
+# Subtest: a failed individual window lookup cannot cause another owner to be bound
+ok 19 - a failed individual window lookup cannot cause another owner to be bound
+  ---
+  duration_ms: 0.867236
+  type: 'test'
+  ...
+# Subtest: simultaneous restore requests for a closed workspace produce one live window
+ok 20 - simultaneous restore requests for a closed workspace produce one live window
+  ---
+  duration_ms: 2.062596
+  type: 'test'
+  ...
+# Subtest: duplicate native window session IDs are assigned separate workspace folders
+ok 21 - duplicate native window session IDs are assigned separate workspace folders
+  ---
+  duration_ms: 0.773448
+  type: 'test'
+  ...
+# Subtest: deleting a closed workspace recursively removes its bookmarks and snapshot, not its shared container or other workspaces
+ok 22 - deleting a closed workspace recursively removes its bookmarks and snapshot, not its shared container or other workspaces
+  ---
+  duration_ms: 2.36481
+  type: 'test'
+  ...
+# Subtest: deleting the current workspace closes its window and removes its native folder and snapshot
+ok 23 - deleting the current workspace closes its window and removes its native folder and snapshot
+  ---
+  duration_ms: 1.080751
+  type: 'test'
+  ...
+# Subtest: deletion requires confirmation and refuses an open workspace owned by a different window
+ok 24 - deletion requires confirmation and refuses an open workspace owned by a different window
+  ---
+  duration_ms: 1.047932
+  type: 'test'
+  ...
+# Subtest: deletion refuses a moved folder or a folder containing another registered workspace
+ok 25 - deletion refuses a moved folder or a folder containing another registered workspace
+  ---
+  duration_ms: 4.989011
+  type: 'test'
+  ...
+# Subtest: if recursive bookmark deletion fails, retain workspace metadata instead of reporting success
+ok 26 - if recursive bookmark deletion fails, retain workspace metadata instead of reporting success
+  ---
+  duration_ms: 0.905623
+  type: 'test'
+  ...
+1..26
+# tests 26
 # suites 0
-# pass 6
+# pass 26
 # fail 0
 # cancelled 0
 # skipped 0
 # todo 0
-# duration_ms 77.513721
+# duration_ms 127.756754

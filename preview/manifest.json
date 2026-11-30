@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Sidebery Workspaces \u2014 UX preview",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Dependency-free development preview of the workspace and live bookmark sidebar. Not the full Sidebery fork.",
   "browser_specific_settings": {
     "gecko": {
