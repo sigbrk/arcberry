@@ -1,199 +1,215 @@
+v0.6 controller regression tests (mocked Firefox APIs)
+
 TAP version 13
 # Subtest: new normal windows inherit the focused workspace container; private windows do not
 ok 1 - new normal windows inherit the focused workspace container; private windows do not
   ---
-  duration_ms: 6.267587
+  duration_ms: 8.258058
   type: 'test'
   ...
 # Subtest: saved bookmark attaches once, survives navigation, and reuses the same tab
 ok 2 - saved bookmark attaches once, survives navigation, and reuses the same tab
   ---
-  duration_ms: 4.790933
+  duration_ms: 6.264008
   type: 'test'
   ...
 # Subtest: collapse closes inactive bookmark tabs, retains active and temporary child tabs; switching away closes the retained bookmark
 ok 3 - collapse closes inactive bookmark tabs, retains active and temporary child tabs; switching away closes the retained bookmark
   ---
-  duration_ms: 4.486426
+  duration_ms: 7.676844
   type: 'test'
   ...
 # Subtest: restore archived workspace in fresh window with session and bookmark IDs intact
 ok 4 - restore archived workspace in fresh window with session and bookmark IDs intact
   ---
-  duration_ms: 4.020469
+  duration_ms: 5.105524
   type: 'test'
   ...
 # Subtest: bookmark matches never cross container and reuse exact URL without modifying it
 ok 5 - bookmark matches never cross container and reuse exact URL without modifying it
   ---
-  duration_ms: 0.239162
+  duration_ms: 0.239361
   type: 'test'
   ...
 # Subtest: other workspace bookmark IDs are rejected and containers can be changed only in a fresh empty workspace
 ok 6 - other workspace bookmark IDs are rejected and containers can be changed only in a fresh empty workspace
   ---
-  duration_ms: 3.157589
+  duration_ms: 5.915434
   type: 'test'
   ...
 # Subtest: late native new-tab URL offers setup even if the initial URL was about:blank
 ok 7 - late native new-tab URL offers setup even if the initial URL was about:blank
   ---
-  duration_ms: 1.250441
+  duration_ms: 1.242957
   type: 'test'
   ...
 # Subtest: new window with a real URL is not replaced with the setup page
 ok 8 - new window with a real URL is not replaced with the setup page
   ---
-  duration_ms: 0.67244
+  duration_ms: 0.982293
   type: 'test'
   ...
 # Subtest: setup submits chosen name and new identity, replacing only the blank setup tab
 ok 9 - setup submits chosen name and new identity, replacing only the blank setup tab
   ---
-  duration_ms: 1.302197
+  duration_ms: 1.398465
   type: 'test'
   ...
 # Subtest: bulk group expands bookmarks and attaches all selected tabs without recreating or closing them
 ok 10 - bulk group expands bookmarks and attaches all selected tabs without recreating or closing them
   ---
-  duration_ms: 2.715578
+  duration_ms: 3.27249
   type: 'test'
   ...
 # Subtest: saving a tab to the collapsed shelf reveals it rather than closing it
 ok 11 - saving a tab to the collapsed shelf reveals it rather than closing it
   ---
-  duration_ms: 0.755272
+  duration_ms: 0.874796
   type: 'test'
   ...
 # Subtest: bulk group rejects wrong-container and duplicate URL selections before creating a folder
 ok 12 - bulk group rejects wrong-container and duplicate URL selections before creating a folder
   ---
-  duration_ms: 0.685179
+  duration_ms: 0.722061
   type: 'test'
   ...
 # Subtest: bulk group rolls back partial bookmark writes and leaves original live tabs intact
 ok 13 - bulk group rolls back partial bookmark writes and leaves original live tabs intact
   ---
-  duration_ms: 0.716124
+  duration_ms: 0.780658
   type: 'test'
   ...
 # Subtest: save shortcut attaches active tab, reveals bookmarks and is idempotent for nested live bookmarks
 ok 14 - save shortcut attaches active tab, reveals bookmarks and is idempotent for nested live bookmarks
   ---
-  duration_ms: 0.954585
+  duration_ms: 0.988773
   type: 'test'
   ...
 # Subtest: bookmark shortcut uses keypress window and tab even if a different window has focus
 ok 15 - bookmark shortcut uses keypress window and tab even if a different window has focus
   ---
-  duration_ms: 1.414212
+  duration_ms: 1.823451
   type: 'test'
   ...
 # Subtest: save shortcut leaves blank tabs and private windows unchanged
 ok 16 - save shortcut leaves blank tabs and private windows unchanged
   ---
-  duration_ms: 1.269469
+  duration_ms: 0.708331
   type: 'test'
   ...
 # Subtest: selecting an open workspace focuses its existing window and removes only the empty provisional workspace
 ok 17 - selecting an open workspace focuses its existing window and removes only the empty provisional workspace
   ---
-  duration_ms: 1.296098
+  duration_ms: 1.520686
   type: 'test'
   ...
 # Subtest: focusing an open workspace from a populated window preserves both independent workspaces
 ok 18 - focusing an open workspace from a populated window preserves both independent workspaces
   ---
-  duration_ms: 0.670136
+  duration_ms: 0.716473
   type: 'test'
   ...
 # Subtest: a failed individual window lookup cannot cause another owner to be bound
 ok 19 - a failed individual window lookup cannot cause another owner to be bound
   ---
-  duration_ms: 0.74741
+  duration_ms: 1.783952
   type: 'test'
   ...
 # Subtest: simultaneous restore requests for a closed workspace produce one live window
 ok 20 - simultaneous restore requests for a closed workspace produce one live window
   ---
-  duration_ms: 1.886467
+  duration_ms: 1.361371
   type: 'test'
   ...
 # Subtest: duplicate native window session IDs are assigned separate workspace folders
 ok 21 - duplicate native window session IDs are assigned separate workspace folders
   ---
-  duration_ms: 0.617879
+  duration_ms: 0.526104
   type: 'test'
   ...
 # Subtest: deleting a closed workspace recursively removes its bookmarks and snapshot, not its shared container or other workspaces
 ok 22 - deleting a closed workspace recursively removes its bookmarks and snapshot, not its shared container or other workspaces
   ---
-  duration_ms: 1.84791
+  duration_ms: 4.96592
   type: 'test'
   ...
 # Subtest: deleting the current workspace closes its window and removes its native folder and snapshot
 ok 23 - deleting the current workspace closes its window and removes its native folder and snapshot
   ---
-  duration_ms: 0.799357
+  duration_ms: 1.036083
   type: 'test'
   ...
 # Subtest: deletion requires confirmation and refuses an open workspace owned by a different window
 ok 24 - deletion requires confirmation and refuses an open workspace owned by a different window
   ---
-  duration_ms: 4.386117
+  duration_ms: 7.240833
   type: 'test'
   ...
 # Subtest: deletion refuses a moved folder or a folder containing another registered workspace
 ok 25 - deletion refuses a moved folder or a folder containing another registered workspace
   ---
-  duration_ms: 0.784636
+  duration_ms: 0.744945
   type: 'test'
   ...
 # Subtest: if recursive bookmark deletion fails, retain workspace metadata instead of reporting success
 ok 26 - if recursive bookmark deletion fails, retain workspace metadata instead of reporting success
   ---
-  duration_ms: 0.874768
+  duration_ms: 0.957978
   type: 'test'
   ...
 # Subtest: clicking a live bookmark from an ordinary tab activates the same tab ID without navigating
 ok 27 - clicking a live bookmark from an ordinary tab activates the same tab ID without navigating
   ---
-  duration_ms: 1.083966
+  duration_ms: 1.073137
   type: 'test'
   ...
 # Subtest: restricted Firefox pages remain reachable after bookmark collapse; switching back never attempts to reopen the URL
 ok 28 - restricted Firefox pages remain reachable after bookmark collapse; switching back never attempts to reopen the URL
   ---
-  duration_ms: 2.145098
+  duration_ms: 2.814887
   type: 'test'
   ...
 # Subtest: collapse also preserves an HTTP bookmark whose live tab has navigated to a protected page
 ok 29 - collapse also preserves an HTTP bookmark whose live tab has navigated to a protected page
   ---
-  duration_ms: 0.976317
+  duration_ms: 0.98673
   type: 'test'
   ...
 # Subtest: closed restricted bookmark explains the Firefox limitation and reattaches a manually reopened page
 ok 30 - closed restricted bookmark explains the Firefox limitation and reattaches a manually reopened page
   ---
-  duration_ms: 1.213957
+  duration_ms: 1.314723
   type: 'test'
   ...
 # Subtest: stale live-bookmark rows cannot activate unrelated or detached tabs
 ok 31 - stale live-bookmark rows cannot activate unrelated or detached tabs
   ---
-  duration_ms: 1.318101
+  duration_ms: 1.603177
   type: 'test'
   ...
-1..31
-# tests 31
+# Subtest: unnamed workspaces receive unique persistent numbers, even after rename or deletion
+ok 32 - unnamed workspaces receive unique persistent numbers, even after rename or deletion
+  ---
+  duration_ms: 2.8777
+  type: 'test'
+  ...
+# Subtest: migrate old unnamed workspaces without replacing their IDs or bookmark trees, and preserve the counter on restart
+ok 33 - migrate old unnamed workspaces without replacing their IDs or bookmark trees, and preserve the counter on restart
+  ---
+  duration_ms: 1.094189
+  type: 'test'
+  ...
+1..33
+# tests 33
 # suites 0
-# pass 31
+# pass 33
 # fail 0
 # cancelled 0
 # skipped 0
 # todo 0
-# duration_ms 115.816839
+# duration_ms 161.071965
+
+UI smoke tests (Chromium, mocked Firefox APIs)
 PASS: nested bookmark and tab branch guides
 PASS: live bookmark click activates the existing tab ID
 PASS: collapsed layout removes all shelf chrome, even with focused search
