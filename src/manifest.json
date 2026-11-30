@@ -15,7 +15,7 @@
     }
   },
   "author": "mbnuqw",
-  "name": "Sidebery Workspaces (dev)",
+  "name": "Arcbery",
   "version": "5.7.0",
   "default_locale": "en",
   "description": "__MSG_ExtDesc__",
@@ -63,7 +63,7 @@
   "page_action": {
     "browser_style": false,
     "default_icon": "./assets/proxy-native.svg",
-    "default_title": "Sidebery proxy off",
+    "default_title": "Arcbery proxy off",
     "default_popup": "./popup.proxy/proxy.html"
   },
   "commands": {

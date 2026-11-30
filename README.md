@@ -1,3 +1,13 @@
+# Arcbery
+
+Arcbery is a development fork of Sidebery for window-based workspaces, container identities and live bookmark tabs. For Arcbery installation, build instructions, known limitations and development history, see [WORKSPACES.md](WORKSPACES.md).
+
+**Install:** load `arcbery-install-v0.7.zip` in Firefox via `about:debugging#/runtime/this-firefox`, or select `preview/manifest.json` from an extracted source archive. Do not load the source archive itself. The standalone preview does not include the full Sidebery engine.
+
+The original Sidebery documentation follows for upstream reference; its installation links install Sidebery, not Arcbery.
+
+---
+
 <div align="center">
 
 <img src="docs/assets/readme-logo.svg" height="96" alt="Sidebery">

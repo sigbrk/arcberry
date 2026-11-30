@@ -1,7 +1,7 @@
 {
   "ExtName": {
-    "en": "Sidebery",
-    "ru": "Sidebery"
+    "en": "Arcbery",
+    "ru": "Arcbery"
   },
   "ExtDesc": {
     "en": "Tabs tree, bookmarks and history in a highly configurable sidebar.",
@@ -15,15 +15,15 @@
     "ja": "高度にカスタマイズ可能なサイドバー内のタブツリー、ブックマーク、履歴。"
   },
   "ActionTitle": {
-    "en": "Toggle Sidebery sidebar\nMiddle click: Open settings",
-    "de": "Sidebery Seitenleiste umschalten\nMittelklick: Einstellungen öffnen",
-    "fr": "Ouvrir/fermer le panneau Sidebery\nClic-milieu: Ouvrir les paramètres",
-    "hu": "A Sidebery oldalsáv ki-/bekapcsolása\nKözépső gomb: Beállítások",
-    "pl": "Włącz panel boczny Sidebery\nŚrodkowy przycisk myszy: Otwórz ustawienia",
-    "ru": "Открыть Sidebery\nСредний щелчок: открыть настройки",
-    "zh_CN": "切换 Sidebery 侧边栏\n中键点击：打开设置",
-    "zh_TW": "切換 Sidebery 側邊欄\n中鍵點選：開啟設定",
-    "ja": "Sidebery サイドバーの切り替え\n中クリック: 設定を開く"
+    "en": "Toggle Arcbery sidebar\nMiddle click: Open settings",
+    "de": "Arcbery Seitenleiste umschalten\nMittelklick: Einstellungen öffnen",
+    "fr": "Ouvrir/fermer le panneau Arcbery\nClic-milieu: Ouvrir les paramètres",
+    "hu": "A Arcbery oldalsáv ki-/bekapcsolása\nKözépső gomb: Beállítások",
+    "pl": "Włącz panel boczny Arcbery\nŚrodkowy przycisk myszy: Otwórz ustawienia",
+    "ru": "Открыть Arcbery\nСредний щелчок: открыть настройки",
+    "zh_CN": "切换 Arcbery 侧边栏\n中键点击：打开设置",
+    "zh_TW": "切換 Arcbery 側邊欄\n中鍵點選：開啟設定",
+    "ja": "Arcbery サイドバーの切り替え\n中クリック: 設定を開く"
   },
 
   "KbOpenSidebarPanel": {
@@ -1444,15 +1444,15 @@
     "ja": "URL をコピー"
   },
   "api_limit_info": {
-    "en": "Sidebery is unable to open this link due to security-related restrictions of Firefox.",
-    "de": "Aufgrund sicherheitsrelevanter Einschränkungen von Firefox kann Sidebery diesen Link nicht öffnen.",
-    "fr": "Sidebery ne peux pas ouvrir ce lien à cause des restrictions de sécurité de Firefox",
+    "en": "Arcbery is unable to open this link due to security-related restrictions of Firefox.",
+    "de": "Aufgrund sicherheitsrelevanter Einschränkungen von Firefox kann Arcbery diesen Link nicht öffnen.",
+    "fr": "Arcbery ne peux pas ouvrir ce lien à cause des restrictions de sécurité de Firefox",
     "hu": "A Firefox biztonsági beállításai miatt ezt a hivatkozást nem lehet megnyitni.",
-    "pl": "Sidebery nie jest w stanie otworzyć tego linku z powodów związanych z restrykcjami bezpieczeństwa Firefoxa.",
-    "ru": "Из-за ограничений API, связанных с безопасностью, Sidebery не может открыть эту ссылку.",
-    "zh_CN": "由于安全相关的 API 限制，Sidebery 无法打开此链接。",
-    "zh_TW": "由於安全相關的 API 限制，Sidebery 無法開啟此鏈接。",
-    "ja": "Firefox のセキュリティ関連の制限により、Sidebery はこのリンクを開けません。"
+    "pl": "Arcbery nie jest w stanie otworzyć tego linku z powodów związanych z restrykcjami bezpieczeństwa Firefoxa.",
+    "ru": "Из-за ограничений API, связанных с безопасностью, Arcbery не может открыть эту ссылку.",
+    "zh_CN": "由于安全相关的 API 限制，Arcbery 无法打开此链接。",
+    "zh_TW": "由於安全相關的 API 限制，Arcbery 無法開啟此鏈接。",
+    "ja": "Firefox のセキュリティ関連の制限により、Arcbery はこのリンクを開けません。"
   },
 
   "group_disconnected_warn": {

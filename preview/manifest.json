@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
-  "name": "Sidebery Workspaces \u2014 UX preview",
-  "version": "0.6.0",
-  "description": "Dependency-free development preview of the workspace and live bookmark sidebar. Not the full Sidebery fork.",
+  "name": "Arcbery",
+  "version": "0.7.0",
+  "description": "Arcbery development preview: window-based workspaces, tree tabs and live bookmarks. Based on Sidebery.",
   "browser_specific_settings": {
     "gecko": {
       "id": "workspace-preview-dev@local.invalid",
