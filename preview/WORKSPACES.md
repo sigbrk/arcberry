@@ -13,7 +13,15 @@ The preview uses the same workspace controller, projection and UI as the fork bu
 5. Collapse bookmarks: inactive attached tabs close, the active attached tab appears at the top, and switching to a temporary tab also closes the formerly active attached tab. Ordinary children survive. Bookmark URLs never follow navigation of an attached tab.
 6. Close a workspace, then open a fresh `⌘N` window to restore it. Archived workspaces are also available there. Selecting an already-open workspace focuses it instead. Deleting a closed workspace removes metadata, but retains bookmarks and containers.
 
-Shortcuts: **Control+Shift+B** on macOS toggles the bookmarks section and opens the sidebar if needed. **Control+Shift+T** toggles the whole sidebar (Firefox's built-in extension sidebar command). If unavailable or conflicting, assign them via `about:addons` → gear → Manage Extension Shortcuts. Full-screen behavior and native tab hiding require real Firefox testing.
+Shortcuts (macOS defaults for v0.3):
+
+| Shortcut | Action |
+|---|---|
+| Control+Shift+D | Save the active tab into the current workspace's bookmark root, keep it live, and reveal the sidebar and bookmarks. If already attached, reveal it without moving or duplicating its bookmark. |
+| Control+Shift+B | Toggle the bookmarks section; reopen the workspace sidebar if needed. |
+| Control+Shift+T | Toggle the whole workspace sidebar, including returning from Firefox's native bookmarks sidebar. |
+
+On other platforms the preview uses Alt+Shift+D/B/T. The full fork retains its platform-specific upstream sidebar shortcut. Firefox reserves Command+D, Command+Shift+D and Command+B for its native bookmark commands; an extension cannot reliably replace them. Use the extension toolbar button to return to the workspace sidebar. If a shortcut is unassigned or conflicts (including Firefox's alternate shortcuts), customize it via `about:addons` → gear → Manage Extension Shortcuts. For example, try Command+Control+B as an alternative for the bookmark section on macOS. Actual macOS shortcut dispatch and full-screen behavior require Firefox testing.
 
 The preview is a temporary addon, with a separate extension ID. Firefox removes temporary addons on browser restart; bookmark folders remain native bookmarks, but don't rely on temporary-install metadata surviving removal/reinstallation. Disable the preview before trying the fork, to avoid two workspace controllers operating on the same profile.
 
@@ -29,7 +37,7 @@ npm run build
 
 Load `addon/manifest.json` as a temporary addon using the same Firefox debugging page. `npm run test` and `npm run lint.types` run the upstream suite/type checker after dependencies are installed. `npm run build.ext` packages a built extension. The fork has a separate developer ID to avoid replacing the official Sidebery extension. Disable official Sidebery and the preview during testing.
 
-This environment has no Firefox executable and DNS access to the npm registry failed (`EAI_AGAIN`); the full Vite/Vue build, upstream tests and live browser behavior have **not** been verified. The workspace code is dependency-free and syntax-checked; all 13 controller tests against mocked Firefox APIs pass. A Chromium DOM smoke test with mocked Firefox APIs also passed the five UI scenarios (empty-region drag, inline rename, multiselect grouping, folder drop, setup form). This does not establish Firefox-specific drag or new-window behavior.
+This environment has no Firefox executable and DNS access to the npm registry failed (`EAI_AGAIN`); the full Vite/Vue build, upstream tests and live browser behavior have **not** been verified. The workspace code is dependency-free and syntax-checked; all 16 controller tests against mocked Firefox APIs pass for v0.3. A v0.2 Chromium DOM smoke test with mocked Firefox APIs also passed the five UI scenarios (empty-region drag, inline rename, multiselect grouping, folder drop, setup form). This does not establish Firefox-specific drag or new-window behavior.
 
 ## Implemented foundation
 
@@ -62,3 +70,10 @@ Vanilla Firefox WebExtensions cannot hide browser chrome directly. An optional `
 `tests/workspace/controller.test.mjs` — mocked API tests.
 
 To run only the dependency-free tests: `node --test tests/workspace/controller.test.mjs`.
+
+
+## Git history and handoff
+
+The v0.3 source package contains a local Git repository (`.git`) with the original uploaded source snapshot, the archived v0.1 and v0.2 source/preview snapshots, and subsequent actual development commits. The first three commits reconstruct those snapshots; they are not the upstream project's original Git history. Tags `upstream-snapshot`, `v0.1`, `v0.2`, and `v0.3` identify them. The installable preview lives under `preview/` and uses the same extension ID as the previous preview. Do not copy `.git` into an installable extension archive. Source and preview controllers must remain identical. Future development should commit discrete changes, add tests, and tag each packaged release. To inspect or revert without discarding local changes, use `git log --oneline --decorate`, `git diff v0.2..v0.3`, or `git switch -c rollback-v0.2 v0.2` on a clean working tree. Do not use destructive resets on uncommitted changes.
+
+To rebuild the standalone preview ZIP from the repository root: `python3 tools/package-preview.py /path/to/preview.zip`. The preview does not require npm dependencies. Keep the existing extension ID and prefer reloading an updated extracted preview folder rather than removing the extension (removal may delete extension-local metadata). Use a disposable profile and backup important tabs and bookmarks before upgrading.
