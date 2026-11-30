@@ -482,6 +482,13 @@
     "open_sync_popup": {
       "description": "__MSG_KbOpenSyncPopup__"
     },
+    "workspace_save_active_tab": {
+      "suggested_key": {
+        "default": "Alt+Shift+D",
+        "mac": "MacCtrl+Shift+D"
+      },
+      "description": "Save active tab to workspace bookmarks"
+    },
     "workspace_toggle_bookmarks": {
       "suggested_key": {
         "default": "Alt+Shift+B",

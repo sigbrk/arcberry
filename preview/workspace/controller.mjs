@@ -345,6 +345,16 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         ws.expanded = ws.expanded.includes(arg.bookmarkId) ? ws.expanded.filter(x => x !== arg.bookmarkId) : [...ws.expanded, arg.bookmarkId]; break
       }
       case 'openBookmark': await openBookmark(id, ws, arg.bookmarkId); break
+      case 'saveActiveTab': {
+        const tabs = await tabsFor(id, ws)
+        const tab = arg.tabId == null ? tabs.find(t => t.active) : tabs.find(t => t.id === arg.tabId)
+        if (!tab) throw Error('No tab to save in this workspace.')
+        // Repeated shortcuts reveal an existing attachment without moving it
+        // out of its folder or replacing its original bookmark URL.
+        if (tab.bookmarkId) ws.bookmarksVisible = true
+        else await saveTabs(id, ws, [tab.id])
+        break
+      }
       case 'saveTab': await saveTabs(id, ws, [arg.tabId], arg.parentId); break
       case 'saveTabs': await saveTabs(id, ws, arg.tabIds ?? [], arg.parentId); break
       case 'groupTabs': await saveTabs(id, ws, arg.tabIds ?? [], arg.parentId, arg.name ?? ''); break
@@ -455,13 +465,23 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       if (msg?.workspaceCommand !== 1 || !Number.isInteger(msg.windowId)) return undefined
       return enqueue(() => command(msg.windowId, msg.workspaceAction, msg.arg)).catch(err => ({ error: String(err.message ?? err) }))
     })
-    api.commands.onCommand.addListener(name => {
-      if (name !== 'workspace_toggle_bookmarks') return
+    api.commands.onCommand.addListener((name, tab) => {
+      if (name !== 'workspace_toggle_bookmarks' && name !== 'workspace_save_active_tab') return
+      if (tab?.incognito) return
       // Open while the keyboard gesture is still live. If already open this is a no-op.
       try { Promise.resolve(api.sidebarAction.open()).catch(warn) } catch (err) { warn(err) }
       void enqueue(async () => {
-        const win = await api.windows.getLastFocused()
-        if (isManagedWindow(win) && current(win.id)) await command(win.id, 'toggle')
+        // Firefox supplies the tab active at keypress; use its window rather than
+        // a later focused window, with a fallback for older browser versions.
+        const win = Number.isInteger(tab?.windowId) ? await getWindow(tab.windowId) : await api.windows.getLastFocused()
+        if (!isManagedWindow(win) || !current(win.id)) return
+        try {
+          await command(win.id, name === 'workspace_save_active_tab' ? 'saveActiveTab' : 'toggle', { tabId: tab?.id })
+          void api.runtime.sendMessage({ workspaceCommandResult: true, windowId: win.id, error: '' }).catch(() => {})
+        } catch (err) {
+          void api.runtime.sendMessage({ workspaceCommandResult: true, windowId: win.id, error: String(err.message ?? err) }).catch(() => {})
+          warn(err)
+        }
       }).catch(warn)
     })
     return ready

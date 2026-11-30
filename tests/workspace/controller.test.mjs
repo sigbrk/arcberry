@@ -157,3 +157,36 @@ test('bulk group rolls back partial bookmark writes and leaves original live tab
   await assert.rejects(f.cmd(id,'groupTabs',{tabIds:[a.id,b.id],name:'Failed group'}),/Write failed/)
   const s=await f.state(id);assert.equal(s.root.children.length,0);assert.equal(s.tabs.length,2);assert.ok(s.tabs.every(t=>!t.bookmarkId))
 })
+
+test('save shortcut attaches active tab, reveals bookmarks and is idempotent for nested live bookmarks',async()=>{
+  const f=await fixture(), id=f.first.id;let s=await f.state(id);const t=await f.api.tabs.get(s.tabs[0].id)
+  let opened=0;f.api.sidebarAction.open=async()=>{opened++}
+  f.api.commands.onCommand.emit('workspace_save_active_tab',t);await f.settle();s=await f.state(id)
+  assert.equal(opened,1);assert.equal(s.workspace.bookmarksVisible,true);assert.equal(s.tabs.length,1)
+  const bookmarkId=s.root.children[0].id;assert.equal(s.tabs[0].bookmarkId,bookmarkId)
+  await f.cmd(id,'groupTabs',{tabIds:[t.id],name:'Nested'});await f.cmd(id,'toggle')
+  await f.api.tabs.update(t.id,{url:'https://example.org/navigated'});await f.settle()
+  f.api.commands.onCommand.emit('workspace_save_active_tab',t);await f.settle();s=await f.state(id)
+  assert.equal(opened,2);assert.equal(s.workspace.bookmarksVisible,true);assert.equal(s.root.children.length,1)
+  const saved=s.root.children[0].children[0];assert.equal(saved.id,bookmarkId);assert.equal(saved.url,t.url)
+  assert.equal(s.tabs[0].id,t.id);assert.equal(s.tabs[0].url,'https://example.org/navigated')
+})
+test('bookmark shortcut uses keypress window and tab even if a different window has focus',async()=>{
+  const f=await fixture(), id=f.first.id;const a=await f.api.tabs.get((await f.state(id)).tabs[0].id)
+  const other=f.addWindow({url:'https://other.example/',cookieStoreId:f.identity.cookieStoreId});await f.settle()
+  f.api.commands.onCommand.emit('workspace_save_active_tab',a);await f.settle()
+  assert.equal((await f.state(id)).root.children.length,1);assert.equal((await f.state(other.id)).root.children.length,0)
+  f.api.commands.onCommand.emit('workspace_toggle_bookmarks',a);await f.settle()
+  assert.equal((await f.state(id)).workspace.bookmarksVisible,false);assert.equal((await f.state(other.id)).workspace.bookmarksVisible,false)
+})
+test('save shortcut leaves blank tabs and private windows unchanged',async()=>{
+  const f=await fixture(), id=f.first.id;await f.cmd(id,'newTab');await f.settle()
+  const a=(await f.state(id)).tabs.find(t=>t.active)
+  await assert.rejects(f.cmd(id,'saveActiveTab',{tabId:a.id}),/nonblank tabs/)
+  const before=await f.state(id);assert.equal(before.root.children.length,0)
+  const privateWin=f.addWindow({incognito:true,url:'https://private.example/'});await f.controller.idle()
+  let opened=0;f.api.sidebarAction.open=async()=>{opened++}
+  const privateTab=(await f.api.tabs.query({windowId:privateWin.id}))[0]
+  f.api.commands.onCommand.emit('workspace_save_active_tab',{...privateTab,incognito:true});await f.controller.idle()
+  assert.equal(opened,0);assert.equal((await f.state(privateWin.id)).unmanaged,true)
+})

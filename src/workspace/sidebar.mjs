@@ -254,7 +254,7 @@ function init() {
     }
     const bar = h('div', 'ws-section-head')
     bar.append(btn(`${ws.bookmarksVisible ? '▾' : '▸'} Bookmarks`, ws.bookmarksVisible ? 'Collapse bookmarks and close inactive bookmark tabs' : 'Expand bookmarks', () => run('toggle'), 'ws-main'))
-    bar.append(btn('★+', 'Save active tab in workspace bookmarks', () => active && run('saveTab', { tabId: active.id })))
+    bar.append(btn('★+', 'Save active tab in workspace bookmarks', () => active && run('saveActiveTab', { tabId: active.id })))
     const newFolder = btn('+▱', 'Create a bookmark folder', () => {
       const form = field('Create folder', '', name => run('folder', { name }), 'Folder name'); bar.after(form); form.querySelector('input').focus()
     })
@@ -347,6 +347,10 @@ function init() {
   document.addEventListener('pointerdown', e=>{if(menu&&!menu.contains(e.target))closeMenu()})
   document.addEventListener('keydown', e=>{if(e.key==='Escape'&&menu){e.preventDefault();closeMenu();return}})
   shell.addEventListener('keydown',e=>{if(e.key==='Escape'&&!editing){selected.clear();anchor=null;updateSelection()}e.stopPropagation()})
-  browser.runtime.onMessage.addListener(m=>{if(m?.workspaceChanged&&m.windowId===win.id)schedule()})
+  browser.runtime.onMessage.addListener(m=>{
+    if(m?.windowId!==win.id)return
+    if(m.workspaceCommandResult){error=m.error??'';lastKey='';schedule()}
+    else if(m.workspaceChanged)schedule()
+  })
   refresh()
 }

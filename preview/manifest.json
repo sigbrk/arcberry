@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Sidebery Workspaces \u2014 UX preview",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Dependency-free development preview of the workspace and live bookmark sidebar. Not the full Sidebery fork.",
   "browser_specific_settings": {
     "gecko": {
@@ -39,6 +39,13 @@
     "default_icon": "icon.svg"
   },
   "commands": {
+    "workspace_save_active_tab": {
+      "suggested_key": {
+        "default": "Alt+Shift+D",
+        "mac": "MacCtrl+Shift+D"
+      },
+      "description": "Save active tab to workspace bookmarks"
+    },
     "workspace_toggle_bookmarks": {
       "suggested_key": {
         "default": "Alt+Shift+B",
