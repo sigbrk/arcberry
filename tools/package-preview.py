@@ -10,8 +10,9 @@ args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
 preview = root / 'preview'
 manifest = json.loads((preview / 'manifest.json').read_text())
-for name in ('controller.mjs', 'core.mjs', 'sidebar.mjs', 'background.mjs', 'setup.mjs'):
-    assert (preview / 'workspace' / name).read_bytes() == (root / 'src' / 'workspace' / name).read_bytes(), f'{name} differs from fork source'
+for file in (root / 'src' / 'workspace').iterdir():
+    if file.is_file():
+        assert (preview / 'workspace' / file.name).read_bytes() == file.read_bytes(), f'{file.name} differs from fork source'
 output = args.output.resolve()
 if output.is_relative_to(preview):
     parser.error('Output must be outside preview/')
@@ -22,6 +23,10 @@ with ZipFile(output, 'w', ZIP_DEFLATED) as archive:
 with ZipFile(output) as archive:
     assert archive.testzip() is None
     assert 'manifest.json' in archive.namelist()
-    for file in (manifest['background']['page'], manifest['sidebar_action']['default_panel'], *manifest['icons'].values()):
+    assert json.loads(archive.read('manifest.json')) == manifest
+    assert not any('.git' in Path(name).parts for name in archive.namelist())
+    for file in (manifest['background']['page'], manifest['sidebar_action']['default_panel'],
+                 manifest['sidebar_action']['default_icon'], manifest['browser_action']['default_icon'],
+                 *manifest['icons'].values()):
         assert file in archive.namelist(), f'Missing {file}'
 print(output)
