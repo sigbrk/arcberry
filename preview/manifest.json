@@ -46,7 +46,7 @@
         "default": "Alt+Shift+D",
         "mac": "MacCtrl+Shift+D"
       },
-      "description": "Save active tab to workspace bookmarks"
+      "description": "Toggle active tab in workspace bookmarks"
     },
     "workspace_toggle_bookmarks": {
       "suggested_key": {

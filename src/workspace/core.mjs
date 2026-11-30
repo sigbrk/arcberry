@@ -17,9 +17,18 @@ export function flattenBookmarks(root) {
   walk(root)
   return nodes
 }
+// A narrow allowlist of Firefox's own management pages, not content-bearing
+// about:reader, arbitrary extensions, local files, or other privileged URLs.
+const managementPages = new Set(['about:debugging', 'about:addons', 'about:config', 'about:preferences',
+  'about:support', 'about:profiles', 'about:processes', 'about:performance', 'about:memory', 'about:networking', 'about:keyboard'])
+export const isManagementPage = url => managementPages.has(String(url ?? '').split(/[?#]/, 1)[0].toLowerCase())
+export function matchesIdentity(tab, containerId, bookmarkUrl = tab.url) {
+  return tab.cookieStoreId === containerId || (isManagementPage(tab.url) && isManagementPage(bookmarkUrl))
+}
 export function validBinding(workspace, tab, binding, nodes) {
-  return binding?.workspaceId === workspace.id && tab.cookieStoreId === workspace.containerId &&
-    typeof nodes.get(binding.bookmarkId)?.url === 'string' ? binding.bookmarkId : null
+  const url = nodes.get(binding?.bookmarkId)?.url
+  return binding?.workspaceId === workspace.id && typeof url === 'string' &&
+    matchesIdentity(tab, workspace.containerId, url) ? binding.bookmarkId : null
 }
 // Be conservative about automatic closure: Firefox can reject privileged,
 // local-file and other non-web URLs when an extension tries to reopen them.
@@ -29,8 +38,8 @@ export function collapsedClosures(tabs, activeId, nodes) {
     canAutoReopen(t.url) && canAutoReopen(nodes?.get(t.bookmarkId)?.url)).map(t => t.id)
 }
 export function matchingTab(tabs, bookmark, containerId) {
-  return tabs.find(t => t.cookieStoreId === containerId && t.bookmarkId === bookmark.id) ??
-    tabs.find(t => t.cookieStoreId === containerId && t.url === bookmark.url)
+  return tabs.find(t => matchesIdentity(t, containerId, bookmark.url) && t.bookmarkId === bookmark.id) ??
+    tabs.find(t => matchesIdentity(t, containerId, bookmark.url) && t.url === bookmark.url)
 }
 // Separate shelf roots from ordinary roots; each live tab is rendered exactly once.
 export function projectTabs(tabs, { shelfVisible = true } = {}) {

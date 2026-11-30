@@ -158,7 +158,7 @@ test('bulk group rolls back partial bookmark writes and leaves original live tab
   const s=await f.state(id);assert.equal(s.root.children.length,0);assert.equal(s.tabs.length,2);assert.ok(s.tabs.every(t=>!t.bookmarkId))
 })
 
-test('save shortcut attaches active tab, reveals bookmarks and is idempotent for nested live bookmarks',async()=>{
+test('bookmark shortcut toggles nested live bookmarks without closing or navigating the tab',async()=>{
   const f=await fixture(), id=f.first.id;let s=await f.state(id);const t=await f.api.tabs.get(s.tabs[0].id)
   let opened=0;f.api.sidebarAction.open=async()=>{opened++}
   f.api.commands.onCommand.emit('workspace_save_active_tab',t);await f.settle();s=await f.state(id)
@@ -167,9 +167,14 @@ test('save shortcut attaches active tab, reveals bookmarks and is idempotent for
   await f.cmd(id,'groupTabs',{tabIds:[t.id],name:'Nested'});await f.cmd(id,'toggle')
   await f.api.tabs.update(t.id,{url:'https://example.org/navigated'});await f.settle()
   f.api.commands.onCommand.emit('workspace_save_active_tab',t);await f.settle();s=await f.state(id)
-  assert.equal(opened,2);assert.equal(s.workspace.bookmarksVisible,true);assert.equal(s.root.children.length,1)
-  const saved=s.root.children[0].children[0];assert.equal(saved.id,bookmarkId);assert.equal(saved.url,t.url)
+  assert.equal(opened,2);assert.equal(s.workspace.bookmarksVisible,false);assert.equal(s.root.children.length,1)
+  assert.equal(s.root.children[0].title,'Nested');assert.equal(s.root.children[0].children.length,0)
+  assert.equal(f.nodes.has(bookmarkId),false);assert.equal(s.tabs[0].bookmarkId,null)
   assert.equal(s.tabs[0].id,t.id);assert.equal(s.tabs[0].url,'https://example.org/navigated')
+  assert.equal(s.tabs[0].active,true)
+  f.api.commands.onCommand.emit('workspace_save_active_tab',t);await f.settle();s=await f.state(id)
+  assert.equal(s.workspace.bookmarksVisible,true);assert.equal(s.tabs[0].id,t.id)
+  assert.equal(s.root.children.find(b=>b.url)?.url,'https://example.org/navigated')
 })
 test('bookmark shortcut uses keypress window and tab even if a different window has focus',async()=>{
   const f=await fixture(), id=f.first.id;const a=await f.api.tabs.get((await f.state(id)).tabs[0].id)
@@ -458,9 +463,9 @@ test('move folder into another folder and refuse cycles; transfer a closed folde
   assert.equal((await f.state(id)).root.children.length,0)
 })
 
-test('changing identity with restricted URL is refused before altering any tabs or bookmarks',async()=>{
+test('changing identity with non-management restricted URLs is refused before altering tabs',async()=>{
   const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0]
-  await f.api.tabs.update(a.id,{url:'about:debugging#/runtime/this-firefox'});await f.settle()
+  await f.api.tabs.update(a.id,{url:'file:///private/document.html'});await f.settle()
   const before=await f.state(id)
   await assert.rejects(f.cmd(id,'changeIdentity',{containerId:'firefox-default'}),/Cannot reopen/)
   const after=await f.state(id)
@@ -555,4 +560,69 @@ test('split members survive collapse and cannot be individually transferred',asy
   await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://second.example/',active:true,splitViewId:7});await f.settle()
   await f.cmd(id,'toggle');await f.settle();assert.ok((await f.state(id)).tabs.some(t=>t.id===first.id))
   await assert.rejects(f.cmd(id,'transfer',{tabIds:[first.id]}),/Separate the split view/)
+})
+
+
+test('identity changes preserve Firefox management tabs and migrate web tabs with bookmark associations',async()=>{
+  const f=await fixture(),id=f.first.id,original=(await f.state(id)).tabs[0]
+  await f.cmd(id,'saveActiveTab');await f.settle()
+  const b=(await f.state(id)).root.children[0]
+  const url='about:debugging#/runtime/this-firefox'
+  const debug=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url,active:true});await f.settle()
+  await f.cmd(id,'saveActiveTab');await f.settle()
+  const debugBookmark=(await f.state(id)).root.children.find(x=>x.url===url)
+  const create=f.api.tabs.create;f.api.tabs.create=async info=>{if(info.url===url)throw Error('Illegal URL');return create(info)}
+  await f.cmd(id,'changeIdentity',{containerId:'firefox-default'});await f.settle()
+  let s=await f.state(id)
+  assert.equal(s.workspace.containerId,'firefox-default');assert.equal(s.tabs.length,2)
+  const kept=s.tabs.find(t=>t.id===debug.id),web=s.tabs.find(t=>t.bookmarkId===b.id)
+  assert.equal(kept.cookieStoreId,f.identity.cookieStoreId);assert.equal(kept.bookmarkId,debugBookmark.id);assert.ok(kept.active)
+  assert.notEqual(web.id,original.id);assert.equal(web.cookieStoreId,'firefox-default');assert.equal(web.url,original.url)
+  await f.cmd(id,'activate',{tabId:web.id});await f.cmd(id,'openBookmark',{bookmarkId:debugBookmark.id});await f.settle()
+  assert.ok((await f.state(id)).tabs.find(t=>t.id===debug.id).active)
+  // A later ordinary web navigation must not get the management-page exception.
+  await f.api.tabs.update(debug.id,{url:'https://private.example/'});await f.settle()
+  s=await f.state(id);assert.equal(s.tabs.find(t=>t.id===debug.id).bookmarkId,null)
+  assert.equal(matchingTab(s.tabs,{id:'x',url:'https://private.example/'},'firefox-default'),undefined)
+  await assert.rejects(f.cmd(id,'saveActiveTab',{tabId:debug.id}),/workspace identity/)
+})
+
+test('creating a new identity with only management pages preserves native tabs and supports later new tabs',async()=>{
+  const f=await fixture(),id=f.first.id,t=(await f.state(id)).tabs[0]
+  await f.api.tabs.update(t.id,{url:'about:addons'});await f.settle();await f.cmd(id,'saveActiveTab');await f.settle()
+  await f.cmd(id,'changeIdentity',{name:'Second'});await f.settle()
+  let s=await f.state(id);assert.notEqual(s.workspace.containerId,f.identity.cookieStoreId)
+  assert.equal(s.tabs.length,1);assert.equal(s.tabs[0].id,t.id);assert.ok(s.tabs[0].bookmarkId)
+  const cid=s.workspace.containerId;await f.cmd(id,'newTab');await f.settle()
+  s=await f.state(id);assert.equal(s.tabs.find(t=>t.active).cookieStoreId,cid)
+})
+
+test('native tab closure removes the live tab but retains the original bookmark and can reopen it',async()=>{
+  const f=await fixture(),id=f.first.id,t=(await f.state(id)).tabs[0]
+  await f.cmd(id,'saveActiveTab');await f.settle();const bookmark=(await f.state(id)).root.children[0]
+  await f.api.tabs.update(t.id,{url:'https://example.org/changed'});await f.settle()
+  await f.cmd(id,'newTab');await f.cmd(id,'activate',{tabId:t.id});await f.settle()
+  // Native Cmd+W is a Firefox close, not an Arcbery command.
+  await f.api.tabs.remove(t.id);await f.settle();let s=await f.state(id)
+  assert.ok(!s.tabs.some(t=>t.bookmarkId===bookmark.id))
+  assert.equal(s.root.children[0].url,bookmark.url);assert.ok(!f.tabs.has(t.id))
+  await f.cmd(id,'openBookmark',{bookmarkId:bookmark.id});await f.settle();s=await f.state(id)
+  assert.equal(s.tabs.find(t=>t.bookmarkId===bookmark.id).url,bookmark.url)
+})
+
+test('explicit remove-bookmark command preserves the live tab and refuses a stale request',async()=>{
+  const f=await fixture(),id=f.first.id,t=(await f.state(id)).tabs[0]
+  await f.cmd(id,'saveActiveTab');await f.settle();await f.cmd(id,'removeLiveBookmark',{tabId:t.id});await f.settle()
+  let s=await f.state(id);assert.equal(s.root.children.length,0);assert.equal(s.tabs[0].id,t.id);assert.equal(s.tabs[0].bookmarkId,null)
+  await assert.rejects(f.cmd(id,'removeLiveBookmark',{tabId:t.id}),/no live bookmark/)
+  s=await f.state(id);assert.equal(s.root.children.length,0)
+})
+
+
+test('failed bookmark deletion preserves the live binding and tab',async()=>{
+  const f=await fixture(),id=f.first.id,t=(await f.state(id)).tabs[0]
+  await f.cmd(id,'saveActiveTab');await f.settle();const before=await f.state(id)
+  const remove=f.api.bookmarks.remove;f.api.bookmarks.remove=async bid=>{if(bid===before.tabs[0].bookmarkId)throw Error('Write failed');return remove(bid)}
+  await assert.rejects(f.cmd(id,'saveActiveTab'),/Write failed/)
+  const after=await f.state(id);assert.deepEqual(after.root,before.root);assert.deepEqual(after.tabs,before.tabs)
 })

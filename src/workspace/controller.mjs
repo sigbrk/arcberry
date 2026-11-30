@@ -1,5 +1,5 @@
 import { DEFAULT_CONTAINER, WINDOW_KEY, TAB_KEY, TREE_KEY, STORAGE_KEY, isBlank, isManagedWindow,
-  flattenBookmarks, validBinding, collapsedClosures, matchingTab, canAutoReopen, untitledWorkspaceNumber, domainOf, markdownLinks, inSplitView } from './core.mjs'
+  flattenBookmarks, validBinding, collapsedClosures, matchingTab, canAutoReopen, untitledWorkspaceNumber, domainOf, markdownLinks, inSplitView, isManagementPage, matchesIdentity } from './core.mjs'
 
 // A single background writer serializes events and commands across all windows.
 export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(), warn = console.warn } = {}) {
@@ -259,7 +259,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const tabs = await tabsFor(id, ws), ids = new Set(tabIds)
     const selected = tabs.filter(t => ids.has(t.id))
     if (!ids.size || selected.length !== ids.size || selected.some(t =>
-      t.cookieStoreId !== ws.containerId || !t.url || emptyUrl(t.url))) {
+      !matchesIdentity(t, ws.containerId) || !t.url || emptyUrl(t.url))) {
       throw Error('Select nonblank tabs in this workspace identity.')
     }
     const { nodes } = await treeFor(ws)
@@ -313,6 +313,14 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     ws.bookmarksVisible = true; ws.fresh = false
     ws.expanded = [...new Set([...ws.expanded, dest.id, parent.id])]
     trees.delete(ws.id)
+  }
+  async function removeLiveBookmark(ws, tab) {
+    const {nodes} = await treeFor(ws)
+    const bookmark = nodes.get(tab.bookmarkId)
+    if (!bookmark?.url || bookmark.id === ws.folderId) throw Error('Tab has no live bookmark in this workspace.')
+    await api.bookmarks.remove(bookmark.id)
+    trees.delete(ws.id)
+    await api.sessions.removeTabValue(tab.id, TAB_KEY)
   }
   async function startBrowsing(id, ws, arg = {}) {
     const old = await requireEmpty(id, ws)
@@ -477,14 +485,17 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const old = await tabsFor(id, ws)
     if (arg.name?.trim()) {
       // Check restricted URLs before creating an unused container.
-      old.forEach(t => reopenOptions(t, id, 'pending'))
+      old.filter(t => !isManagementPage(t.url)).forEach(t => reopenOptions(t, id, 'pending'))
       cid = (await api.contextualIdentities.create({ name: arg.name.trim(), color: 'blue', icon: 'fingerprint' })).cookieStoreId
     }
     if (!await identityExists(cid)) throw Error('Container not found.')
-    const recreate = old.filter(t => t.cookieStoreId !== cid)
+    // Native browser-management pages cannot be recreated by WebExtensions.
+    // Leave them in their actual cookie store, even if it differs from the
+    // workspace default. Never extend this exception to ordinary web pages.
+    const recreate = old.filter(t => t.cookieStoreId !== cid && !isManagementPage(t.url))
     if (recreate.some(inSplitView)) throw Error('Separate the split view in Firefox before changing identity.')
     recreate.forEach(t => reopenOptions(t, id, cid))
-    if (!recreate.length) { ws.containerId = cid; await save(); return }
+    if (!recreate.length) { ws.containerId = cid; await save(); notifyRegistry(); return }
     const undo = [], map = new Map(old.map(t => [t.id, t.id]))
     const previous = ws.containerId
     try {
@@ -680,7 +691,8 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       const result = await api.sessions.restore(r.sessionId), tab = result.tab
       if(!tab || tab.windowId!==id) throw Error('Firefox restored the tab in a different window.')
       internalTabs.add(tab.id); restored.set(r.tab.id,tab.id)
-      if(r.tab.bookmarkId && (await treeFor(ws)).nodes.has(r.tab.bookmarkId) && tab.cookieStoreId===ws.containerId) {
+      const saved = r.tab.bookmarkId ? (await treeFor(ws)).nodes.get(r.tab.bookmarkId) : null
+      if(saved?.url && matchesIdentity(tab, ws.containerId, saved.url)) {
         if(!existingBindings.has(r.tab.bookmarkId)) { await api.sessions.setTabValue(tab.id,TAB_KEY,{workspaceId:ws.id,bookmarkId:r.tab.bookmarkId}); existingBindings.add(r.tab.bookmarkId);ws.bookmarksVisible=true }
         else await api.sessions.removeTabValue(tab.id,TAB_KEY)
       }
@@ -808,11 +820,16 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         const tabs = await tabsFor(id, ws)
         const tab = arg.tabId == null ? tabs.find(t => t.active) : tabs.find(t => t.id === arg.tabId)
         if (!tab) throw Error('No tab to save in this workspace.')
-        // Repeated shortcuts reveal an existing attachment without moving it
-        // out of its folder or replacing its original bookmark URL.
-        if (tab.bookmarkId) ws.bookmarksVisible = true
+        // Toggle actual bookmark membership, without touching the live tab,
+        // its navigation history, its children, or any containing folder.
+        if (tab.bookmarkId) await removeLiveBookmark(ws, tab)
         else await saveTabs(id, ws, [tab.id])
         break
+      }
+      case 'removeLiveBookmark': {
+        const tab = (await tabsFor(id, ws)).find(t => t.id === arg.tabId)
+        if (!tab?.bookmarkId) throw Error('Tab has no live bookmark in this workspace.')
+        await removeLiveBookmark(ws, tab); break
       }
       case 'saveTab': await saveTabs(id, ws, [arg.tabId], arg.parentId); break
       case 'saveTabs': await saveTabs(id, ws, arg.tabIds ?? [], arg.parentId); break
