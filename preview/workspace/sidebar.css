@@ -68,3 +68,36 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 .ws-confirm-delete { border: 1px solid var(--ws-border); border-radius: 6px; padding: 6px; flex-shrink: 0; }
 .ws-confirm-delete p { margin: 2px 0 6px; font-size: 11px; overflow-wrap: anywhere; }
 #workspace-shell .ws-danger { color: light-dark(#a62e19,#ffb6a6); }
+
+/* Tree guides share one axis across folders, bookmarks and ordinary tabs. */
+#workspace-shell {
+  --ws-tree-step: 14px;
+  --ws-tree-padding: 4px;
+  --ws-tree-axis: 12px;
+  --ws-tree-stroke: light-dark(#a5acb8,#626a79);
+}
+.ws-tree-row {
+  position: relative;
+  padding-inline-start: calc(var(--ws-tree-padding) + var(--ws-depth,0) * var(--ws-tree-step));
+}
+#workspace-shell .ws-tree-control {
+  flex: 0 0 16px; width: 16px; min-width: 16px;
+  padding-inline: 0; text-align: center;
+}
+.ws-tree-guide {
+  position: absolute; pointer-events: none; top: 0;
+  inset-inline-start: calc(var(--ws-tree-axis) + var(--ws-guide-depth,0) * var(--ws-tree-step));
+  border-inline-start: 1px solid var(--ws-tree-stroke);
+}
+.ws-tree-trunk { bottom: 0; }
+.ws-tree-elbow {
+  height: 50%; width: calc(var(--ws-tree-step) - 4px);
+  border-block-end: 1px solid var(--ws-tree-stroke);
+  border-end-start-radius: 2px;
+}
+.ws-tree-stem { top: calc(50% + 7px); bottom: 0; }
+
+/* The collapsed shelf leaves only the workspace header and live tab tree. */
+#workspace-shell.ws-shelf-collapsed { gap: 2px; }
+#workspace-shell.ws-shelf-collapsed .ws-header { padding-bottom: 2px; }
+#workspace-shell .ws-show-bookmarks { color: var(--ws-muted); }

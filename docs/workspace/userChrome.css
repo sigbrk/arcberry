@@ -15,7 +15,10 @@
  * all native/extension sidebar panels in this profile. The workspace panel
  * has its own compact title and close button. Remove these rules if you
  * want Firefox's sidebar selector/header back. Use the sidebar shortcut. */
-#sidebar-header,
-#sidebar-panel-header {
+/* Namespace-independent selectors also work in existing stylesheets with
+ * a default XUL namespace; the revamped header can be an HTML custom element. */
+*|*[id="sidebar-header"],
+*|*[id="sidebar-panel-header"],
+*|sidebar-panel-header {
   display: none !important;
 }
