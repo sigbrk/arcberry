@@ -271,7 +271,7 @@ function init() {
       actions.append(btn('Cancel','Cancel identity change',()=>{pendingIdentity=null;render()}));panel.append(actions);contents.push(panel)
     }
     if(pendingTransfer) {
-      const panel=h('section','ws-confirm-delete');panel.append(h('p','',pendingTransfer.folderId?'Move bookmark folder to workspace':'Move selected tabs to workspace'))
+      const panel=h('section','ws-confirm-delete');panel.append(h('p','',pendingTransfer.folderId?'Move bookmark folder to workspace':pendingTransfer.bookmarkId?'Move bookmark to workspace':'Move selected tabs to workspace'))
       const select=h('select','ws-destination');select.setAttribute('aria-label','Destination workspace')
       const first=h('option','','New workspace (new window)');first.value='';select.append(first);select.disabled=!!pendingTransfer.newOnly
       for(const w of [...workspaces].sort((a,b)=>b.updated-a.updated)) { const opt=h('option','',`${w.name} · ${w.status} · ${identityName(w.containerId)}`); opt.value=w.id;select.append(opt) }
@@ -370,6 +370,7 @@ function init() {
       const main = btn(t.title || t.url || 'New tab', t.url || 'New tab', e => selectTab(e,t,()=>run('activate', { tabId:t.id, ...(t.bookmarkId ? {bookmarkId:t.bookmarkId} : {}) })), 'ws-main')
       if (t.active) main.setAttribute('aria-current','page')
       main.draggable = true; row.append(main); markIdentity(row, t)
+      row.append(btn('×', 'Close tab', e=>{e.stopPropagation();run('closeTab',{tabId:t.id})}, 'ws-tab-close'))
       dropOn(row, item => { if (item.kind === 'tab' && (item.ids?.length ?? 1) === 1 && item.id!==t.id) run('moveTab', {tabId:item.id,parentId:t.id}) })
       host.append(row)
       if (!t.folded) children.forEach((child,i) => renderTab(child, [...path,i < children.length-1], host, seen))
@@ -413,7 +414,8 @@ function init() {
         const main = btn(b.title || b.url,b.url,e=>t?selectTab(e,t,()=>run('activate',{tabId:t.id,bookmarkId:b.id})):run('openBookmark',{bookmarkId:b.id}),'ws-main')
         if (t?.active) main.setAttribute('aria-current','page')
         row.append(main); markIdentity(row, t)
-        if(!t)row.addEventListener('contextmenu',e=>contextMenu(e,[['Copy link as Markdown',()=>copyMarkdown({bookmarkId:b.id})]]))
+        if(t) row.append(btn('×', 'Close live bookmark tab', e=>{e.stopPropagation();run('closeTab',{tabId:t.id})}, 'ws-tab-close'))
+        else row.addEventListener('contextmenu',e=>contextMenu(e,[['Move bookmark to workspace…',()=>offerTransfer({bookmarkId:b.id})],['Copy link as Markdown',()=>copyMarkdown({bookmarkId:b.id})]]))
         main.draggable = true
         host.append(row)
         if (t && !t.folded) children.forEach((child,i) => renderTab(child,[...path,i < children.length-1],host))

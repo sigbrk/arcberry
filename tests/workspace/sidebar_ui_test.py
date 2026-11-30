@@ -82,6 +82,25 @@ with sync_playwright() as p:
     assert page.locator('.ws-folder-toggle[aria-expanded="true"]').count() == 2
     assert page.locator('.ws-divider').evaluate('(e)=>e.getBoundingClientRect().height') >= 3
     print('PASS: minimal layout, larger rows, tree guides, prominent folder icons and divider')
+    page.mouse.move(0, 0)
+    ordinary = page.locator('[data-tab-id="1"]')
+    close = ordinary.locator('.ws-tab-close')
+    assert close.evaluate('(e)=>getComputedStyle(e).opacity') == '0'
+    assert close.evaluate('(e)=>getComputedStyle(e).pointerEvents') == 'none'
+    original_width = ordinary.locator('.ws-main').bounding_box()['width']
+    ordinary.hover()
+    assert close.evaluate('(e)=>getComputedStyle(e).opacity') == '1'
+    assert ordinary.locator('.ws-main').bounding_box()['width'] == original_width
+    close.click()
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='closeTab'&&c.arg.tabId===1)")
+    page.mouse.move(0, 0)
+    live = page.locator('[data-bookmark-id="b2"]')
+    live.hover()
+    assert live.locator('.ws-tab-close').evaluate('(e)=>getComputedStyle(e).opacity') == '1'
+    live.locator('.ws-tab-close').click()
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='closeTab'&&c.arg.tabId===3)")
+    assert page.locator('[data-bookmark-id="b3"] .ws-tab-close').count() == 0
+    print('PASS: hover-only close buttons on ordinary and live bookmark tabs, no row reflow')
     page.locator('.ws-bookmark .ws-main').filter(has_text='Docs').click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='activate')")
     assert page.evaluate('harness.calls.at(-1).arg') == {'tabId':3,'bookmarkId':'b2'}
@@ -121,6 +140,11 @@ with sync_playwright() as p:
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='transfer'&&c.arg.folderId==='folder')")
     assert page.evaluate('harness.calls.at(-1).arg.folderId') == 'folder'
     print('PASS: folder promotion')
+    page.locator('[data-bookmark-id="b3"] .ws-main').click(button='right')
+    page.get_by_role('menuitem',name='Move bookmark to workspace…').click()
+    page.get_by_role('button',name='Confirm workspace transfer').click()
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='transfer'&&c.arg.bookmarkId==='b3')")
+    print('PASS: unopened bookmark transfer')
     # Synthetic data transfer mimics a drag starting on a draggable folder title.
     page.evaluate("""()=>{const src=document.querySelector('[data-bookmark-id=\"nested\"] .ws-main'), target=document.querySelector('[data-bookmark-id=\"folder\"]');const dt=new DataTransfer();for(const [el,type] of [[src,'dragstart'],[target,'dragenter'],[target,'dragover'],[target,'drop'],[src,'dragend']])el.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer:dt}));}""")
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='moveBookmark'&&c.arg.bookmarkId==='nested'&&c.arg.parentId==='folder')")

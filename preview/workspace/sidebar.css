@@ -125,3 +125,9 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 #workspace-shell .ws-folder-toggle { display: inline-flex; align-items: center; justify-content: center; color: light-dark(#5373a3,#9db9df); padding: 0; }
 .ws-folder-icon { width: 20px; height: 20px; flex-shrink: 0; }
 .ws-identity-mismatch { font-size: 11px; line-height: 14px; border: 1px solid currentColor; border-radius: 4px; color: light-dark(#935400,#ffc395); min-width: 14px; text-align: center; flex-shrink: 0; cursor: help; }
+
+/* Reserve close-button space so text never shifts on hover. Keyboard users
+ * can also reveal the button by focusing it. Saved, closed bookmarks have none. */
+#workspace-shell .ws-tab-close { flex: 0 0 24px; width: 24px; padding: 0; line-height: 24px; font-size: 18px; color: var(--ws-muted); opacity: 0; pointer-events: none; }
+#workspace-shell .ws-line:hover .ws-tab-close, #workspace-shell .ws-tab-close:focus-visible { opacity: 1; pointer-events: auto; }
+#workspace-shell .ws-tab-close:hover { color: inherit; background: var(--ws-hover); }
