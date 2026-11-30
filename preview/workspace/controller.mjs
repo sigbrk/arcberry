@@ -4,7 +4,7 @@ import { DEFAULT_CONTAINER, WINDOW_KEY, TAB_KEY, TREE_KEY, STORAGE_KEY, isBlank,
 // A single background writer serializes events and commands across all windows.
 export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(), warn = console.warn } = {}) {
   let registry = { version: 1, rootId: null, nextUntitledNumber: 1, workspaces: {} }
-  const windows = new Map(), trees = new Map(), treeOverrides = new Map()
+  const windows = new Map(), trees = new Map(), treeOverrides = new Map(), tabRevisions = new Map()
   // Undo is session-local and bounded. Do not persist stale native tab IDs.
   const undoLog = [], internalTabs = new Set(), routeCandidates = new Set()
   const pushUndo = entry => { undoLog.push(entry); if (undoLog.length > 30) undoLog.shift(); notifyRegistry() }
@@ -21,6 +21,12 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   const notify = windowId => { void api.runtime.sendMessage({ workspaceChanged: true, windowId }).catch(() => {}) }
   const notifyRegistry = () => { for (const id of windows.keys()) notify(id) }
   const current = id => registry.workspaces[windows.get(id)]
+  // Invalidate the last empty observation synchronously, before queued captures.
+  function tabsChanged(id) {
+    tabRevisions.set(id, (tabRevisions.get(id) ?? 0) + 1)
+    const ws = current(id); if (ws) ws.emptyOnClose = false
+  }
+  const isEmptyTab = t => !!t.url && emptyUrl(t.url) && (!t.pendingUrl || emptyUrl(t.pendingUrl)) && !t.pinned && !t.bookmarkId
   const getNode = async id => { try { return (await api.bookmarks.get(id))[0] } catch { return null } }
   const getWindow = async id => { try { return await api.windows.get(id) } catch { return null } }
   const bindingOf = async id => { try { return await api.sessions.getTabValue(id, TAB_KEY) } catch { return null } }
@@ -59,7 +65,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       const parentId = ids.has(preferred) && preferred !== t.id ? preferred : (ids.has(t.openerTabId) && t.openerTabId !== t.id && preferred !== null ? t.openerTabId : null)
       return { id: t.id, index: t.index, url: t.url ?? '', title: t.title ?? '', active: !!t.active, pinned: !!t.pinned,
         discarded: !!t.discarded, splitViewId: t.splitViewId, favIconUrl: t.favIconUrl, cookieStoreId: t.cookieStoreId,
-        parentId, folded: !!(override?.folded ?? data?.folded),
+        parentId, folded: !!(override?.folded ?? data?.folded), ...(t.pendingUrl ? {pendingUrl:t.pendingUrl} : {}),
         bookmarkId: validBinding(ws, t, await bindingOf(t.id), nodes) }
     }))
     // Firefox's duplicate-tab/session restore can copy session values. Retain one attachment;
@@ -77,8 +83,13 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   async function capture(id) {
     const ws = current(id)
     if (!ws || !await getWindow(id)) return
-    const tabs = (await tabsFor(id, ws)).filter(t => t.url !== setupUrl)
-    if (!tabs.length) return // a closing window is not an empty saved session
+    const revision = tabRevisions.get(id) ?? 0
+    const all = await tabsFor(id, ws)
+    if (!all.length || revision !== (tabRevisions.get(id) ?? 0)) {
+      ws.emptyOnClose = false; return // an uncertain observation cannot justify deletion
+    }
+    const tabs = all.filter(t => t.url !== setupUrl || !isEmptyTab(t))
+    ws.emptyOnClose = all.every(isEmptyTab)
     ws.snapshot = tabs.map(({ favIconUrl, ...t }) => t)
     ws.updated = Date.now(); await save()
   }
@@ -87,7 +98,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       throw Error('Workspace already belongs to another window.')
     }
     await api.sessions.setWindowValue(id, WINDOW_KEY, ws.id)
-    windows.set(id, ws.id); ws.status = 'open'; await save()
+    windows.set(id, ws.id); ws.status = 'open'; ws.emptyOnClose = false; await save()
     await setTitle(id, ws); notifyRegistry()
   }
   // Do not treat a transient windows.get failure as evidence that a window is
@@ -372,7 +383,8 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       for (const tab of target.snapshot ?? []) {
         if (!target.bookmarksVisible && tab.bookmarkId && !tab.active) continue
         const options = { windowId: id, cookieStoreId: target.containerId, active: false, pinned: tab.pinned }
-        if (tab.url && !emptyUrl(tab.url)) options.url = tab.url
+        const restoreUrl = emptyUrl(tab.url) && tab.pendingUrl && !emptyUrl(tab.pendingUrl) ? tab.pendingUrl : tab.url
+        if (restoreUrl && !emptyUrl(restoreUrl)) options.url = restoreUrl
         if (idMap.has(tab.parentId) && !tab.pinned) options.openerTabId = idMap.get(tab.parentId)
         const next = await createTab(options)
         created.push(next.id); idMap.set(tab.id, next.id)
@@ -407,7 +419,28 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     await closeHidden(id, target)
     notifyRegistry()
   }
-  // Only explicit confirmation can remove native bookmarks and the snapshot.
+  // Never remove a container, or recursively delete anything during cleanup.
+  // The window must have been observed empty before it closed; a pending or
+  // unsaved navigation is deliberately not considered an empty workspace.
+  async function cleanupEmptyClosed(ws) {
+    if (ws.status !== 'closed' || !ws.emptyOnClose || !Array.isArray(ws.snapshot) ||
+        !ws.snapshot.every(isEmptyTab) || await openWindowFor(ws) !== null) return false
+    if (!ws.folderId || !registry.rootId) return false
+    const folder = await getNode(ws.folderId)
+    if (!folder || folder.url || folder.type === 'separator' || folder.parentId !== registry.rootId ||
+        Object.values(registry.workspaces).some(w => w.id !== ws.id && w.folderId === folder.id)) return false
+    if ((await api.bookmarks.getChildren(folder.id)).length) return false
+    // Nonrecursive remove also refuses if something was added during the check.
+    await api.bookmarks.remove(folder.id)
+    forgetWorkspace(ws)
+    return true
+  }
+  function forgetWorkspace(target) {
+    delete registry.workspaces[target.id]; trees.delete(target.id)
+    registry.domainRoutes=(registry.domainRoutes??[]).filter(r=>r.workspaceId!==target.id)
+    for(let i=undoLog.length-1;i>=0;i--) if(undoLog[i].source===target.id||undoLog[i].dest===target.id) undoLog.splice(i,1)
+  }
+  // Only explicit confirmation can remove nonempty native bookmarks and the snapshot.
   // Never delete a shared container or a folder that belongs to another workspace.
   async function deleteWorkspace(id, targetId, confirmed) {
     if (confirmed !== true) throw Error('Confirm permanent workspace deletion.')
@@ -442,9 +475,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       windows.delete(owner); treeOverrides.delete(owner); target.status = 'closed'
       await save(); notifyRegistry()
     }
-    delete registry.workspaces[target.id]; trees.delete(target.id)
-    registry.domainRoutes=(registry.domainRoutes??[]).filter(r=>r.workspaceId!==target.id)
-    for(let i=undoLog.length-1;i>=0;i--) if(undoLog[i].source===target.id||undoLog[i].dest===target.id) undoLog.splice(i,1)
+    forgetWorkspace(target)
     await save(); notifyRegistry()
   }
   // Keep the bookmark URL separate from the current navigation. Only recreate
@@ -516,13 +547,16 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     notifyRegistry()
   }
   async function transfer(id, ws, arg, reverse = null, autoRoute = false) {
+    trees.delete(ws.id)
     const source = await tabsFor(id, ws), { nodes } = await treeFor(ws)
     const folder = arg.folderId ? nodes.get(arg.folderId) : null
     if (arg.folderId && (!folder || (folder.id === ws.folderId && !reverse?.promoted) || folder.url || folder.type === 'separator')) throw Error('Choose a bookmark folder in this workspace.')
-    const branch = folder ? flattenBookmarks(folder) : null
+    const bookmark = arg.bookmarkId ? nodes.get(arg.bookmarkId) : null
+    if (arg.bookmarkId && (!bookmark?.url || folder)) throw Error('Choose a saved bookmark in this workspace.')
+    const branch = folder ? flattenBookmarks(folder) : bookmark ? flattenBookmarks(bookmark) : null
     if (branch && Object.values(registry.workspaces).some(w => w.id !== ws.id && branch.has(w.folderId))) throw Error('Folder contains another workspace.')
-    const ids = new Set(folder ? source.filter(t => t.bookmarkId && branch.has(t.bookmarkId)).map(t=>t.id) : arg.tabIds ?? [])
-    if (folder) {
+    const ids = new Set(branch ? source.filter(t => t.bookmarkId && branch.has(t.bookmarkId)).map(t=>t.id) : arg.tabIds ?? [])
+    if (branch) {
       // Include ordinary descendants of the folder's live bookmarks, but not
       // bookmarks belonging to an unrelated folder.
       let changed = true
@@ -532,7 +566,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     if (selected.some(inSplitView)) throw Error('Separate the split view in Firefox before moving these tabs.')
     if (reverse && branch && (branch.size!==reverse.branchIds.length || reverse.branchIds.some(id=>!branch.has(id)))) throw Error('The folder contents changed; undo refused.')
     if (reverse && (selected.length !== reverse.moved.length || selected.some(t => !reverse.moved.includes(t.id)))) throw Error('The transferred folder has changed; undo refused.')
-    if ((!folder && !ids.size) || selected.length !== ids.size || selected.some(t => t.url === setupUrl)) throw Error('Select tabs in this workspace.')
+    if ((!branch && !ids.size) || selected.length !== ids.size || selected.some(t => t.url === setupUrl)) throw Error('Select tabs in this workspace.')
     let dest = arg.workspaceId ? registry.workspaces[arg.workspaceId] : null
     if (arg.workspaceId && (!dest || dest.id === ws.id)) throw Error('Choose another workspace.')
     const cid = dest?.containerId ?? ws.containerId
@@ -557,7 +591,13 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     }
     // Move native bookmark nodes (not copies). Keep bookmark IDs and URLs.
     const destRoot = await folderFor(dest)
-    const movingNodes = folder ? [folder] : selected.filter(t=>t.bookmarkId).map(t=>nodes.get(t.bookmarkId))
+    const movingNodes = folder ? [folder] : bookmark ? [bookmark] : selected.filter(t=>t.bookmarkId).map(t=>nodes.get(t.bookmarkId))
+    const sourceRootNode = (await api.bookmarks.getSubTree(ws.folderId))[0]
+    const destRootNode = (await api.bookmarks.getSubTree(destRoot))[0]
+    const sourceNodes = flattenBookmarks(sourceRootNode), destinationNodes = flattenBookmarks(destRootNode)
+    if (sourceNodes.has(destRoot) || destinationNodes.has(ws.folderId)) throw Error('Workspace bookmark folders overlap. Transfer refused.')
+    if (movingNodes.some(n=>sourceNodes.get(n.id)?.parentId !== n.parentId || !sourceNodes.has(n.id)) ||
+        (branch && [...branch.keys()].some(bid=>!sourceNodes.has(bid)))) throw Error('The source bookmarks changed. Retry the transfer.')
     const undo = [], map = new Map(), replacements = []
     const oldVisible = dest.bookmarksVisible, oldExpanded = dest.expanded, oldFresh = dest.fresh, oldFolder = dest.folderId, sourceFresh = ws.fresh
     const oldSourceFolder = ws.folderId
@@ -598,8 +638,11 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       for (const node of movingNodes) {
         const previous = {parentId:node.parentId}; if(Number.isInteger(node.index))previous.index=node.index
         const prior = reverse?.nodes.find(n=>n.id===node.id)
-        await api.bookmarks.move(node.id, prior ? {parentId:prior.parentId,...(Number.isInteger(prior.index)?{index:prior.index}:{})} : {parentId:promoted ? await rootFolder() : destRoot})
+        const target = prior ? {parentId:prior.parentId,...(Number.isInteger(prior.index)?{index:prior.index}:{})} : {parentId:promoted ? await rootFolder() : destRoot}
         undo.push(()=>api.bookmarks.move(node.id,previous))
+        await api.bookmarks.move(node.id, target)
+        const [moved] = await api.bookmarks.get(node.id)
+        if (moved?.parentId !== target.parentId) throw Error('Firefox did not move the bookmark. Transfer cancelled.')
       }
       if (promoted) dest.folderId = folder.id
       if (reverse?.promoted) {
@@ -629,6 +672,14 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         dest.bookmarksVisible = true
         if (folder) dest.expanded = [...new Set([...dest.expanded, ...ws.expanded.filter(x=>branch.has(x)),folder.id])]
       }
+      // Verify using fresh native subtrees, not possibly stale UI caches. A
+      // successful move must have exactly one owning workspace, by native ID.
+      const movedSource = flattenBookmarks((await api.bookmarks.getSubTree(ws.folderId))[0])
+      const movedDest = flattenBookmarks((await api.bookmarks.getSubTree(dest.folderId))[0])
+      const movedIds = branch ? [...branch.keys()] : movingNodes.map(n=>n.id)
+      if (movedIds.some(bid=>movedSource.has(bid) || !movedDest.has(bid))) {
+        throw Error('Bookmark transfer could not be verified. Attempting rollback.')
+      }
       dest.fresh = false; ws.fresh = false
       trees.delete(ws.id); trees.delete(dest.id)
       const active = selected.find(t=>t.active) ?? selected[0]
@@ -636,7 +687,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       await save()
     } catch(err) {
       dest.bookmarksVisible=oldVisible;dest.expanded=oldExpanded;dest.fresh=oldFresh;dest.folderId=oldFolder;ws.fresh=sourceFresh;ws.folderId=oldSourceFolder
-      await rollbackChanges(undo); await save(); notifyRegistry(); throw err
+      await rollbackChanges(undo); trees.delete(ws.id); trees.delete(dest.id); await save(); notifyRegistry(); throw err
     }
     // Commit: originals with changed identities are no longer needed. If a
     // removal fails, retain the new copies rather than risking data loss.
@@ -653,7 +704,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     if (promoted && !(await api.bookmarks.getChildren(destRoot)).length) await api.bookmarks.remove(destRoot).catch(warn)
     await capture(destId); await capture(id)
     if (!reverse && selected.every(t=>t.cookieStoreId===sourceContainer)) pushUndo({kind:'transfer',source:ws.id,dest:dest.id,
-      sourceContainer,destContainer, folderId:folder?.id, promoted, nodes:originalNodes, trees:originalTrees,
+      sourceContainer,destContainer, folderId:folder?.id, bookmarkId:bookmark?.id, promoted, nodes:originalNodes, trees:originalTrees,
       originalIds:selected.map(t=>t.id), moved:selected.map(t=>map.get(t.id)), branchIds:branch?[...branch.keys()]:[]})
     if (!autoRoute || selected.some(t=>t.active)) { await api.windows.update(destId,{focused:true}); lastFocused=destId }
     notifyRegistry()
@@ -666,7 +717,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const tabs = await tabsFor(destId,dest), {nodes} = await treeFor(dest)
     if (entry.moved.some(id=>!tabs.some(t=>t.id===id && t.cookieStoreId===dest.containerId))) throw Error('A transferred tab was closed or moved; undo refused.')
     if (entry.nodes.some(n=>!nodes.has(n.id))) throw Error('A transferred bookmark was removed; undo refused.')
-    await transfer(destId,dest,{workspaceId:source.id,folderId:entry.folderId,tabIds:entry.moved},entry)
+    await transfer(destId,dest,{workspaceId:source.id,folderId:entry.folderId,bookmarkId:entry.bookmarkId,tabIds:entry.moved},entry)
   }
   async function closeWithUndo(id, ws, ids) {
     const tabs = await tabsFor(id,ws), selected = tabs.filter(t=>ids.includes(t.id))
@@ -682,6 +733,12 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       const candidates = after.filter(x=>x.tab?.sessionId && !prior.has(x.tab.sessionId) && x.tab.windowId===id && x.tab.url===tab.url && x.tab.cookieStoreId===tab.cookieStoreId)
       if(candidates.length===1) records.push({sessionId:candidates[0].tab.sessionId,tab})
     } } finally { if(records.length) pushUndo({kind:'close',source:ws.id,records}) }
+    // Firefox can close the window itself when its last tab is closed. An
+    // explicit Arcbery close-all action, unlike a native window-close event,
+    // is evidence that the selected tabs were intentionally removed.
+    if (selected.length === tabs.length && !(await api.windows.getAll({windowTypes:['normal']})).some(w=>w.id===id)) {
+      ws.snapshot = []; ws.emptyOnClose = true; await save()
+    }
   }
   async function undoClose(id, ws, entry) {
     const available = await api.sessions.getRecentlyClosed()
@@ -926,11 +983,16 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     })
     api.windows.onFocusChanged.addListener(id => { if (windows.has(id)) lastFocused = id })
     api.windows.onRemoved.addListener(id => { void enqueue(async () => {
-      const ws = current(id); windows.delete(id); treeOverrides.delete(id)
-      if (ws) { ws.status = [...windows.values()].includes(ws.id) ? 'open' : 'closed'; await save(); notifyRegistry() }
+      const ws = current(id); windows.delete(id); treeOverrides.delete(id); tabRevisions.delete(id)
+      if (ws) {
+        ws.status = [...windows.values()].includes(ws.id) ? 'open' : 'closed'
+        try { await cleanupEmptyClosed(ws) } catch (err) { warn(err) }
+        await save(); notifyRegistry()
+      }
     }).catch(warn) })
     api.tabs.onCreated.addListener(tab => {
       const existing = !!current(tab.windowId)
+      tabsChanged(tab.windowId)
       void refresh(tab.windowId, async () => {
         const internal = internalTabs.delete(tab.id)
         const replacement = await handleNewTab(tab,current(tab.windowId))
@@ -939,7 +1001,8 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     })
     api.tabs.onActivated.addListener(({ windowId }) => { void refresh(windowId, async () => { await closeHidden(windowId, current(windowId)) }).catch(warn) })
     api.tabs.onUpdated.addListener((_, change, tab) => {
-      if (change.url !== undefined || change.title !== undefined || change.pinned !== undefined || change.openerTabId !== undefined || change.discarded !== undefined || change.favIconUrl !== undefined || change.splitViewId !== undefined) {
+      if (change.url !== undefined || change.pendingUrl !== undefined || change.title !== undefined || change.pinned !== undefined || change.openerTabId !== undefined || change.discarded !== undefined || change.favIconUrl !== undefined || change.splitViewId !== undefined) {
+        if (change.url !== undefined || change.pendingUrl !== undefined || change.pinned !== undefined) tabsChanged(tab.windowId)
         void refresh(tab.windowId, async () => {
           const ws = current(tab.windowId); if (change.url && !emptyUrl(change.url)) ws.fresh = false
           else if (change.url && change.url !== setupUrl) {
@@ -950,10 +1013,10 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         }).catch(warn)
       }
     })
-    api.tabs.onRemoved.addListener((tabId, info) => { routeCandidates.delete(tabId);internalTabs.delete(tabId); if (!info.isWindowClosing) void refresh(info.windowId).catch(warn) })
+    api.tabs.onRemoved.addListener((tabId, info) => { routeCandidates.delete(tabId);internalTabs.delete(tabId); if (!info.isWindowClosing) { tabsChanged(info.windowId); void refresh(info.windowId).catch(warn) } })
     api.tabs.onMoved.addListener((_, info) => { void refresh(info.windowId).catch(warn) })
-    api.tabs.onAttached.addListener((_, info) => { void refresh(info.newWindowId).catch(warn) })
-    api.tabs.onDetached.addListener((_, info) => { void refresh(info.oldWindowId).catch(warn) })
+    api.tabs.onAttached.addListener((_, info) => { tabsChanged(info.newWindowId); void refresh(info.newWindowId).catch(warn) })
+    api.tabs.onDetached.addListener((_, info) => { tabsChanged(info.oldWindowId); void refresh(info.oldWindowId).catch(warn) })
     for (const event of [api.bookmarks.onCreated, api.bookmarks.onRemoved, api.bookmarks.onMoved, api.bookmarks.onChanged]) {
       event.addListener(() => { trees.clear(); for (const id of windows.keys()) notify(id) })
     }

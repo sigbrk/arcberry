@@ -456,6 +456,8 @@ test('move folder into another folder and refuse cycles; transfer a closed folde
   await assert.rejects(f.cmd(id,'moveBookmark',{bookmarkId:one.id,parentId:two.id}),/into itself/)
   // Expected rejection is logged by the mock background; use idle rather than settle.
   const w=f.addWindow();await f.controller.idle();await f.cmd(w.id,'initialize',{name:'Destination'});await f.controller.idle()
+  // Retain a meaningful tab so the destination is not automatically cleaned up.
+  await f.api.tabs.update((await f.state(w.id)).tabs[0].id,{url:'https://destination.example/'});await f.controller.idle()
   const dest=(await f.state(w.id)).workspace;await f.cmd(w.id,'closeWorkspace');await f.controller.idle()
   await f.cmd(id,'transfer',{folderId:one.id,workspaceId:dest.id});await f.controller.idle()
   const destId=[...f.wins.keys()].find(x=>x!==id),s=await f.state(destId)
@@ -625,4 +627,94 @@ test('failed bookmark deletion preserves the live binding and tab',async()=>{
   const remove=f.api.bookmarks.remove;f.api.bookmarks.remove=async bid=>{if(bid===before.tabs[0].bookmarkId)throw Error('Write failed');return remove(bid)}
   await assert.rejects(f.cmd(id,'saveActiveTab'),/Write failed/)
   const after=await f.state(id);assert.deepEqual(after.root,before.root);assert.deepEqual(after.tabs,before.tabs)
+})
+
+
+test('closing an unused new workspace removes its empty native root and metadata, even for a unique identity',async()=>{
+  const f=await fixture(),win=f.addWindow();await f.settle();await f.cmd(win.id,'initialize',{newIdentity:'Disposable project'});await f.settle()
+  const before=await f.state(win.id),cid=before.workspace.containerId
+  assert.notEqual(cid,f.identity.cookieStoreId)
+  assert.equal(before.workspace.emptyOnClose,true)
+  await f.api.windows.remove(win.id);await f.settle()
+  assert.equal(f.storage[STORAGE_KEY].workspaces[before.workspace.id],undefined)
+  assert.equal(f.nodes.has(before.root.id),false);assert.ok(f.identities.has(cid))
+  assert.equal(Object.keys(f.storage[STORAGE_KEY].workspaces).length,1)
+})
+test('closing a fresh setup window removes the empty workspace but does not delete its inherited identity',async()=>{
+  const f=await fixture(),win=f.addWindow();await f.settle();const before=await f.state(win.id)
+  assert.equal(before.workspace.emptyOnClose,true)
+  await f.cmd(win.id,'closeWorkspace');await f.settle()
+  assert.equal(f.storage[STORAGE_KEY].workspaces[before.workspace.id],undefined);assert.ok(f.identities.has(f.identity.cookieStoreId))
+})
+test('cleanup preserves a workspace with saved bookmarks even when all live tabs are blank',async()=>{
+  const f=await fixture(),id=f.first.id,t=(await f.state(id)).tabs[0]
+  await f.cmd(id,'saveTab',{tabId:t.id});await f.cmd(id,'newTab');await f.cmd(id,'closeTab',{tabId:t.id});await f.settle()
+  const s=await f.state(id);assert.equal(s.workspace.emptyOnClose,true)
+  await f.cmd(id,'closeWorkspace');await f.settle()
+  assert.equal(f.storage[STORAGE_KEY].workspaces[s.workspace.id].status,'closed');assert.ok(f.nodes.has(s.root.children[0].id))
+})
+test('cleanup preserves pending navigations and pinned blank tabs',async()=>{
+  const f=await fixture()
+  for(const patch of [{pendingUrl:'https://pending.example/'},{pinned:true}]) {
+    const w=f.addWindow();await f.settle();await f.cmd(w.id,'initialize',{});await f.settle()
+    const t=(await f.state(w.id)).tabs[0];await f.api.tabs.update(t.id,patch);await f.settle()
+    const before=await f.state(w.id);assert.equal(before.workspace.emptyOnClose,false)
+    await f.cmd(w.id,'closeWorkspace');await f.settle();assert.equal(f.storage[STORAGE_KEY].workspaces[before.workspace.id].status,'closed')
+  }
+})
+test('cleanup refuses to delete a nonempty folder added during close and retains its workspace',async()=>{
+  const f=await fixture(),w=f.addWindow();await f.settle();const s=await f.state(w.id)
+  const remove=f.api.bookmarks.remove
+  f.api.bookmarks.remove=async bid=>{if(bid===s.root.id)await f.api.bookmarks.create({parentId:bid,title:'Added concurrently',url:'https://keep.example/'});return remove(bid)}
+  await f.api.windows.remove(w.id);await f.controller.idle()
+  assert.equal(f.storage[STORAGE_KEY].workspaces[s.workspace.id].status,'closed');assert.equal((await f.api.bookmarks.getChildren(s.root.id)).length,1)
+})
+test('navigation immediately before native window close invalidates the empty snapshot',async()=>{
+  const f=await fixture(),w=f.addWindow();await f.settle();await f.cmd(w.id,'initialize',{});await f.settle()
+  const before=await f.state(w.id);assert.equal(before.workspace.emptyOnClose,true)
+  await f.api.tabs.update(before.tabs[0].id,{url:'https://new.example/'});await f.api.windows.remove(w.id);await f.controller.idle()
+  assert.ok(f.storage[STORAGE_KEY].workspaces[before.workspace.id]);assert.ok(f.nodes.has(before.root.id))
+})
+test('move an unopened bookmark by native ID to a new workspace and undo it without opening a tab',async()=>{
+  const f=await fixture(),id=f.first.id,s=await f.state(id)
+  const b=await f.api.bookmarks.create({parentId:s.root.id,title:'Saved link',url:'https://saved.example/'})
+  const another=await f.api.bookmarks.create({parentId:s.root.id,title:'Independent copy',url:b.url});await f.settle()
+  await f.cmd(id,'transfer',{bookmarkId:b.id});await f.settle()
+  const destId=[...f.wins.keys()].find(x=>x!==id),d=await f.state(destId)
+  assert.deepEqual((await f.state(id)).root.children.map(n=>n.id),[another.id]);assert.deepEqual(d.root.children.map(n=>n.id),[b.id])
+  assert.equal(d.tabs.some(t=>t.url===b.url),false)
+  await f.cmd(destId,'undo');await f.settle()
+  assert.deepEqual(new Set((await f.state(id)).root.children.map(n=>n.id)),new Set([another.id,b.id]));assert.equal((await f.state(destId)).root.children.length,0)
+})
+test('a silently ignored bookmark move is detected and rolls back live tab transfer',async()=>{
+  const f=await fixture(),id=f.first.id;await f.cmd(id,'saveActiveTab');await f.settle();const s=await f.state(id),b=s.root.children[0]
+  const move=f.api.bookmarks.move
+  f.api.bookmarks.move=async (bid,info)=>bid===b.id&&info.parentId!==s.root.id?(await f.api.bookmarks.get(bid))[0]:move(bid,info)
+  await assert.rejects(f.cmd(id,'transfer',{tabIds:[s.tabs[0].id]}),/did not move the bookmark/);await f.controller.idle()
+  const after=await f.state(id);assert.equal(after.root.children[0].id,b.id);assert.equal(after.tabs[0].bookmarkId,b.id);assert.ok(after.tabs.some(t=>t.id===s.tabs[0].id))
+  const destId=[...f.wins.keys()].find(x=>x!==id);assert.equal((await f.state(destId)).root.children.length,0)
+})
+test('failed second bookmark move rolls back the first move, all tabs and bookmark bindings',async()=>{
+  const f=await fixture(),id=f.first.id;await f.cmd(id,'saveActiveTab');await f.settle()
+  const t=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://second.example/',active:true});await f.settle();await f.cmd(id,'saveTab',{tabId:t.id});await f.settle()
+  const s=await f.state(id),[a,b]=s.root.children,move=f.api.bookmarks.move
+  f.api.bookmarks.move=async(bid,info)=>{if(bid===b.id&&info.parentId!==s.root.id)throw Error('Injected bookmark failure');return move(bid,info)}
+  await assert.rejects(f.cmd(id,'transfer',{tabIds:s.tabs.map(t=>t.id)}),/Injected bookmark failure/);await f.controller.idle()
+  const after=await f.state(id);assert.deepEqual(new Set(after.root.children.map(n=>n.id)),new Set([a.id,b.id]))
+  assert.deepEqual(new Set(after.tabs.map(t=>t.bookmarkId)),new Set([a.id,b.id]))
+  const destId=[...f.wins.keys()].find(x=>x!==id);assert.equal((await f.state(destId)).root.children.length,0)
+})
+
+
+test('explicit last-tab closure deletes the empty workspace if Firefox closes its window',async()=>{
+  const f=await fixture(),id=f.first.id,s=await f.state(id),remove=f.api.tabs.remove
+  f.api.tabs.remove=async ids=>{await remove(ids);if(f.wins.has(id)&&!(await f.api.tabs.query({windowId:id})).length)await f.api.windows.remove(id)}
+  await f.cmd(id,'closeTab',{tabId:s.tabs[0].id});await f.settle()
+  assert.equal(f.storage[STORAGE_KEY].workspaces[s.workspace.id],undefined);assert.ok(f.identities.has(f.identity.cookieStoreId))
+})
+test('explicit last live bookmark closure preserves saved bookmark and clears the session if Firefox closes its window',async()=>{
+  const f=await fixture(),id=f.first.id;await f.cmd(id,'saveActiveTab');await f.settle();const s=await f.state(id),remove=f.api.tabs.remove
+  f.api.tabs.remove=async ids=>{await remove(ids);if(f.wins.has(id)&&!(await f.api.tabs.query({windowId:id})).length)await f.api.windows.remove(id)}
+  await f.cmd(id,'closeTab',{tabId:s.tabs[0].id});await f.settle()
+  const saved=f.storage[STORAGE_KEY].workspaces[s.workspace.id];assert.equal(saved.status,'closed');assert.deepEqual(saved.snapshot,[]);assert.ok(f.nodes.has(s.root.children[0].id))
 })
