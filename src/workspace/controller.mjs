@@ -1,5 +1,5 @@
 import { DEFAULT_CONTAINER, WINDOW_KEY, TAB_KEY, TREE_KEY, STORAGE_KEY, isBlank, isManagedWindow,
-  flattenBookmarks, validBinding, collapsedClosures, matchingTab } from './core.mjs'
+  flattenBookmarks, validBinding, collapsedClosures, matchingTab, canAutoReopen } from './core.mjs'
 
 // A single background writer serializes events and commands across all windows.
 export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(), warn = console.warn } = {}) {
@@ -182,7 +182,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const tabs = await tabsFor(id, ws)
     const active = tabs.find(t => t.active)
     if (!active) return
-    const ids = collapsedClosures(tabs, active.id)
+    const ids = collapsedClosures(tabs, active.id, (await treeFor(ws)).nodes)
     if (ids.length) await api.tabs.remove(ids)
   }
   async function requireEmpty(id, ws) {
@@ -197,11 +197,24 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   async function openBookmark(id, ws, bookmarkId) {
     const { nodes } = await treeFor(ws), bookmark = nodes.get(bookmarkId)
     if (!bookmark?.url) throw Error('Bookmark is not in this workspace.')
-    if (!await identityExists(ws.containerId)) throw Error('Workspace container no longer exists.')
     const tabs = await tabsFor(id, ws)
     let tab = matchingTab(tabs, bookmark, ws.containerId)
-    if (!tab) tab = await api.tabs.create({ windowId: id, cookieStoreId: ws.containerId, url: bookmark.url, active: true })
-    await api.sessions.setTabValue(tab.id, TAB_KEY, { workspaceId: ws.id, bookmarkId })
+    if (!tab) {
+      if (!await identityExists(ws.containerId)) throw Error('Workspace container no longer exists.')
+      try {
+        tab = await api.tabs.create({ windowId: id, cookieStoreId: ws.containerId, url: bookmark.url, active: true })
+      } catch (err) {
+        if (!canAutoReopen(bookmark.url) && /illegal url|privileged|not allowed|access denied/i.test(String(err.message ?? err))) {
+          throw Error(`Firefox cannot reopen this page from an extension: ${bookmark.url}. Open it manually in this workspace, then click its bookmark to attach the tab.`)
+        }
+        throw err
+      }
+    }
+    // An already attached tab needs no new URL or session write. In particular,
+    // do not navigate privileged browser pages or lose a tab's current history.
+    if (tab.bookmarkId !== bookmarkId) {
+      await api.sessions.setTabValue(tab.id, TAB_KEY, { workspaceId: ws.id, bookmarkId })
+    }
     await api.tabs.update(tab.id, { active: true })
     ws.fresh = false; await closeHidden(id, ws)
   }
@@ -443,7 +456,15 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       case 'saveTabs': await saveTabs(id, ws, arg.tabIds ?? [], arg.parentId); break
       case 'groupTabs': await saveTabs(id, ws, arg.tabIds ?? [], arg.parentId, arg.name ?? ''); break
       case 'detach': await tabInWindow(arg.tabId); await api.sessions.removeTabValue(arg.tabId, TAB_KEY); break
-      case 'activate': await tabInWindow(arg.tabId); await api.tabs.update(arg.tabId, { active: true }); await closeHidden(id, ws); break
+      case 'activate': {
+        const tab = await tabInWindow(arg.tabId)
+        if (arg.bookmarkId != null && validBinding(ws, tab, await bindingOf(tab.id), (await treeFor(ws)).nodes) !== arg.bookmarkId) {
+          // The row might be stale (tab closed, detached or reattached). Do not
+          // activate an unrelated tab or silently navigate to a saved URL.
+          throw Error('This live bookmark has changed. Click its updated row to reopen it.')
+        }
+        await api.tabs.update(tab.id, { active: true }); await closeHidden(id, ws); break
+      }
       case 'closeTab': await tabInWindow(arg.tabId); await api.tabs.remove(arg.tabId); break
       case 'newTab': {
         if (!await identityExists(ws.containerId)) throw Error('Container not found.')

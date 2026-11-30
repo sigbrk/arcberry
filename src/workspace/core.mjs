@@ -16,19 +16,25 @@ export function validBinding(workspace, tab, binding, nodes) {
   return binding?.workspaceId === workspace.id && tab.cookieStoreId === workspace.containerId &&
     typeof nodes.get(binding.bookmarkId)?.url === 'string' ? binding.bookmarkId : null
 }
-export function collapsedClosures(tabs, activeId) {
-  return tabs.filter(t => t.bookmarkId && t.id !== activeId).map(t => t.id)
+// Be conservative about automatic closure: Firefox can reject privileged,
+// local-file and other non-web URLs when an extension tries to reopen them.
+export const canAutoReopen = url => /^https?:\/\//i.test(url ?? '')
+export function collapsedClosures(tabs, activeId, nodes) {
+  return tabs.filter(t => t.bookmarkId && t.id !== activeId &&
+    canAutoReopen(t.url) && canAutoReopen(nodes?.get(t.bookmarkId)?.url)).map(t => t.id)
 }
 export function matchingTab(tabs, bookmark, containerId) {
   return tabs.find(t => t.cookieStoreId === containerId && t.bookmarkId === bookmark.id) ??
     tabs.find(t => t.cookieStoreId === containerId && t.url === bookmark.url)
 }
 // Separate shelf roots from ordinary roots; each live tab is rendered exactly once.
-export function projectTabs(tabs) {
+export function projectTabs(tabs, { shelfVisible = true } = {}) {
   const byId = new Map(tabs.map(t => [t.id, t]))
   const children = new Map(), roots = [], attached = new Map()
   for (const tab of tabs) {
-    if (tab.bookmarkId) { attached.set(tab.bookmarkId, tab); continue }
+    // Protected pages can remain live after the shelf collapses. Keep them
+    // reachable in the ordinary tab tree, while the active attachment stays on top.
+    if (tab.bookmarkId && (shelfVisible || tab.active)) { attached.set(tab.bookmarkId, tab); continue }
     let parent = byId.get(tab.parentId)
     const seen = new Set([tab.id])
     while (parent && !seen.has(parent.id)) { seen.add(parent.id); parent = byId.get(parent.parentId) }

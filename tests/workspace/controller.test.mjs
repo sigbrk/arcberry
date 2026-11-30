@@ -259,3 +259,81 @@ test('if recursive bookmark deletion fails, retain workspace metadata instead of
   await assert.rejects(f.cmd(other.id,'deleteWorkspace',{workspaceId:s.workspace.id,confirmed:true}),/Bookmark write failed/)
   assert.ok(f.storage[STORAGE_KEY].workspaces[s.workspace.id]);assert.ok(f.nodes.has(s.root.children[0].id))
 })
+
+test('clicking a live bookmark from an ordinary tab activates the same tab ID without navigating',async()=>{
+  const f=await fixture(), id=f.first.id, a=(await f.state(id)).tabs[0]
+  await f.cmd(id,'saveTab',{tabId:a.id});await f.settle()
+  const bookmark=(await f.state(id)).root.children[0]
+  await f.api.tabs.update(a.id,{url:'https://example.org/another-page'});await f.settle()
+  const other=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://ordinary.example/',active:true});await f.settle()
+  const create=f.api.tabs.create, update=f.api.tabs.update, calls=[]
+  f.api.tabs.create=async info=>{calls.push(['create',info]);return create(info)}
+  f.api.tabs.update=async (tabId,info)=>{calls.push(['update',tabId,info]);return update(tabId,info)}
+  await f.cmd(id,'activate',{tabId:a.id,bookmarkId:bookmark.id});await f.settle()
+  let s=await f.state(id)
+  assert.deepEqual(calls,[['update',a.id,{active:true}]])
+  assert.equal(s.tabs.length,2);assert.equal(s.tabs.find(t=>t.active).id,a.id)
+  assert.equal(s.tabs.find(t=>t.id===a.id).url,'https://example.org/another-page')
+  assert.equal(s.root.children[0].url,a.url)
+  await f.cmd(id,'activate',{tabId:other.id});await f.settle();calls.length=0
+  await f.cmd(id,'openBookmark',{bookmarkId:bookmark.id});await f.settle()
+  assert.deepEqual(calls,[['update',a.id,{active:true}]])
+})
+
+test('restricted Firefox pages remain reachable after bookmark collapse; switching back never attempts to reopen the URL',async()=>{
+  const f=await fixture(), id=f.first.id, a=(await f.state(id)).tabs[0]
+  const privileged='about:debugging#/runtime/this-firefox'
+  await f.api.tabs.update(a.id,{url:privileged});await f.settle()
+  await f.cmd(id,'saveActiveTab');await f.settle()
+  const bookmark=(await f.state(id)).root.children[0]
+  const other=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://ordinary.example/',active:true});await f.settle()
+  const create=f.api.tabs.create;f.api.tabs.create=async info=>{if(info.url===privileged)throw Error(`Illegal URL: ${privileged}`);return create(info)}
+  await f.cmd(id,'toggle');await f.settle()
+  let s=await f.state(id)
+  assert.equal(s.workspace.bookmarksVisible,false);assert.equal(s.tabs.length,2)
+  const collapsed=projectTabs(s.tabs,{shelfVisible:false})
+  assert.equal(collapsed.attached.size,0);assert.ok(collapsed.roots.some(t=>t.id===a.id))
+  await f.cmd(id,'activate',{tabId:a.id,bookmarkId:bookmark.id});await f.settle()
+  s=await f.state(id);assert.equal(s.tabs.find(t=>t.active).id,a.id)
+  assert.equal(projectTabs(s.tabs,{shelfVisible:false}).attached.get(bookmark.id).id,a.id)
+  await f.cmd(id,'activate',{tabId:other.id});await f.cmd(id,'toggle');await f.settle()
+  await f.cmd(id,'openBookmark',{bookmarkId:bookmark.id});await f.settle()
+  assert.equal((await f.state(id)).tabs.find(t=>t.active).id,a.id)
+})
+
+test('collapse also preserves an HTTP bookmark whose live tab has navigated to a protected page',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0]
+  await f.cmd(id,'saveActiveTab');await f.settle()
+  await f.api.tabs.update(a.id,{url:'about:config'});await f.settle()
+  const web=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://web.example/',active:true});await f.settle()
+  await f.cmd(id,'saveActiveTab');await f.settle()
+  await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://ordinary.example/',active:true});await f.settle()
+  await f.cmd(id,'toggle');await f.settle()
+  const s=await f.state(id)
+  assert.ok(s.tabs.some(t=>t.id===a.id));assert.ok(!s.tabs.some(t=>t.id===web.id))
+  assert.equal(s.root.children.length,2)
+})
+
+test('closed restricted bookmark explains the Firefox limitation and reattaches a manually reopened page',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0]
+  const privileged='about:debugging#/runtime/this-firefox'
+  await f.api.tabs.update(a.id,{url:privileged});await f.settle()
+  await f.cmd(id,'saveActiveTab');await f.settle()
+  const bookmark=(await f.state(id)).root.children[0]
+  await f.cmd(id,'newTab');await f.cmd(id,'closeTab',{tabId:a.id});await f.settle()
+  const create=f.api.tabs.create;f.api.tabs.create=async info=>{if(info.url===privileged)throw Error(`Illegal URL: ${privileged}`);return create(info)}
+  await assert.rejects(f.cmd(id,'openBookmark',{bookmarkId:bookmark.id}),/Open it manually in this workspace/)
+  const manual=await create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:privileged,active:true})
+  await f.controller.idle();await f.cmd(id,'openBookmark',{bookmarkId:bookmark.id});await f.controller.idle()
+  const s=await f.state(id);assert.equal(s.tabs.find(t=>t.active).id,manual.id);assert.equal(s.tabs.find(t=>t.id===manual.id).bookmarkId,bookmark.id)
+})
+
+test('stale live-bookmark rows cannot activate unrelated or detached tabs',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0]
+  await f.cmd(id,'saveActiveTab');await f.settle()
+  const bookmark=(await f.state(id)).root.children[0]
+  const other=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://ordinary.example/',active:true});await f.settle()
+  await f.cmd(id,'detach',{tabId:a.id});await f.settle()
+  await assert.rejects(f.cmd(id,'activate',{tabId:a.id,bookmarkId:bookmark.id}),/live bookmark has changed/)
+  assert.equal((await f.state(id)).tabs.find(t=>t.active).id,other.id)
+})
