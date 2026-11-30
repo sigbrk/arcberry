@@ -25,12 +25,16 @@ fixture = {
             {'id': 'nested', 'title': 'Nested', 'children': [
                 {'id': 'b1', 'title': 'Debugging', 'url': url},
                 {'id': 'b2', 'title': 'Docs', 'url': 'https://docs.example/'}]},
-            {'id': 'b3', 'title': 'Reference', 'url': 'https://reference.example/'}]}]},
+            {'id': 'b3', 'title': 'Reference', 'url': 'https://reference.example/'}]},
+        {'id': 'root-b', 'title': 'Root bookmark', 'url': 'https://root.example/'},
+        {'id': 'root-live', 'title': 'Root live bookmark', 'url': 'https://live.example/'}]},
     'tabs': [tab(1, 'Ordinary', 'https://ordinary.example/', active=True),
              tab(2, 'Debugging', url, bookmark='b1'),
              tab(3, 'Docs changed', 'https://docs.example/changed', bookmark='b2'),
              tab(4, 'Child', 'https://child.example/', parent=3),
-             tab(5, 'Ordinary child', 'https://other.example/', parent=1)],
+             tab(5, 'Ordinary child', 'https://other.example/', parent=1),
+             tab(6, 'Root tab', 'https://tab.example/'),
+             tab(7, 'Root live bookmark', 'https://live.example/', bookmark='root-live')],
     'undoAvailable': True, 'domainRoutes': [],
     'identities': [{'name':'Work','cookieStoreId':'firefox-container-1','colorCode':'#4488ee'}], 'workspaces': [{'id':'other','name':'Research','status':'closed','containerId':identity,'updated':1}],
 }
@@ -55,6 +59,8 @@ const browser = {
       if(m.workspaceAction==='unloadPolicy')state.workspace.unloadMinutes=m.arg.minutes;
       if(m.workspaceAction==='toggle')toggle();
       if(m.workspaceAction==='activate')state.tabs.forEach(t=>t.active=t.id===m.arg.tabId);
+      if(m.workspaceAction==='expand'){const id=m.arg.bookmarkId, list=state.workspace.expanded;state.workspace.expanded=list.includes(id)?list.filter(x=>x!==id):[...list,id]}
+      if(m.workspaceAction==='foldTab'){const t=state.tabs.find(t=>t.id===m.arg.tabId);t.folded=!t.folded}
       emit();return true;
     }}
 };
@@ -82,6 +88,64 @@ with sync_playwright() as p:
     assert page.locator('.ws-folder-toggle[aria-expanded="true"]').count() == 2
     assert page.locator('.ws-divider').evaluate('(e)=>e.getBoundingClientRect().height') >= 3
     print('PASS: minimal layout, larger rows, tree guides, prominent folder icons and divider')
+    # Compare actual layout coordinates, not just declared padding. Root rows
+    # with and without children, live or closed, must share one title axis.
+    def title_x(selector):
+        return page.locator(selector+' .ws-main').bounding_box()['x']
+    roots = ['[data-bookmark-id="folder"]','[data-bookmark-id="root-b"]',
+             '[data-bookmark-id="root-live"]','[data-tab-id="1"]','[data-tab-id="6"]']
+    xs = [title_x(s) for s in roots]
+    assert max(xs)-min(xs) < 1, xs
+    assert abs(title_x('[data-bookmark-id="nested"]')-title_x('[data-tab-id="5"]')) < 1
+    assert abs(title_x('[data-bookmark-id="b1"]')-title_x('[data-bookmark-id="b2"]')) < 1
+    assert abs(title_x('[data-tab-id="5"]')-xs[0]-17) < 1
+    page.locator('[data-tab-id="1"] .ws-tab-toggle').click()
+    page.locator('[data-tab-id="5"]').wait_for(state='detached')
+    assert title_x('[data-tab-id="1"]') == xs[0]
+    page.locator('[data-tab-id="1"] .ws-tab-toggle').click()
+    page.locator('[data-tab-id="5"]').wait_for()
+    print('PASS: identical title alignment for all node types; children only add tree-depth indentation')
+    # A parent with nested folders and live descendants must really collapse.
+    # Activating an ordinary child of an attached tab must not force it open.
+    page.evaluate("()=>{harness.state.tabs.forEach(t=>t.active=t.id===4);harness.emit()}")
+    page.locator('[data-tab-id="4"].ws-active').wait_for()
+    parent = page.locator('[data-bookmark-id="folder"]')
+    parent.locator('.ws-folder-toggle').click()
+    page.locator('[data-bookmark-id="nested"]').wait_for(state='detached')
+    assert parent.locator('.ws-folder-toggle').get_attribute('aria-expanded') == 'false'
+    assert 'ws-active-branch' in parent.get_attribute('class')
+    assert page.locator('[data-tab-id="3"],[data-tab-id="4"]').count() == 0
+    assert page.evaluate("harness.state.tabs.some(t=>t.id===3)&&harness.state.tabs.some(t=>t.id===4&&t.active)")
+    page.evaluate('harness.emit()')
+    page.wait_for_timeout(150)
+    assert parent.locator('.ws-folder-toggle').get_attribute('aria-expanded') == 'false'
+    assert not page.evaluate("harness.calls.some(c=>c.workspaceAction==='closeTab')")
+    parent.locator('.ws-main').click()
+    page.locator('[data-bookmark-id="nested"] .ws-folder-toggle[aria-expanded="true"]').wait_for()
+    page.locator('[data-tab-id="4"].ws-active').wait_for()
+    nested = page.locator('[data-bookmark-id="nested"]')
+    nested.locator('.ws-main').click()
+    page.locator('[data-bookmark-id="b2"]').wait_for(state='detached')
+    assert 'ws-active-branch' in nested.get_attribute('class')
+    nested.locator('.ws-folder-toggle').click()
+    page.locator('[data-bookmark-id="b2"]').wait_for()
+    page.evaluate("()=>{harness.state.tabs.forEach(t=>t.active=t.id===1);harness.emit()}")
+    page.locator('[data-tab-id="1"].ws-active').wait_for()
+    print('PASS: parent and nested folder collapse respects saved disclosure and keeps active/live tabs open')
+    # Manage workspaces has an explicit nondestructive exit, plus Escape.
+    for use_escape in (False, True):
+        page.locator('.ws-identity').click(button='right')
+        page.get_by_role('menuitem',name='Manage workspaces…').click()
+        done = page.get_by_role('button',name='Done managing workspaces')
+        done.wait_for()
+        if use_escape:
+            done.focus(); page.keyboard.press('Escape')
+        else:
+            done.click()
+        page.locator('.ws-launcher').wait_for(state='detached')
+        assert page.locator('[data-tab-id="1"].ws-active').is_visible()
+    assert not page.evaluate("harness.calls.some(c=>['closeWorkspace','deleteWorkspace','restore'].includes(c.workspaceAction))")
+    print('PASS: Done and Escape exit workspace management without changing workspace or tabs')
     page.mouse.move(0, 0)
     ordinary = page.locator('[data-tab-id="1"]')
     close = ordinary.locator('.ws-tab-close')

@@ -131,3 +131,13 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 #workspace-shell .ws-tab-close { flex: 0 0 24px; width: 24px; padding: 0; line-height: 24px; font-size: 18px; color: var(--ws-muted); opacity: 0; pointer-events: none; }
 #workspace-shell .ws-line:hover .ws-tab-close, #workspace-shell .ws-tab-close:focus-visible { opacity: 1; pointer-events: auto; }
 #workspace-shell .ws-tab-close:hover { color: inherit; background: var(--ws-hover); }
+
+/* One icon/disclosure column for all tree nodes, including parent tabs. */
+#workspace-shell .ws-line .ws-tree-control { flex: 0 0 19px; width: 19px; min-width: 19px; padding: 0; }
+#workspace-shell .ws-icon-slot { position: relative; display: inline-flex; align-items: center; justify-content: center; height: 24px; }
+#workspace-shell .ws-tab-toggle { color: var(--ws-muted); }
+.ws-tab-disclosure { position: absolute; inset-inline-end: -3px; bottom: -1px; font-size: 11px; line-height: 11px; color: var(--ws-muted); background: light-dark(#f3f4f6,#202226); border-radius: 2px; }
+.ws-line.ws-active-branch { box-shadow: inset 2px 0 #719be9; }
+.ws-line.ws-active-branch .ws-folder-toggle { color: light-dark(#416da9,#b5d0ff); }
+.ws-launcher-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.ws-launcher-head .ws-section-label { margin: 0; }

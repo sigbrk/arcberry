@@ -320,7 +320,10 @@ function init() {
         select.addEventListener('change', () => run('container', { containerId: select.value }))
         section.append(select, field('New identity', '', name => run('container', { name }), 'Container name'), btn('Start browsing', 'Continue with this workspace', () => run('start'), 'ws-primary'))
       }
-      section.append(h('div', 'ws-section-label', 'Workspaces'))
+      const head = h('div', 'ws-launcher-head')
+      head.append(h('div', 'ws-section-label', 'Workspaces'))
+      if (launcher) head.append(btn('Done', 'Done managing workspaces', () => { launcher = false; deleteTarget = null; render() }, 'ws-primary'))
+      section.append(head)
       const list = h('div', 'ws-workspaces')
       for (const w of [...workspaces].sort((a,b) => b.updated-a.updated)) {
         const row = h('div', 'ws-line')
@@ -353,6 +356,26 @@ function init() {
       if (guides.length) guide('elbow', guides.length - 1)
       if (hasVisibleChildren) guide('stem', guides.length)
     }
+    // One icon slot per row, regardless of whether it is a folder, a live
+    // bookmark or an ordinary tab. Put disclosure inside the same slot so
+    // adding children never shifts a tab's title to the right.
+    const tabIcon = (t, bookmark = false) => {
+      if (bookmark || t?.bookmarkId) return h('span', t ? 'ws-live' : 'ws-icon', t ? '●' : '☆')
+      if (t.favIconUrl && /^(https?:|data:image\/|moz-anno:)/.test(t.favIconUrl)) {
+        const icon = h('img','ws-favicon'); icon.src = t.favIconUrl; icon.alt = ''; icon.draggable = false; return icon
+      }
+      return h('span', 'ws-icon', t.discarded ? '○' : '◇')
+    }
+    const tabControl = (t, children, bookmark = false) => {
+      const icon = tabIcon(t, bookmark)
+      if (!t || !children.length) {
+        const slot = h('span','ws-tree-control ws-icon-slot'); slot.append(icon); return slot
+      }
+      const control = btn('', 'Toggle child tabs', e => { e.stopPropagation(); run('foldTab', {tabId:t.id}) }, 'ws-tree-control ws-icon-slot ws-tab-toggle')
+      control.setAttribute('aria-expanded', String(!t.folded))
+      const disclosure = h('span','ws-tab-disclosure',t.folded?'▸':'▾'); disclosure.setAttribute('aria-hidden','true')
+      control.append(icon,disclosure); return control
+    }
     const renderTab = (t, path, host, seen = new Set()) => {
       if (seen.has(t.id)) return
       seen.add(t.id)
@@ -361,12 +384,7 @@ function init() {
       decorateTreeRow(row, path, !t.folded && children.length > 0)
       registerTab(row,t)
       row.draggable = true; row.addEventListener('dragstart', e => startDrag(e, { kind:'tab', id:t.id }))
-      if (children.length) row.append(btn(t.folded ? '▸' : '▾', 'Toggle child tabs', () => run('foldTab', { tabId: t.id }), 'ws-tree-control'))
-      else row.append(h('span', 'ws-indent ws-tree-control', ''))
-      if (t.bookmarkId) row.append(h('span', 'ws-live', '●'))
-      else if (t.favIconUrl && /^(https?:|data:image\/|moz-anno:)/.test(t.favIconUrl)) {
-        const icon = h('img','ws-favicon'); icon.src = t.favIconUrl; icon.alt = ''; icon.draggable = false; row.append(icon)
-      } else row.append(h('span', 'ws-icon', t.discarded ? '○' : '◇'))
+      row.append(tabControl(t, children))
       const main = btn(t.title || t.url || 'New tab', t.url || 'New tab', e => selectTab(e,t,()=>run('activate', { tabId:t.id, ...(t.bookmarkId ? {bookmarkId:t.bookmarkId} : {}) })), 'ws-main')
       if (t.active) main.setAttribute('aria-current','page')
       main.draggable = true; row.append(main); markIdentity(row, t)
@@ -375,13 +393,28 @@ function init() {
       host.append(row)
       if (!t.folded) children.forEach((child,i) => renderTab(child, [...path,i < children.length-1], host, seen))
     }
-    const liveFolderIds = new Set()
-    function collectLiveFolders(node) {
-      const hasLiveChild = node.children?.map(collectLiveFolders).some(Boolean) ?? false
-      if (hasLiveChild) liveFolderIds.add(node.id)
-      return hasLiveChild || projection.attached.has(node.id)
+    // Folder disclosure is user-controlled, even if descendants are live.
+    // If the active tab is hidden by a folder (including an ordinary child of
+    // a live bookmark), mark that collapsed folder rather than forcing it open.
+    const activeFolderIds = new Set()
+    const tabById = new Map(visibleTabs.map(t => [t.id,t]))
+    const seenActive = new Set()
+    let activeBookmarkId, activeAncestor = active
+    while (activeAncestor && !seenActive.has(activeAncestor.id)) {
+      seenActive.add(activeAncestor.id)
+      if (projection.attached.get(activeAncestor.bookmarkId)?.id === activeAncestor.id) {
+        activeBookmarkId = activeAncestor.bookmarkId; break
+      }
+      activeAncestor = tabById.get(activeAncestor.parentId)
     }
-    collectLiveFolders(root)
+    function collectActiveFolders(node) {
+      if (node.url) return node.id === activeBookmarkId
+      let contains = false
+      for (const child of node.children ?? []) if (collectActiveFolders(child)) contains = true
+      if (contains) activeFolderIds.add(node.id)
+      return contains
+    }
+    if (activeBookmarkId) collectActiveFolders(root)
     const visibleBookmark = b => b.type !== 'separator'
     const renderBookmark = (b, path, host) => {
       const folder = !b.url, t = projection.attached.get(b.id)
@@ -390,10 +423,12 @@ function init() {
       row.dataset.bookmarkId = b.id
       row.draggable = true; row.addEventListener('dragstart', e => startDrag(e, t && selected.has(t.id) && selected.size>1 ? {kind:'tab',id:t.id} : {kind:'bookmark',id:b.id,tabId:t?.id}))
       if (folder) {
-        const expanded = ws.expanded.includes(b.id) || liveFolderIds.has(b.id)
+        const expanded = ws.expanded.includes(b.id)
+        const containsActive = !expanded && activeFolderIds.has(b.id)
+        row.classList.toggle('ws-active-branch', containsActive)
         const children = expanded ? (b.children ?? []).filter(visibleBookmark) : []
         decorateTreeRow(row, path, children.length > 0)
-        const folderTitle = btn(b.title || 'Folder', b.title || 'Folder', () => run('expand',{bookmarkId:b.id}), 'ws-main')
+        const folderTitle = btn(b.title || 'Folder', (b.title || 'Folder') + (containsActive ? ' · Contains active tab' : ''), () => run('expand',{bookmarkId:b.id}), 'ws-main')
         // Explicitly draggable title avoids native text/selection drag taking
         // precedence when the drag starts on a button in Firefox.
         folderTitle.draggable = true
@@ -407,8 +442,7 @@ function init() {
       } else {
         const children = t ? projection.children.get(t.id) ?? [] : []
         decorateTreeRow(row, path, !!t && !t.folded && children.length > 0)
-        if (children.length) row.append(btn(t.folded?'▸':'▾','Toggle child tabs',()=>run('foldTab',{tabId:t.id}),'ws-tree-control'))
-        row.append(h('span',`${t?'ws-live':'ws-icon'}${children.length?'':' ws-tree-control'}`,t?'●':'☆'))
+        row.append(tabControl(t, children, true))
         // Live rows activate the existing tab ID. Only unopened bookmarks use
         // the open-bookmark command (which may need to navigate a new tab).
         const main = btn(b.title || b.url,b.url,e=>t?selectTab(e,t,()=>run('activate',{tabId:t.id,bookmarkId:b.id})):run('openBookmark',{bookmarkId:b.id}),'ws-main')
@@ -431,7 +465,7 @@ function init() {
       const divider = h('div','ws-divider'); divider.setAttribute('role','separator'); divider.setAttribute('aria-label','Bookmarks and tabs'); divider.setAttribute('aria-orientation','horizontal')
       contents.push(divider)
     }
-    // If a folder is folded, an attached tab is still reachable via its bookmark path.
+    // Folded folders hide their descendants without closing native tabs.
     const tabList = h('div','ws-tabs'); tabList.id='workspace-tabs'
     // Keep the active bookmark as the first row of the same scrolling list.
     // No separate fixed strip, search box or section heading when collapsed.
@@ -457,7 +491,7 @@ function init() {
   shell.addEventListener('dragend',clearDrag)
   document.addEventListener('pointerdown', e=>{if(menu&&!menu.contains(e.target))closeMenu()})
   document.addEventListener('keydown', e=>{if(e.key==='Escape'&&menu){e.preventDefault();closeMenu();return}})
-  shell.addEventListener('keydown',e=>{if(e.key==='Escape'&&!editing){selected.clear();anchor=null;updateSelection()}e.stopPropagation()})
+  shell.addEventListener('keydown',e=>{if(e.key==='Escape'&&!editing){if(launcher){e.preventDefault();launcher=false;deleteTarget=null;render()}else{selected.clear();anchor=null;updateSelection()}}e.stopPropagation()})
   browser.runtime.onMessage.addListener(m=>{
     if(m?.windowId!==win.id)return
     if(m.workspaceCommandResult){error=m.error??'';lastKey='';schedule()}

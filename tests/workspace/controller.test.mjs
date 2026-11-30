@@ -718,3 +718,25 @@ test('explicit last live bookmark closure preserves saved bookmark and clears th
   await f.cmd(id,'closeTab',{tabId:s.tabs[0].id});await f.settle()
   const saved=f.storage[STORAGE_KEY].workspaces[s.workspace.id];assert.equal(saved.status,'closed');assert.deepEqual(saved.snapshot,[]);assert.ok(f.nodes.has(s.root.children[0].id))
 })
+
+
+test('collapsing a parent bookmark folder preserves live descendants, nested disclosure, and saved state',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0]
+  await f.cmd(id,'groupTabs',{tabIds:[a.id],name:'Parent'});await f.settle()
+  const parent=(await f.state(id)).root.children[0], bookmark=parent.children[0]
+  await f.cmd(id,'folder',{name:'Nested',parentId:parent.id});await f.settle()
+  const nested=(await f.state(id)).root.children[0].children.find(b=>b.title==='Nested')
+  await f.cmd(id,'moveBookmark',{bookmarkId:bookmark.id,parentId:nested.id});await f.settle()
+  await f.cmd(id,'newTab',{parentId:a.id});await f.settle()
+  let s=await f.state(id);const ids=s.tabs.map(t=>t.id).sort(),wsId=s.workspace.id
+  assert.ok(s.workspace.expanded.includes(parent.id));assert.ok(s.workspace.expanded.includes(nested.id))
+  await f.cmd(id,'expand',{bookmarkId:parent.id});await f.settle();s=await f.state(id)
+  assert.ok(!s.workspace.expanded.includes(parent.id));assert.ok(s.workspace.expanded.includes(nested.id))
+  assert.ok(!f.storage[STORAGE_KEY].workspaces[wsId].expanded.includes(parent.id))
+  assert.deepEqual(s.tabs.map(t=>t.id).sort(),ids);assert.equal(s.tabs.find(t=>t.id===a.id).bookmarkId,bookmark.id)
+  await f.cmd(id,'activate',{tabId:a.id,bookmarkId:bookmark.id});await f.settle();s=await f.state(id)
+  assert.equal(s.tabs.find(t=>t.id===a.id).active,true);assert.ok(!s.workspace.expanded.includes(parent.id))
+  await f.cmd(id,'expand',{bookmarkId:parent.id});await f.settle();s=await f.state(id)
+  assert.ok(s.workspace.expanded.includes(parent.id));assert.ok(s.workspace.expanded.includes(nested.id))
+  assert.deepEqual(s.tabs.map(t=>t.id).sort(),ids)
+})
