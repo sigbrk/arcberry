@@ -31,7 +31,7 @@ fixture = {
              tab(3, 'Docs changed', 'https://docs.example/changed', bookmark='b2'),
              tab(4, 'Child', 'https://child.example/', parent=3),
              tab(5, 'Ordinary child', 'https://other.example/', parent=1)],
-    'identities': [], 'workspaces': [],
+    'identities': [{'name':'Work','cookieStoreId':'firefox-container-1','colorCode':'#4488ee'}], 'workspaces': [{'id':'other','name':'Research','status':'closed','containerId':identity,'updated':1}],
 }
 mock = r'''
 const state = FIXTURE;
@@ -66,34 +66,56 @@ with sync_playwright() as p:
     page.set_content('<style>'+(source/'sidebar.css').read_text()+'</style><div id="workspace-shell" hidden></div>')
     page.evaluate('''()=>{const storage=new Map();Object.defineProperty(window,'sessionStorage',{value:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)}})}''')
     page.evaluate('async()=>{\n'+core+'\n'+mock+'\n'+sidebar+'\n}')
-    page.locator('.ws-title').wait_for()
-    assert page.locator('.ws-title').inner_text() == 'Project'
+    page.locator('.ws-identity').wait_for()
+    assert page.locator('.ws-header,.ws-title,.ws-search,.ws-section-head,.ws-row-action').count() == 0
+    assert page.locator('.ws-tab .ws-main').first.evaluate('(e)=>getComputedStyle(e).fontSize') == '15px'
+    assert page.locator('.ws-tab').first.evaluate('(e)=>e.getBoundingClientRect().height') >= 34
     assert page.locator('.ws-tree-elbow').count() >= 5
     assert page.locator('.ws-tree-trunk').count() >= 2
     assert page.locator('.ws-tree-stem').count() >= 3
-    assert page.locator('.ws-tree-guide').first.evaluate('(e)=>getComputedStyle(e).borderInlineStartWidth') == '1px'
-    print('PASS: nested bookmark and tab branch guides')
+    print('PASS: minimal layout, larger rows, tree guides')
     page.locator('.ws-bookmark .ws-main').filter(has_text='Docs').click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='activate')")
     assert page.evaluate('harness.calls.at(-1).arg') == {'tabId':3,'bookmarkId':'b2'}
     assert not page.evaluate("harness.calls.some(c=>c.workspaceAction==='openBookmark')")
-    page.wait_for_function("document.querySelector('[data-tab-id=\\\"3\\\"]')?.classList.contains('ws-active')")
-    print('PASS: live bookmark click activates the existing tab ID')
-    search = page.get_by_role('textbox',name='Search bookmarks')
-    search.fill('Doc'); search.focus()
-    page.evaluate('harness.emit()')
-    page.evaluate('harness.toggle()')  # Simulate keyboard command with search focused.
+    page.wait_for_function("document.querySelector('[data-tab-id=\"3\"]')?.classList.contains('ws-active')")
+    print('PASS: live bookmark activation')
+    page.evaluate('harness.toggle()')
     page.locator('#workspace-shell.ws-shelf-collapsed').wait_for()
-    assert page.locator('.ws-search,.ws-bookmarks,.ws-bookmark-head,.ws-divider,.ws-section-head').count() == 0
+    assert page.locator('.ws-search,.ws-bookmarks,.ws-divider,.ws-section-head').count() == 0
     assert page.locator('#workspace-shell > *').count() == 2
     assert page.locator('#workspace-tabs [data-tab-id]').first.get_attribute('data-tab-id') == '3'
     assert page.locator('#workspace-tabs [data-tab-id="2"]').count() == 1
-    assert page.locator('#workspace-tabs [data-tab-id="4"] .ws-tree-elbow').count() == 1
-    print('PASS: collapsed layout removes all shelf chrome, even with focused search')
-    page.get_by_role('button',name='Show bookmarks',exact=True).click()
-    page.get_by_role('textbox',name='Search bookmarks').wait_for()
-    assert page.get_by_role('textbox',name='Search bookmarks').input_value() == 'Doc'
-    assert page.locator('#workspace-shell.ws-shelf-collapsed').count() == 0
-    print('PASS: header toggle restores bookmark shelf')
+    print('PASS: collapsed layout retains tabs and identity only')
+    page.locator('.ws-identity').click(button='right')
+    page.get_by_role('menuitem',name='Show bookmarks').click()
+    page.locator('#workspace-bookmarks').wait_for()
+    print('PASS: reopen shelf through identity context menu')
+    page.locator('.ws-identity').click()
+    page.get_by_role('menuitem',name='Work',exact=True).click()
+    page.get_by_role('button',name='Confirm identity change').click()
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='changeIdentity')")
+    assert page.evaluate('harness.calls.at(-1).arg') == {'containerId':'firefox-container-1'}
+    print('PASS: change identity through footer')
+    page.locator('[data-tab-id="1"] .ws-main').click(modifiers=['Meta'])
+    page.locator('[data-tab-id="5"] .ws-main').click(modifiers=['Meta'])
+    page.locator('[data-tab-id="1"]').click(button='right')
+    page.get_by_role('menuitem',name='Move to workspace…').click()
+    page.get_by_role('combobox',name='Destination workspace').select_option('other')
+    page.get_by_role('button',name='Confirm workspace transfer').click()
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='transfer')")
+    assert page.evaluate('harness.calls.at(-1).arg.workspaceId') == 'other'
+    assert {1,5}.issubset(set(page.evaluate('harness.calls.at(-1).arg.tabIds')))
+    print('PASS: multiselect workspace transfer')
+    page.locator('[data-bookmark-id="folder"] .ws-main').click(button='right')
+    page.get_by_role('menuitem',name='Turn into new workspace').click()
+    page.get_by_role('button',name='Confirm workspace transfer').click()
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='transfer'&&c.arg.folderId==='folder')")
+    assert page.evaluate('harness.calls.at(-1).arg.folderId') == 'folder'
+    print('PASS: folder promotion')
+    # Synthetic data transfer mimics a drag starting on a draggable folder title.
+    page.evaluate("""()=>{const src=document.querySelector('[data-bookmark-id=\"nested\"] .ws-main'), target=document.querySelector('[data-bookmark-id=\"folder\"]');const dt=new DataTransfer();for(const [el,type] of [[src,'dragstart'],[target,'dragenter'],[target,'dragover'],[target,'drop'],[src,'dragend']])el.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer:dt}));}""")
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='moveBookmark'&&c.arg.bookmarkId==='nested'&&c.arg.parentId==='folder')")
+    print('PASS: folder-to-folder drag target')
     assert not errors,errors
     browser.close()

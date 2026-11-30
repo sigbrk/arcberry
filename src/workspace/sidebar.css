@@ -101,3 +101,24 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 #workspace-shell.ws-shelf-collapsed { gap: 2px; }
 #workspace-shell.ws-shelf-collapsed .ws-header { padding-bottom: 2px; }
 #workspace-shell .ws-show-bookmarks { color: var(--ws-muted); }
+
+/* Arcbery minimal pane: Firefox owns the outer title; only identity is fixed. */
+#workspace-shell { padding: 4px 5px 3px; gap: 2px; }
+.ws-footer { flex: 0 0 auto; display: flex; justify-content: flex-start; align-items: center; min-height: 21px; }
+#workspace-shell .ws-identity { color: var(--ws-muted); font-size: 10px; padding: 2px 5px; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; max-width: 100%; }
+.ws-identity::before { display:inline-block; content:''; width:6px; height:6px; border-radius:50%; margin-right:5px; background:var(--ws-identity-color,var(--ws-muted)); }
+.ws-destination { width:100%; }
+.ws-divider { height: 7px; }
+.ws-bookmarks { min-height: 30px; }
+.ws-note { margin: 4px; }
+
+/* Larger, readable Zen-inspired rows; no per-tab child-creation button. */
+#workspace-shell { font-size: 15px; line-height: 1.35; gap: 3px; padding: 5px 6px 4px; --ws-tree-step: 17px; --ws-tree-axis: 14px; }
+#workspace-shell .ws-line { min-height: 34px; border-radius: 7px; gap: 5px; }
+#workspace-shell .ws-line .ws-main { padding: 6px 4px; line-height: 21px; }
+#workspace-shell .ws-tree-control { width: 19px; min-width: 19px; flex-basis: 19px; }
+.ws-icon,.ws-favicon,.ws-live { width: 18px; flex-basis: 18px; }
+.ws-favicon { height: 18px; }
+.ws-tree-stem { top: calc(50% + 9px); }
+#workspace-shell .ws-identity { font-size: 12px; padding: 4px 5px; }
+.ws-menu { font-size: 14px; max-height: calc(100vh - 8px); overflow-y: auto; }

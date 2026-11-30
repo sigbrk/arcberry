@@ -6,7 +6,8 @@ if (shell && win.type === 'normal' && !win.incognito) init()
 
 function init() {
   let state, error = '', timer, loading = false, refreshAgain = false, lastKey = '', launcher = false, editing = false
-  let classicMode = false, search = '', drag = null, menu = null, deleteTarget = null
+  let classicMode = false, drag = null, menu = null, deleteTarget = null
+  let pendingTransfer = null, pendingIdentity = null, renameOpen = false
   let selected = new Set(), anchor = null, visibleOrder = []
   const setupUrl = browser.runtime.getURL('workspace/setup.html')
   const emptyUrl = url => isBlank(url) || url === setupUrl
@@ -88,25 +89,6 @@ function init() {
     menu.style.top = `${Math.max(4, Math.min(e.clientY, innerHeight - menu.offsetHeight - 4))}px`
     menu.firstElementChild?.focus()
   }
-  function inlineRename(title, name) {
-    if (editing || !title.isConnected) return
-    editing = true
-    const input = h('input','ws-title-input'); input.value = name; input.setAttribute('aria-label','Workspace name')
-    let finished = false
-    const finish = commit => {
-      if (finished) return
-      finished = true; editing = false
-      const next = input.value.trim()
-      input.replaceWith(title)
-      if (commit && next && next !== name) void run('rename', {name:next})
-      else { lastKey = ''; schedule() }
-    }
-    input.addEventListener('keydown', e => {
-      if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(e.key === 'Enter') }
-    })
-    input.addEventListener('blur', () => finish(true))
-    title.replaceWith(input); input.focus(); input.select()
-  }
   function updateSelection() {
     for (const row of shell.querySelectorAll('[data-tab-id]')) {
       const value = selected.has(Number(row.dataset.tabId))
@@ -143,19 +125,28 @@ function init() {
     form.classList.add('ws-group-form')
     const input = form.querySelector('input')
     input.addEventListener('keydown', e => { if(e.key === 'Escape'){e.preventDefault(); editing=false; form.remove(); schedule()} })
-    shell.querySelector('.ws-header').after(form); input.focus()
+    shell.prepend(form); input.focus()
   }
+  function offerTransfer(arg) { pendingTransfer = arg; render() }
   function tabContext(e, tab) {
     if (!selected.has(tab.id)) { selected = new Set([tab.id]); anchor = tab.id; updateSelection() }
-    const n = selected.size
-    contextMenu(e, [[`Create new folder${n > 1 ? ` (${n} tabs)` : ''}…`, groupSelected],
-      ['Save to bookmarks', async () => { if(await run('saveTabs',{tabIds:[...selected]})){selected.clear(); anchor=null; updateSelection()} }]])
+    const n = selected.size, ids = [...selected]
+    const items = [[`Create new folder${n > 1 ? ` (${n} tabs)` : ''}…`, groupSelected],
+      ['Save to bookmarks', async () => { if(await run('saveTabs',{tabIds:ids})){selected.clear(); anchor=null; updateSelection()} }],
+      ['Move to workspace…', () => offerTransfer({tabIds:ids})]]
+    if (n === 1) {
+      items.push(['New child tab',()=>run('newTab',{parentId:tab.id})])
+      if(tab.bookmarkId)items.push(['Detach live tab from bookmark',()=>run('detach',{tabId:tab.id})])
+    }
+    items.push([n>1?`Close ${n} tabs`:'Close tab',()=>run('closeTabs',{tabIds:ids})])
+    contextMenu(e,items)
   }
   function registerTab(row, tab) {
     row.dataset.tabId = String(tab.id)
     if (!visibleOrder.includes(tab.id)) visibleOrder.push(tab.id)
     row.classList.toggle('ws-selected', selected.has(tab.id))
     row.addEventListener('contextmenu', e => tabContext(e,tab))
+    row.addEventListener('auxclick', e=>{if(e.button===1){e.preventDefault();run('closeTab',{tabId:tab.id})}})
   }
   function startDrag(e, item) {
     if (!e.dataTransfer) return
@@ -210,28 +201,57 @@ function init() {
     visibleOrder = []
     const identityName = id => identities.find(i => i.cookieStoreId === id)?.name ?? (id === DEFAULT_CONTAINER ? 'Default identity' : 'Missing identity')
     const scrolls = Object.fromEntries([...shell.querySelectorAll('.ws-scroll')].map(e => [e.id,e.scrollTop]))
-    const focusedSearch = document.activeElement?.classList.contains('ws-search') ? document.activeElement : null
-    const searchSelection = focusedSearch ? [focusedSearch.selectionStart, focusedSearch.selectionEnd] : null
     shell.classList.toggle('ws-shelf-collapsed', !ws.bookmarksVisible)
-    const header = h('header', 'ws-header'), label = h('div', 'ws-heading')
-    const title = h('strong', 'ws-title', ws.name)
-    title.tabIndex = 0; title.title = 'Right-click for workspace actions'
-    title.addEventListener('contextmenu',e=>contextMenu(e,[['Rename',()=>inlineRename(title,ws.name)],['Delete permanently…',()=>{deleteTarget=ws.id;render()}]]))
-    title.addEventListener('dblclick',()=>inlineRename(title,ws.name))
-    title.addEventListener('keydown',e=>{if(e.key==='F2'){e.preventDefault();inlineRename(title,ws.name)}})
-    label.append(title, h('small', '', identityName(ws.containerId)))
-    header.append(label)
-    // The compact header is the only fixed row in collapsed mode.
-    if (!ws.bookmarksVisible) {
-      const show = btn('☆', 'Show bookmarks', () => run('toggle'), 'ws-show-bookmarks')
-      show.setAttribute('aria-expanded', 'false')
-      dropOn(show, item => saveDrop(item, root.id))
-      header.append(show, btn('+', 'New tab in workspace identity', () => run('newTab')))
+    const contents = []
+    const identityChoices = [{cookieStoreId:DEFAULT_CONTAINER,name:'Default identity'},...identities]
+    const footer = h('footer','ws-footer')
+    const identity = btn(identityName(ws.containerId), 'Change workspace identity', e=>{
+      const items = identityChoices.map(i=>[`${i.cookieStoreId===ws.containerId?'✓ ':''}${i.name}`,()=>{
+        if(i.cookieStoreId!==ws.containerId || tabs.some(t=>t.cookieStoreId!==i.cookieStoreId)) {pendingIdentity={containerId:i.cookieStoreId,nameLabel:i.name};render()}
+      }])
+      items.push(['Create identity…',()=>{pendingIdentity={create:true};render()}])
+      contextMenu(e,items)
+    },'ws-identity')
+    const color = identities.find(i=>i.cookieStoreId===ws.containerId)?.colorCode
+    if(color && /^#[0-9a-f]{6}$/i.test(color)) identity.style.setProperty('--ws-identity-color',color)
+    const actions = () => [[ws.bookmarksVisible?'Hide bookmarks':'Show bookmarks',()=>run('toggle')],
+      ['New tab',()=>run('newTab')],['New bookmark folder…',()=>folderForm(root.id)],
+      ['Rename workspace…',()=>{renameOpen=true;render();shell.querySelector('.ws-rename-form input')?.focus()}],
+      ['Manage workspaces…',()=>{launcher=!launcher;render()}],
+      ['Close workspace',()=>run('closeWorkspace')],['Delete workspace permanently…',()=>{deleteTarget=ws.id;render()}],
+      ...(classic?[['Switch to classic Sidebery',switchClassic]]:[])]
+    const manage = e=>contextMenu(e,actions())
+    identity.title = 'Change identity · Right-click for workspace actions'; identity.addEventListener('contextmenu',manage); footer.append(identity)
+    // Leave workspace operations reachable without any fixed top chrome.
+    function folderForm(parentId) {
+      if(!ws.bookmarksVisible) { void run('toggle'); }
+      const form=field('Create folder','',name=>{form.remove();run('folder',{name,parentId})},'Folder name')
+      shell.prepend(form);form.querySelector('input').focus()
     }
-    header.append(btn('▾', 'Workspace launcher and settings', () => { launcher = !launcher; render() }))
-    header.append(btn('×','Hide sidebar',()=>browser.sidebarAction.close(),'ws-hide'))
-    if (classic) header.append(btn('⋯', 'Switch to classic Sidebery', switchClassic))
-    const contents = [header]
+    if(renameOpen) {
+      const form=field('Rename',ws.name,name=>{renameOpen=false;run('rename',{name})},'Workspace name')
+      form.classList.add('ws-rename-form'); contents.push(form)
+      form.querySelector('input').addEventListener('keydown',e=>{if(e.key==='Escape'){editing=false;renameOpen=false;render()}})
+    }
+    if(pendingIdentity) {
+      const panel=h('section','ws-confirm-delete')
+      panel.append(h('p','', 'Change identity? Tabs using another container will be reopened. Their page state and back/forward history may be lost.'))
+      const actions=h('div','ws-line')
+      if(pendingIdentity.create) panel.append(field('Create and switch','',name=>{pendingIdentity=null;run('changeIdentity',{name})},'Identity name'))
+      else actions.append(btn('Switch to '+pendingIdentity.nameLabel,'Confirm identity change',()=>{const {containerId}=pendingIdentity;pendingIdentity=null;run('changeIdentity',{containerId})},'ws-primary'))
+      actions.append(btn('Cancel','Cancel identity change',()=>{pendingIdentity=null;render()}));panel.append(actions);contents.push(panel)
+    }
+    if(pendingTransfer) {
+      const panel=h('section','ws-confirm-delete');panel.append(h('p','',pendingTransfer.folderId?'Move bookmark folder to workspace':'Move selected tabs to workspace'))
+      const select=h('select','ws-destination');select.setAttribute('aria-label','Destination workspace')
+      const first=h('option','','New workspace (new window)');first.value='';select.append(first);select.disabled=!!pendingTransfer.newOnly
+      for(const w of [...workspaces].sort((a,b)=>b.updated-a.updated)) { const opt=h('option','',`${w.name} · ${w.status} · ${identityName(w.containerId)}`); opt.value=w.id;select.append(opt) }
+      const notice=h('p','ws-note','New workspaces inherit the current identity. Moving to another identity reopens affected tabs.')
+      panel.append(select,notice)
+      const actions=h('div','ws-line')
+      actions.append(btn('Move','Confirm workspace transfer',async()=>{const arg={...pendingTransfer,...(select.value?{workspaceId:select.value}:{})};pendingTransfer=null;if(await run('transfer',arg)){selected.clear();anchor=null}schedule()},'ws-primary'),btn('Cancel','Cancel transfer',()=>{pendingTransfer=null;render()}))
+      panel.append(actions);contents.push(panel)
+    }
     if (error) contents.push(h('p', 'ws-error', error))
     const doomed = deleteTarget === ws.id ? ws : workspaces.find(w=>w.id===deleteTarget)
     if (doomed) {
@@ -270,16 +290,6 @@ function init() {
       section.append(list, btn('Close workspace', 'Save and close this workspace', () => run('closeWorkspace')), btn('Delete this workspace…', 'Permanently delete this workspace', () => {deleteTarget=ws.id;render()},'ws-danger'))
       contents.push(section)
     }
-    const bar = h('div', 'ws-section-head ws-bookmark-head')
-    const hideBookmarks = btn('▾ Bookmarks', 'Collapse bookmarks and close inactive bookmark tabs', () => run('toggle'), 'ws-main')
-    hideBookmarks.setAttribute('aria-expanded', 'true')
-    bar.append(hideBookmarks)
-    bar.append(btn('★+', 'Save active tab in workspace bookmarks', () => active && run('saveActiveTab', { tabId: active.id })))
-    const newFolder = btn('+▱', 'Create a bookmark folder', () => {
-      const form = field('Create folder', '', name => run('folder', { name }), 'Folder name'); bar.after(form); form.querySelector('input').focus()
-    })
-    bar.append(newFolder)
-    dropOn(bar, item => saveDrop(item, root.id))
     // Each boolean describes whether that branch has a following sibling.
     // Draw continuous ancestor trunks, an elbow to this row, and a stem for
     // expanded children. This works across mixed bookmark and tab descendants.
@@ -314,7 +324,7 @@ function init() {
       } else row.append(h('span', 'ws-icon', t.discarded ? '○' : '◇'))
       const main = btn(t.title || t.url || 'New tab', t.url || 'New tab', e => selectTab(e,t,()=>run('activate', { tabId:t.id, ...(t.bookmarkId ? {bookmarkId:t.bookmarkId} : {}) })), 'ws-main')
       if (t.active) main.setAttribute('aria-current','page')
-      row.append(main, btn('+', 'New child tab', () => run('newTab', { parentId:t.id }), 'ws-row-action'), btn('×', 'Close tab', () => run('closeTab', { tabId:t.id }), 'ws-row-action'))
+      main.draggable = true; row.append(main)
       dropOn(row, item => { if (item.kind === 'tab' && (item.ids?.length ?? 1) === 1 && item.id!==t.id) run('moveTab', {tabId:item.id,parentId:t.id}) })
       host.append(row)
       if (!t.folded) children.forEach((child,i) => renderTab(child, [...path,i < children.length-1], host, seen))
@@ -326,18 +336,23 @@ function init() {
       return hasLiveChild || projection.attached.has(node.id)
     }
     collectLiveFolders(root)
-    const visibleBookmark = b => b.type !== 'separator' && (!b.url || !search || projection.attached.has(b.id) || `${b.title} ${b.url}`.toLowerCase().includes(search.toLowerCase()))
+    const visibleBookmark = b => b.type !== 'separator'
     const renderBookmark = (b, path, host) => {
       const folder = !b.url, t = projection.attached.get(b.id)
       const row = h('div', `ws-line ws-bookmark${t?.active?' ws-active':''}`)
       if(t)registerTab(row,t)
+      row.dataset.bookmarkId = b.id
       row.draggable = true; row.addEventListener('dragstart', e => startDrag(e, t && selected.has(t.id) && selected.size>1 ? {kind:'tab',id:t.id} : {kind:'bookmark',id:b.id,tabId:t?.id}))
       if (folder) {
-        const expanded = ws.expanded.includes(b.id) || liveFolderIds.has(b.id) || !!search
+        const expanded = ws.expanded.includes(b.id) || liveFolderIds.has(b.id)
         const children = expanded ? (b.children ?? []).filter(visibleBookmark) : []
         decorateTreeRow(row, path, children.length > 0)
-        row.append(btn(expanded?'▾':'▸', 'Toggle folder', () => run('expand',{bookmarkId:b.id}), 'ws-tree-control'), btn(b.title || 'Folder', b.title || 'Folder', () => run('expand',{bookmarkId:b.id}), 'ws-main'))
-        row.append(btn('+▱','Create nested folder', () => { const form = field('Create folder','',name=>run('folder',{name,parentId:b.id}),'Folder name'); row.after(form); form.querySelector('input').focus() }, 'ws-row-action'))
+        const folderTitle = btn(b.title || 'Folder', b.title || 'Folder', () => run('expand',{bookmarkId:b.id}), 'ws-main')
+        // Explicitly draggable title avoids native text/selection drag taking
+        // precedence when the drag starts on a button in Firefox.
+        folderTitle.draggable = true
+        row.append(btn(expanded?'▾':'▸', 'Toggle folder', () => run('expand',{bookmarkId:b.id}), 'ws-tree-control'), folderTitle)
+        row.addEventListener('contextmenu',e=>contextMenu(e,[['Create nested folder…',()=>folderForm(b.id)],['Turn into new workspace',()=>offerTransfer({folderId:b.id,newOnly:true})],['Move folder to workspace…',()=>offerTransfer({folderId:b.id})]]))
         dropOn(row, item => saveDrop(item,b.id))
         host.append(row)
         children.forEach((child,i) => renderBookmark(child,[...path,i < children.length-1],host))
@@ -351,21 +366,18 @@ function init() {
         const main = btn(b.title || b.url,b.url,e=>t?selectTab(e,t,()=>run('activate',{tabId:t.id,bookmarkId:b.id})):run('openBookmark',{bookmarkId:b.id}),'ws-main')
         if (t?.active) main.setAttribute('aria-current','page')
         row.append(main)
-        if (t) row.append(btn('+','New child tab',()=>run('newTab',{parentId:t.id}),'ws-row-action'),btn('×','Close live tab; retain bookmark',()=>run('closeTab',{tabId:t.id}),'ws-row-action'))
+        main.draggable = true
         host.append(row)
         if (t && !t.folded) children.forEach((child,i) => renderTab(child,[...path,i < children.length-1],host))
       }
     }
     if (ws.bookmarksVisible) {
-      contents.push(bar)
-      const input = h('input','ws-search'); input.placeholder = 'Search bookmarks'; input.value = search; input.setAttribute('aria-label','Search bookmarks')
       const list = h('div','ws-scroll ws-bookmarks'); list.id='workspace-bookmarks'
       dropOn(list, item=>saveDrop(item,root.id))
-      const populate = () => { visibleOrder = []; list.replaceChildren(); for (const b of (root.children??[]).filter(visibleBookmark)) renderBookmark(b,[],list); if (!list.childElementCount) list.append(h('p','ws-note','Drag tabs here to save them.')) }
-      input.addEventListener('input',()=>{search=input.value;populate()})
-      // Search is not a modal edit: keyboard collapse and tab-state updates
-      // must still redraw while this field is focused. Restore its caret below.
-      populate(); contents.push(input,list)
+      list.addEventListener('contextmenu', e=>{if(!e.target.closest('.ws-line'))contextMenu(e,[['New bookmark folder…',()=>folderForm(root.id)],['Hide bookmarks',()=>run('toggle')]])})
+      for (const b of (root.children??[]).filter(visibleBookmark)) renderBookmark(b,[],list)
+      if (!list.childElementCount) list.append(h('p','ws-note','Drag tabs here to save them.'))
+      contents.push(list)
       const divider = h('div','ws-divider'); divider.setAttribute('role','separator'); divider.setAttribute('aria-label','Resize bookmark section'); divider.setAttribute('aria-orientation','horizontal'); divider.tabIndex=0
       let ratio = Number(sessionStorage.getItem(`workspace-shelf:${ws.id}`))
       list.style.flexBasis = ratio ? `${ratio*100}%` : 'auto'
@@ -377,21 +389,16 @@ function init() {
       contents.push(divider)
     }
     // If a folder is folded, an attached tab is still reachable via its bookmark path.
-    const tabHeader = h('div','ws-section-head'); tabHeader.append(h('strong','ws-main','Open tabs'),h('small','ws-selection-count',selected.size>1?`${selected.size} selected`:''),btn('+','New tab in workspace identity',()=>run('newTab')))
     const tabList = h('div','ws-scroll ws-tabs'); tabList.id='workspace-tabs'
     // Keep the active bookmark as the first row of the same scrolling list.
     // No separate fixed strip, search box or section heading when collapsed.
     if (!ws.bookmarksVisible && active?.bookmarkId) renderTab(active,[],tabList)
     for (const t of projection.roots) renderTab(t,[],tabList)
     const detach = item => { if(item.kind==='bookmark'&&item.tabId)run('detach',{tabId:item.tabId}); else if(item.kind==='tab'&&(item.ids?.length??1)===1)run('moveTab',{tabId:item.id,parentId:null}) }
-    dropOn(tabHeader,detach); dropOn(tabList,detach)
-    if (ws.bookmarksVisible) contents.push(tabHeader)
-    contents.push(tabList)
+    dropOn(tabList,detach)
+    tabList.addEventListener('contextmenu',e=>{if(!e.target.closest('.ws-line'))manage(e)})
+    contents.push(tabList,footer)
     shell.replaceChildren(...contents)
-    if (searchSelection && ws.bookmarksVisible) {
-      const input = shell.querySelector('.ws-search')
-      input?.focus({ preventScroll: true }); input?.setSelectionRange(...searchSelection)
-    }
     for (const el of shell.querySelectorAll('.ws-scroll')) el.scrollTop = scrolls[el.id]??0
     updateSelection()
   }

@@ -11,22 +11,4 @@
   min-height: 0 !important;
 }
 
-/* Classic header and Firefox 160+ shared header in the main chrome document.
- * Hide only the header, never #sidebar-box, #sidebar or its browser stack.
- * These selectors affect all panels in this profile. */
-#sidebar-box #sidebar-header,
-#sidebar-box #sidebar-panel-header,
-#sidebar-box *|sidebar-panel-header {
-  display: none !important;
-  visibility: collapse !important;
-}
-
-/* Firefox 140–159 revamped extension header, in a separate chrome document.
- * See Mozilla bug 2077206 for the header's move in Firefox 160. */
-@-moz-document url-prefix("chrome://browser/content/webext-panels.xhtml") {
-  #webextpanels-window #sidebar-panel-header,
-  #webextpanels-window *|sidebar-panel-header {
-    display: none !important;
-    visibility: collapse !important;
-  }
-}
+/* Arcbery v0.8 retains Firefox's native sidebar title and close button. */
