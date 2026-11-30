@@ -1,9 +1,9 @@
 import { DEFAULT_CONTAINER, WINDOW_KEY, TAB_KEY, TREE_KEY, STORAGE_KEY, isBlank, isManagedWindow,
-  flattenBookmarks, validBinding, collapsedClosures, matchingTab, canAutoReopen } from './core.mjs'
+  flattenBookmarks, validBinding, collapsedClosures, matchingTab, canAutoReopen, untitledWorkspaceNumber } from './core.mjs'
 
 // A single background writer serializes events and commands across all windows.
 export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(), warn = console.warn } = {}) {
-  let registry = { version: 1, rootId: null, workspaces: {} }
+  let registry = { version: 1, rootId: null, nextUntitledNumber: 1, workspaces: {} }
   const windows = new Map(), trees = new Map(), treeOverrides = new Map()
   const setupUrl = api.runtime.getURL('workspace/setup.html')
   const emptyUrl = url => isBlank(url) || url === setupUrl
@@ -107,11 +107,40 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     // Browser chrome has its own header; keep its title useful even without userChrome.css.
     try { await api.sidebarAction.setTitle({ windowId: id, title: ws.name }) } catch {}
   }
+  function allocateUntitledName() {
+    // The counter is profile-local, survives deletion/renaming and also avoids
+    // colliding with names entered manually or imported from earlier versions.
+    const stored = registry.nextUntitledNumber
+    let number = Number.isSafeInteger(stored) && stored > 0 ? stored : 1
+    for (const ws of Object.values(registry.workspaces)) {
+      const existing = untitledWorkspaceNumber(ws.name)
+      if (existing >= number && existing < Number.MAX_SAFE_INTEGER) number = existing + 1
+    }
+    if (number >= Number.MAX_SAFE_INTEGER) throw Error('Workspace numbering limit reached.')
+    registry.nextUntitledNumber = number + 1
+    return `Untitled workspace ${number}`
+  }
+  async function migrateUntitledNames() {
+    for (const ws of Object.values(registry.workspaces)) {
+      if (ws.name !== 'Untitled workspace') continue
+      const name = allocateUntitledName()
+      const folder = ws.folderId ? await getNode(ws.folderId) : null
+      // Rename only a clearly owned root-level folder with the old default
+      // title. Do not overwrite externally renamed or moved bookmark folders.
+      if (folder && registry.rootId && folder.parentId === registry.rootId &&
+          !folder.url && folder.title === ws.name &&
+          !Object.values(registry.workspaces).some(other => other.id !== ws.id && other.folderId === folder.id)) {
+        try { await api.bookmarks.update(folder.id, { title: name }) } catch (err) { warn(err) }
+      }
+      ws.name = name
+    }
+    await save()
+  }
   async function newWorkspace(win, inherited, fresh) {
     const tabs = await api.tabs.query({ windowId: win.id })
     const proposed = inherited ?? tabs.find(t => t.active)?.cookieStoreId ?? DEFAULT_CONTAINER
     const containerId = await identityExists(proposed) ? proposed : DEFAULT_CONTAINER
-    const ws = { id: uuid(), name: 'Untitled workspace', containerId, folderId: null, status: 'open',
+    const ws = { id: uuid(), name: allocateUntitledName(), containerId, folderId: null, status: 'open',
       fresh, bookmarksVisible: false, expanded: [], snapshot: [], updated: Date.now() }
     registry.workspaces[ws.id] = ws
     await bindWindow(win.id, ws)
@@ -526,6 +555,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   function start() {
     const ready = enqueue(async () => {
       registry = (await api.storage.local.get(STORAGE_KEY))[STORAGE_KEY] ?? registry
+      await migrateUntitledNames()
       for (const ws of Object.values(registry.workspaces)) if (ws.status === 'open') ws.status = 'closed'
       const wins = await api.windows.getAll({ windowTypes: ['normal'] })
       for (const win of wins) if (isManagedWindow(win)) { await initWindow(win); if (win.focused) lastFocused = win.id }

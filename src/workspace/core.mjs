@@ -4,6 +4,11 @@ export const WINDOW_KEY = 'workspace.id.v1'
 export const TAB_KEY = 'workspace.bookmark.v1'
 export const TREE_KEY = 'workspace.tree.v1'
 export const STORAGE_KEY = 'workspace.registry.v1'
+export const untitledWorkspaceNumber = name => {
+  const match = /^Untitled workspace ([1-9]\d*)$/i.exec(name ?? '')
+  const number = match ? Number(match[1]) : 0
+  return Number.isSafeInteger(number) ? number : 0
+}
 export const isBlank = url => ['about:blank', 'about:newtab', 'about:home', ''].includes(url ?? '')
 export const isManagedWindow = win => win?.type === 'normal' && !win.incognito && Number.isInteger(win.id)
 export function flattenBookmarks(root) {

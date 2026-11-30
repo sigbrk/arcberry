@@ -337,3 +337,46 @@ test('stale live-bookmark rows cannot activate unrelated or detached tabs',async
   await assert.rejects(f.cmd(id,'activate',{tabId:a.id,bookmarkId:bookmark.id}),/live bookmark has changed/)
   assert.equal((await f.state(id)).tabs.find(t=>t.active).id,other.id)
 })
+
+test('unnamed workspaces receive unique persistent numbers, even after rename or deletion', async()=>{
+  const f=await fixture(), first=f.first.id
+  let s=await f.state(first)
+  assert.equal(s.workspace.name,'Untitled workspace 1');assert.equal(s.root.title,s.workspace.name)
+  const second=f.addWindow();await f.settle();s=await f.state(second.id)
+  assert.equal(s.workspace.name,'Untitled workspace 2')
+  await f.cmd(second.id,'initialize',{name:''});await f.settle();s=await f.state(second.id)
+  assert.equal(s.workspace.name,'Untitled workspace 2');assert.equal(s.root.title,s.workspace.name)
+  await f.cmd(first,'rename',{name:'Project'});await f.settle()
+  await f.cmd(second.id,'deleteWorkspace',{workspaceId:s.workspace.id,confirmed:true});await f.settle()
+  const third=f.addWindow();await f.settle();s=await f.state(third.id)
+  assert.equal(s.workspace.name,'Untitled workspace 3');assert.equal(f.storage[STORAGE_KEY].nextUntitledNumber,4)
+  await f.cmd(first,'rename',{name:'Untitled workspace 12'});await f.settle()
+  const fourth=f.addWindow();await f.settle();s=await f.state(fourth.id)
+  assert.equal(s.workspace.name,'Untitled workspace 13')
+})
+
+test('migrate old unnamed workspaces without replacing their IDs or bookmark trees, and preserve the counter on restart',async()=>{
+  const m=mockBrowser(), root=await m.api.bookmarks.create({parentId:'unfiled_____',title:'Workspaces'})
+  const make=async(id,name,status)=>{
+    const folder=await m.api.bookmarks.create({parentId:root.id,title:name})
+    return {id,name,status,folderId:folder.id,containerId:'firefox-default',fresh:false,bookmarksVisible:false,expanded:[],snapshot:[],updated:1}
+  }
+  const one=await make('legacy-1','Untitled workspace','closed'), two=await make('legacy-2','Untitled workspace','archived'), named=await make('named','Project','closed'), numbered=await make('numbered','Untitled workspace 7','closed')
+  const b=await m.api.bookmarks.create({parentId:one.folderId,title:'Keep',url:'https://example.com/'})
+  m.storage[STORAGE_KEY]={version:1,rootId:root.id,workspaces:{[one.id]:one,[two.id]:two,[named.id]:named,[numbered.id]:numbered}}
+  const win=m.addWindow({emit:false,storedId:one.id,url:'https://example.com/'})
+  const c=createWorkspaceController(m.api,{uuid:()=> 'new-id'})
+  await c.start();await c.idle()
+  const s=await c.command(win.id,'state')
+  assert.equal(s.workspace.id,one.id);assert.equal(s.workspace.name,'Untitled workspace 8');assert.equal(s.root.id,one.folderId);assert.equal(s.root.title,s.workspace.name);assert.equal(s.root.children[0].id,b.id)
+  const saved=m.storage[STORAGE_KEY]
+  assert.equal(saved.workspaces[two.id].name,'Untitled workspace 9');assert.equal(saved.workspaces[two.id].status,'archived');assert.equal(saved.workspaces[named.id].name,'Project');assert.equal(saved.nextUntitledNumber,10)
+  // A new background controller uses the saved registry, with fresh event listeners.
+  const r=mockBrowser();for(const [id,node] of m.nodes)r.nodes.set(id,clone(node));r.storage[STORAGE_KEY]=clone(saved)
+  const restored=r.addWindow({emit:false,storedId:one.id,url:'https://example.com/'})
+  const next=r.addWindow({emit:false,url:'about:newtab'})
+  const c2=createWorkspaceController(r.api,{uuid:()=> 'new-id'})
+  await c2.start();await c2.idle()
+  assert.equal((await c2.command(restored.id,'state')).workspace.name,'Untitled workspace 8')
+  assert.equal((await c2.command(next.id,'state')).workspace.name,'Untitled workspace 10')
+})

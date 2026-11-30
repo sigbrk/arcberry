@@ -1,4 +1,4 @@
-import { DEFAULT_CONTAINER } from './core.mjs'
+import { DEFAULT_CONTAINER, untitledWorkspaceNumber } from './core.mjs'
 const $ = id => document.getElementById(id)
 const tab = await browser.tabs.getCurrent()
 const winId = tab?.windowId
@@ -75,7 +75,8 @@ try {
   const items=[{cookieStoreId:DEFAULT_CONTAINER,name:'Default identity'},...state.identities,{cookieStoreId:'new',name:'Create new isolated identity…'}]
   for(const i of items){const option=document.createElement('option');option.value=i.cookieStoreId;option.textContent=i.name;identity.append(option)}
   identity.value=state.workspace.containerId
-  if(state.workspace.name!=='Untitled workspace')$('name').value=state.workspace.name
+  $('name').placeholder=state.workspace.name
+  if(!untitledWorkspaceNumber(state.workspace.name)&&state.workspace.name!=='Untitled workspace')$('name').value=state.workspace.name
   updateIdentity(); form.hidden=false; $('restore-section').hidden=false;status.hidden=true;showWorkspaces()
   identity.addEventListener('change',updateIdentity)
   $('search').addEventListener('input',showWorkspaces)
