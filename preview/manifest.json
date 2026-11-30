@@ -1,16 +1,57 @@
 {
   "manifest_version": 2,
-  "name": "Sidebery Workspaces — UX preview",
-  "version": "0.1.0",
+  "name": "Sidebery Workspaces \u2014 UX preview",
+  "version": "0.2.0",
   "description": "Dependency-free development preview of the workspace and live bookmark sidebar. Not the full Sidebery fork.",
-  "browser_specific_settings": { "gecko": { "id": "workspace-preview-dev@local.invalid", "strict_min_version": "128.0", "data_collection_permissions": { "required": ["none"] } } },
-  "permissions": ["tabs", "bookmarks", "cookies", "contextualIdentities", "storage", "unlimitedStorage", "sessions"],
-  "icons": { "48": "icon.svg" },
-  "background": { "page": "background.html" },
-  "sidebar_action": { "default_title": "Workspaces", "default_icon": "icon.svg", "default_panel": "sidebar.html" },
-  "browser_action": { "default_title": "Toggle workspace sidebar", "default_icon": "icon.svg" },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "workspace-preview-dev@local.invalid",
+      "strict_min_version": "128.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
+    }
+  },
+  "permissions": [
+    "tabs",
+    "bookmarks",
+    "cookies",
+    "contextualIdentities",
+    "storage",
+    "unlimitedStorage",
+    "sessions"
+  ],
+  "icons": {
+    "48": "icon.svg"
+  },
+  "background": {
+    "page": "background.html"
+  },
+  "sidebar_action": {
+    "default_title": "Workspace",
+    "default_icon": "icon.svg",
+    "default_panel": "sidebar.html"
+  },
+  "browser_action": {
+    "default_title": "Toggle workspace sidebar",
+    "default_icon": "icon.svg"
+  },
   "commands": {
-    "workspace_toggle_bookmarks": { "suggested_key": { "default": "Alt+Shift+B", "mac": "MacCtrl+Shift+B" }, "description": "Toggle workspace bookmarks" },
-    "_execute_sidebar_action": { "suggested_key": { "default": "Alt+Shift+T", "mac": "MacCtrl+Shift+T" }, "description": "Toggle workspace sidebar" }
+    "workspace_toggle_bookmarks": {
+      "suggested_key": {
+        "default": "Alt+Shift+B",
+        "mac": "MacCtrl+Shift+B"
+      },
+      "description": "Toggle workspace bookmarks"
+    },
+    "_execute_sidebar_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+T",
+        "mac": "MacCtrl+Shift+T"
+      },
+      "description": "Toggle workspace sidebar"
+    }
   }
 }

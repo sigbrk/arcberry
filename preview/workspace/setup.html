@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>New workspace</title><link rel="stylesheet" href="setup.css"></head>
+<body><main>
+  <header><h1>New workspace</h1><p>Start browsing or restore a saved workspace.</p></header>
+  <p id="error" role="alert" hidden></p>
+  <form id="new-workspace" hidden>
+    <label for="name">Name <span>(optional)</span></label><input id="name" placeholder="Untitled workspace" autocomplete="off">
+    <label for="identity">Container identity</label><select id="identity"></select>
+    <div id="new-identity" hidden><label for="identity-name">New identity name</label><input id="identity-name" placeholder="e.g. Client A" autocomplete="off"></div>
+    <p class="hint" id="identity-hint"></p>
+    <button class="primary" type="submit">Start browsing</button>
+  </form>
+  <section id="restore-section" hidden>
+    <h2>Restore a workspace</h2><input id="search" type="search" placeholder="Search workspaces" aria-label="Search saved workspaces" autocomplete="off"><div id="restore-list"></div>
+  </section>
+  <p id="status" role="status">Loading workspace…</p>
+</main><script type="module" src="setup.mjs"></script></body></html>

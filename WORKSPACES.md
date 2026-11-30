@@ -1,4 +1,4 @@
-# Sidebery Workspaces — first development iteration
+# Sidebery Workspaces — development preview v0.2
 
 Base: uploaded Sidebery 5.7.0 source, upstream archive commit `042f38b7753992114c3c692d5b9f43e7353879fc`. MIT license retained. This is a development fork, not a signed extension or production release. It keeps the original Sidebery code and adds an alternative workspace surface, with a classic Sidebery fallback via the `⋯` button. It is not yet a full refactor of Sidebery's own tab/bookmark renderers.
 
@@ -8,8 +8,8 @@ The preview uses the same workspace controller, projection and UI as the fork bu
 
 1. Use a disposable Firefox profile (`about:profiles` → Create a New Profile → Launch profile in new browser). Do not use a profile with important tabs; collapsing bookmarks intentionally closes their inactive tabs, including any unsaved state in those pages.
 2. Unzip the preview package. Open `about:debugging#/runtime/this-firefox` and click **Load Temporary Add-on**. Select the preview's `manifest.json`.
-3. Click the extension's toolbar button to open the workspace sidebar. Make sure Firefox containers are enabled. Press `⌘N` to create a fresh workspace. The initialization controls appear in the sidebar, not as a modal dialog. If the sidebar is hidden, reopen it.
-4. Choose an existing container or create an identity; rename the workspace or start browsing. Use the workspace `+` to create a correctly scoped tab. Use the `★+` button or drag a tab onto Bookmarks/a folder to save it. Expand Bookmarks to see the saved item with its live-tab indicator. Create child tabs using `+` on a row. Drag a bookmark to Open tabs to detach the live tab while keeping the saved URL.
+3. Click the extension's toolbar button to open the workspace sidebar. Make sure Firefox containers are enabled. Press `⌘N` to create a fresh workspace. An eligible new window opens a dedicated setup page in its initial empty tab, even with the sidebar closed. This avoids attempting a browser-controlled popup from a background event. Windows opened with real URLs are left alone; nonstandard startup pages can bypass setup.
+4. Choose an existing container or create an identity; optionally name the workspace, or restore a closed/archived workspace. Start browsing replaces the setup page with an ordinary new tab in the chosen identity. Right-click the compact workspace title → Rename (or double-click / F2) to edit inline; Enter or blur saves, Escape cancels. Use the workspace `+` to create a correctly scoped tab. Use the `★+` button or drag a tab row from the extension sidebar onto the Bookmarks header, empty bookmarks area, or a folder to save it. This is sidebar-to-sidebar drag-and-drop; native Firefox tab-strip dragging is not implemented. Saving reveals the bookmark section and keeps the tab live. Cmd-click (Ctrl-click on other platforms) or Shift-click to select multiple tab titles; right-click a selected tab → Create new folder, enter its name and press Enter. All selected tabs become live bookmark rows, retaining their tab IDs, navigation state and any unselected child tabs. Already attached tabs move their original saved bookmarks. Duplicate selected URLs, blank tabs and wrong-container tabs are rejected before any changes. Failed writes are compensated where possible. Expand Bookmarks to see the saved item with its live-tab indicator. Create child tabs using `+` on a row. Drag a bookmark to Open tabs to detach the live tab while keeping the saved URL.
 5. Collapse bookmarks: inactive attached tabs close, the active attached tab appears at the top, and switching to a temporary tab also closes the formerly active attached tab. Ordinary children survive. Bookmark URLs never follow navigation of an attached tab.
 6. Close a workspace, then open a fresh `⌘N` window to restore it. Archived workspaces are also available there. Selecting an already-open workspace focuses it instead. Deleting a closed workspace removes metadata, but retains bookmarks and containers.
 
@@ -29,7 +29,7 @@ npm run build
 
 Load `addon/manifest.json` as a temporary addon using the same Firefox debugging page. `npm run test` and `npm run lint.types` run the upstream suite/type checker after dependencies are installed. `npm run build.ext` packages a built extension. The fork has a separate developer ID to avoid replacing the official Sidebery extension. Disable official Sidebery and the preview during testing.
 
-This environment has no Firefox executable and DNS access to the npm registry failed (`EAI_AGAIN`); the full Vite/Vue build, upstream tests and live browser behavior have **not** been verified. The workspace code is dependency-free, syntax-checked and tested against a mock of the Firefox API using Node's test runner.
+This environment has no Firefox executable and DNS access to the npm registry failed (`EAI_AGAIN`); the full Vite/Vue build, upstream tests and live browser behavior have **not** been verified. The workspace code is dependency-free and syntax-checked; all 13 controller tests against mocked Firefox APIs pass. A Chromium DOM smoke test with mocked Firefox APIs also passed the five UI scenarios (empty-region drag, inline rename, multiselect grouping, folder drop, setup form). This does not establish Firefox-specific drag or new-window behavior.
 
 ## Implemented foundation
 
@@ -42,13 +42,13 @@ This environment has no Firefox executable and DNS access to the npm registry fa
 
 ## Native tab strip
 
-Vanilla Firefox WebExtensions cannot hide browser chrome directly. An optional `docs/workspace/userChrome.css` snippet is provided. In `about:config`, enable `toolkit.legacyUserProfileCustomizations.stylesheets`. Open the active profile folder via `about:support`, create `chrome/userChrome.css` (append the snippet to an existing file rather than overwriting it), and restart Firefox. This is reversible and does not alter the browser's binaries or update channel. It has not been tested on macOS and may leave an empty titlebar strip; preserve a way to show tabs, and remove the rule if window controls or layout are affected. This profile-wide CSS affects all windows, even when the sidebar is hidden.
+Vanilla Firefox WebExtensions cannot hide browser chrome directly. An optional `docs/workspace/userChrome.css` snippet is provided. In `about:config`, enable `toolkit.legacyUserProfileCustomizations.stylesheets`. Open the active profile folder via `about:support`, create `chrome/userChrome.css` (append the snippet to an existing file rather than overwriting it), and restart Firefox. This is reversible and does not alter the browser's binaries or update channel. It has not been tested on macOS and may leave an empty titlebar strip; preserve a way to show tabs, and remove the rule if window controls or layout are affected. The optional CSS also hides the native outer sidebar header (`#sidebar-header` and `#sidebar-panel-header`), leaving the extension’s compact title and close button. Both CSS customizations are profile-wide: the header rule affects other sidebar panels, and the tab-strip rule applies even when the sidebar is hidden. The extension otherwise sets the Firefox sidebar title to the workspace name, but cannot remove native chrome.
 
 ## Known limitations / next iteration
 
 - Firefox does not expose the exact source window for native ⌘N, or a pre-navigation container assignment for every native tab creation. The controller inherits from tracked focus, replaces only a safely detected native new-tab/home tab, and warns on identity mismatches; it deliberately does not reopen nonblank pages silently. This is not a security boundary. Use separate Firefox profiles for strict isolation.
 - No automatic macOS Space placement. Move workspace windows to Spaces normally. Startup restoration and ⌘N behavior still require browser testing; the native window/tab creation event order can differ from the mock.
-- The new workspace view is not yet fully wired to all Sidebery features. Fine-grained sibling ordering, complete bookmark editing/multi-selection, persistence of divider width, direct transfer between workspaces and large-tree virtualization/performance benchmarking are outstanding. Existing bookmark files are retained on metadata deletion. Saved bookmark data remains in Firefox.
+- The new workspace view is not yet fully wired to all Sidebery features. Fine-grained sibling ordering, complete bookmark editing and advanced bookmark multi-selection, persistence of divider width, direct transfer between workspaces and large-tree virtualization/performance benchmarking are outstanding. Existing bookmark files are retained on metadata deletion. Saved bookmark data remains in Firefox.
 - Bookmark collapse really closes inactive attached tabs (not just discards them). Avoid unsaved forms/media work when testing.
 - No signing, AMO publishing or browser installation has been attempted.
 
@@ -58,6 +58,7 @@ Vanilla Firefox WebExtensions cannot hide browser chrome directly. An optional `
 `src/workspace/controller.mjs` — browser adapter, serialized workspace lifecycle and session associations.
 `src/workspace/background.mjs` — startup integration.
 `src/workspace/sidebar.mjs` / `sidebar.css` — sidebar UI.
+`src/workspace/setup.html` / `setup.mjs` / `setup.css` — new-window landing page.
 `tests/workspace/controller.test.mjs` — mocked API tests.
 
 To run only the dependency-free tests: `node --test tests/workspace/controller.test.mjs`.

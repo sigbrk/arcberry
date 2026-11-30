@@ -26,7 +26,7 @@ function mockBrowser() {
   }
   const api = {
     storage:{local:{async get(key){return {[key]:clone(storage[key])}},async set(obj){Object.assign(storage,clone(obj))}}},
-    runtime:{onMessage:event(),async sendMessage(){}},commands:{onCommand:event()},sidebarAction:{async open(){}},
+    runtime:{onMessage:event(),getURL(path){return 'moz-extension://workspace-test/'+path},async sendMessage(){}},commands:{onCommand:event()},sidebarAction:{async open(){},async setTitle(){}},
     contextualIdentities:{async query(){return clone([...identities.values()])},async get(id){return clone(read(identities,id))},async create(info){const identity={...info,cookieStoreId:`firefox-container-${seq++}`};identities.set(identity.cookieStoreId,identity);return clone(identity)}},
     windows:{...winEvents,async get(id){return clone(read(wins,id))},async getAll(){return clone([...wins.values()])},async getLastFocused(){return clone(read(wins,focused))},async update(id){focused=id;winEvents.onFocusChanged.emit(id);return clone(read(wins,id))},async remove(id){read(wins,id);wins.delete(id);for(const t of [...tabs.values()])if(t.windowId===id){tabs.delete(t.id);tabEvents.onRemoved.emit(t.id,{windowId:id,isWindowClosing:true})}winEvents.onRemoved.emit(id)}},
     sessions:{async getWindowValue(id,key){return clone(session(sessionWindows,id)[key])},async setWindowValue(id,key,value){session(sessionWindows,id)[key]=clone(value)},async getTabValue(id,key){return clone(session(sessionTabs,id)[key])},async setTabValue(id,key,value){session(sessionTabs,id)[key]=clone(value)},async removeTabValue(id,key){delete session(sessionTabs,id)[key]}},
@@ -50,7 +50,7 @@ async function fixture() {
 test('new normal windows inherit the focused workspace container; private windows do not',async()=>{
   const f=await fixture();const second=f.addWindow();await f.settle();const s=await f.state(second.id)
   assert.equal(s.workspace.containerId,f.identity.cookieStoreId);assert.equal(s.workspace.fresh,true)
-  assert.equal(s.tabs.length,1);assert.equal(s.tabs[0].cookieStoreId,f.identity.cookieStoreId)
+  assert.equal(s.tabs.length,1);assert.equal(s.tabs[0].cookieStoreId,f.identity.cookieStoreId);assert.equal(s.tabs[0].url,f.api.runtime.getURL('workspace/setup.html'))
   assert.notEqual(s.workspace.id,(await f.state(f.first.id)).workspace.id)
   const privateWin=f.addWindow({incognito:true});await f.settle();assert.equal((await f.state(privateWin.id)).unmanaged,true)
 })
@@ -96,4 +96,64 @@ test('other workspace bookmark IDs are rejected and containers can be changed on
   const fresh=f.addWindow();await f.settle();await assert.rejects(f.cmd(fresh.id,'openBookmark',{bookmarkId:b.id}),/not in this workspace/)
   // Rejections are surfaced by the queue as well as to the caller; no settle() after deliberate errors.
   await f.cmd(fresh.id,'container',{containerId:'firefox-default'});const after=await f.state(fresh.id);assert.equal(after.workspace.containerId,'firefox-default');assert.equal(after.tabs.every(t=>t.cookieStoreId==='firefox-default'),true)
+})
+
+test('late native new-tab URL offers setup even if the initial URL was about:blank',async()=>{
+  const f=await fixture(), w=f.addWindow({url:'about:blank'});await f.settle()
+  let s=await f.state(w.id);assert.equal(s.tabs[0].url,'about:blank')
+  await f.api.tabs.update(s.tabs[0].id,{url:'about:newtab'});await f.settle();s=await f.state(w.id)
+  assert.equal(s.tabs.length,1);assert.equal(s.tabs[0].url,f.api.runtime.getURL('workspace/setup.html'))
+  assert.equal(s.tabs[0].cookieStoreId,f.identity.cookieStoreId);assert.equal(s.workspace.fresh,true)
+})
+test('new window with a real URL is not replaced with the setup page',async()=>{
+  const f=await fixture(), w=f.addWindow({url:'https://external.example/'});await f.settle()
+  const s=await f.state(w.id);assert.equal(s.tabs.length,1);assert.equal(s.tabs[0].url,'https://external.example/')
+})
+test('setup submits chosen name and new identity, replacing only the blank setup tab',async()=>{
+  const f=await fixture(), w=f.addWindow();await f.settle();const before=await f.state(w.id)
+  await f.cmd(w.id,'initialize',{name:'New project',newIdentity:'Client B'});await f.settle()
+  const s=await f.state(w.id);assert.equal(s.workspace.id,before.workspace.id);assert.equal(s.workspace.name,'New project')
+  assert.equal(s.workspace.fresh,false);assert.equal(s.root.title,'New project');assert.equal(s.tabs.length,1)
+  assert.equal(s.tabs[0].url,'about:newtab');assert.equal(s.tabs[0].cookieStoreId,s.workspace.containerId)
+  assert.equal(s.identities.find(i=>i.cookieStoreId===s.workspace.containerId).name,'Client B')
+  assert.notEqual(s.tabs[0].id,before.tabs[0].id)
+})
+test('bulk group expands bookmarks and attaches all selected tabs without recreating or closing them',async()=>{
+  const f=await fixture(), id=f.first.id;let s=await f.state(id)
+  assert.equal(s.workspace.bookmarksVisible,false)
+  const a=s.tabs[0], b=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://example.net/',active:true})
+  const child=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://child.example/',openerTabId:a.id,active:false})
+  await f.settle();await f.cmd(id,'groupTabs',{tabIds:[a.id,b.id],name:'Project docs'});await f.settle();s=await f.state(id)
+  assert.equal(s.workspace.bookmarksVisible,true);assert.equal(s.tabs.length,3)
+  assert.equal(s.root.children.length,1);const folder=s.root.children[0]
+  assert.equal(folder.title,'Project docs');assert.equal(folder.children.length,2);assert.ok(s.workspace.expanded.includes(folder.id))
+  assert.deepEqual(s.tabs.filter(t=>t.bookmarkId).map(t=>t.id).sort(),[a.id,b.id].sort())
+  assert.equal(s.tabs.find(t=>t.id===b.id).active,true);assert.equal(s.tabs.find(t=>t.id===child.id).parentId,a.id)
+  assert.equal(projectTabs(s.tabs).roots.length,0);assert.equal(projectTabs(s.tabs).children.get(a.id)[0].id,child.id)
+  // Preserve the original bookmark URL on re-grouping an attached tab after navigation.
+  await f.api.tabs.update(a.id,{url:'https://example.org/navigated'});await f.settle()
+  await f.cmd(id,'groupTabs',{tabIds:[a.id],name:'Moved'});await f.settle();s=await f.state(id)
+  const moved=s.root.children.find(x=>x.title==='Moved').children[0];assert.equal(moved.url,a.url)
+  assert.equal(s.tabs.find(t=>t.id===a.id).bookmarkId,moved.id);assert.equal(s.tabs.find(t=>t.id===a.id).url,'https://example.org/navigated')
+})
+test('saving a tab to the collapsed shelf reveals it rather than closing it',async()=>{
+  const f=await fixture(), id=f.first.id;const a=(await f.state(id)).tabs[0]
+  await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://active.example/',active:true});await f.settle()
+  await f.cmd(id,'saveTabs',{tabIds:[a.id]});await f.settle();const s=await f.state(id)
+  assert.equal(s.workspace.bookmarksVisible,true);assert.equal(s.tabs.length,2);assert.ok(s.tabs.find(t=>t.id===a.id).bookmarkId)
+})
+test('bulk group rejects wrong-container and duplicate URL selections before creating a folder',async()=>{
+  const f=await fixture(), id=f.first.id;const a=(await f.state(id)).tabs[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:'firefox-default',url:'https://b.example/',active:false})
+  const dup=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:a.url,active:false});await f.settle()
+  await assert.rejects(f.cmd(id,'groupTabs',{tabIds:[a.id,b.id],name:'Bad'}),/workspace identity/)
+  await assert.rejects(f.cmd(id,'groupTabs',{tabIds:[a.id,dup.id],name:'Bad'}),/duplicate bookmark URLs/)
+  const s=await f.state(id);assert.equal(s.root.children.length,0);assert.equal(s.tabs.length,3);assert.ok(s.tabs.every(t=>!t.bookmarkId))
+})
+test('bulk group rolls back partial bookmark writes and leaves original live tabs intact',async()=>{
+  const f=await fixture(), id=f.first.id;const a=(await f.state(id)).tabs[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://b.example/',active:true});await f.settle()
+  const create=f.api.bookmarks.create;f.api.bookmarks.create=async info=>{if(info.url===b.url)throw Error('Write failed');return create(info)}
+  await assert.rejects(f.cmd(id,'groupTabs',{tabIds:[a.id,b.id],name:'Failed group'}),/Write failed/)
+  const s=await f.state(id);assert.equal(s.root.children.length,0);assert.equal(s.tabs.length,2);assert.ok(s.tabs.every(t=>!t.bookmarkId))
 })

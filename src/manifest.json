@@ -57,7 +57,7 @@
   ],
   "sidebar_action": {
     "default_icon": "./assets/logo-native.svg",
-    "default_title": "Workspaces",
+    "default_title": "Workspace",
     "default_panel": "./sidebar/sidebar.html"
   },
   "page_action": {

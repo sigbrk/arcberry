@@ -6,7 +6,11 @@ if (shell && win.type === 'normal' && !win.incognito) init()
 
 function init() {
   let state, error = '', timer, loading = false, refreshAgain = false, lastKey = '', launcher = false, editing = false
-  let classicMode = false, search = '', drag = null
+  let classicMode = false, search = '', drag = null, menu = null
+  let selected = new Set(), anchor = null, visibleOrder = []
+  const setupUrl = browser.runtime.getURL('workspace/setup.html')
+  const emptyUrl = url => isBlank(url) || url === setupUrl
+  const dragType = 'application/x-workspace-item'
   const h = (tag, cls, text) => {
     const el = document.createElement(tag)
     if (cls) el.className = cls
@@ -20,9 +24,10 @@ function init() {
   const msg = (action, arg) => browser.runtime.sendMessage({ workspaceCommand: 1, windowId: win.id, workspaceAction: action, arg })
   async function run(action, arg) {
     error = ''
-    try { const result = await msg(action, arg); if (result?.error) throw Error(result.error) }
+    let ok = false
+    try { const result = await msg(action, arg); if (result?.error) throw Error(result.error); ok = true }
     catch (err) { error = String(err.message ?? err) }
-    lastKey = ''; schedule()
+    lastKey = ''; schedule(); return ok
   }
   function schedule() { clearTimeout(timer); timer = setTimeout(refresh, 60) }
   async function refresh() {
@@ -37,9 +42,10 @@ function init() {
       // Do not destroy controls on irrelevant session writes.
       const { snapshot, updated, ...workspace } = next.workspace
       const key = JSON.stringify([workspace, next.tabs, next.root, next.identities, next.workspaces.map(({updated,...w})=>w), error])
-      if (key !== lastKey && !editing) { lastKey = key; render() }
+      if (key !== lastKey && !editing && !drag && !menu) { lastKey = key; render() }
     } catch (err) {
-      if (!state) {
+      console.error('Workspace sidebar:', err)
+      if (!state || !shell.childElementCount) {
         shell.hidden = false; document.body.classList.add('workspace-mode')
         shell.replaceChildren(h('p', 'ws-note', `Workspace initialization: ${err.message}`), btn('Retry', 'Retry workspace initialization', refresh))
         if (classic) shell.append(btn('Classic Sidebery', 'Open classic Sidebery', switchClassic))
@@ -67,38 +73,160 @@ function init() {
     input.addEventListener('blur', () => { editing = false; schedule() })
     return form
   }
+  function closeMenu() {
+    menu?.remove(); menu = null; schedule()
+  }
+  function contextMenu(e, items) {
+    e.preventDefault(); e.stopPropagation(); closeMenu()
+    menu = h('div', 'ws-menu'); menu.setAttribute('role', 'menu')
+    for (const [label, action] of items) {
+      const item = btn(label, label, () => { closeMenu(); action() }, 'ws-menu-item')
+      item.setAttribute('role', 'menuitem'); menu.append(item)
+    }
+    document.body.append(menu)
+    menu.style.left = `${Math.max(4, Math.min(e.clientX, innerWidth - menu.offsetWidth - 4))}px`
+    menu.style.top = `${Math.max(4, Math.min(e.clientY, innerHeight - menu.offsetHeight - 4))}px`
+    menu.firstElementChild?.focus()
+  }
+  function inlineRename(title, name) {
+    if (editing || !title.isConnected) return
+    editing = true
+    const input = h('input','ws-title-input'); input.value = name; input.setAttribute('aria-label','Workspace name')
+    let finished = false
+    const finish = commit => {
+      if (finished) return
+      finished = true; editing = false
+      const next = input.value.trim()
+      input.replaceWith(title)
+      if (commit && next && next !== name) void run('rename', {name:next})
+      else { lastKey = ''; schedule() }
+    }
+    input.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(e.key === 'Enter') }
+    })
+    input.addEventListener('blur', () => finish(true))
+    title.replaceWith(input); input.focus(); input.select()
+  }
+  function updateSelection() {
+    for (const row of shell.querySelectorAll('[data-tab-id]')) {
+      const value = selected.has(Number(row.dataset.tabId))
+      row.classList.toggle('ws-selected', value)
+      row.setAttribute('aria-selected', String(value))
+    }
+    const count = shell.querySelector('.ws-selection-count')
+    if (count) count.textContent = selected.size > 1 ? `${selected.size} selected` : ''
+  }
+  function selectTab(e, tab, activate) {
+    visibleOrder = [...new Set([...shell.querySelectorAll('[data-tab-id]')].map(row=>Number(row.dataset.tabId)))]
+    if (e.shiftKey && anchor !== null && visibleOrder.includes(anchor)) {
+      const a = visibleOrder.indexOf(anchor), b = visibleOrder.indexOf(tab.id)
+      if (!e.metaKey && !e.ctrlKey) selected.clear()
+      if (b >= 0) for (const id of visibleOrder.slice(Math.min(a,b),Math.max(a,b)+1)) selected.add(id)
+    } else if (e.metaKey || e.ctrlKey) {
+      if (selected.has(tab.id)) selected.delete(tab.id); else selected.add(tab.id)
+      anchor = tab.id
+    } else {
+      selected = new Set([tab.id]); anchor = tab.id; activate()
+    }
+    updateSelection()
+  }
+  function groupSelected() {
+    const ids = [...selected]
+    if (!ids.length) return
+    // An inline form keeps folder naming in the sidebar, without the native
+    // bookmark popup. Preserve selection if validation or persistence fails.
+    const existing = shell.querySelector('.ws-group-form'); if (existing) { existing.querySelector('input').focus(); return }
+    const form = field('Create', '', async name => {
+      if (await run('groupTabs', {tabIds: ids, name})) { selected.clear(); anchor = null }
+      form.remove(); schedule()
+    }, 'New bookmark folder name')
+    form.classList.add('ws-group-form')
+    const input = form.querySelector('input')
+    input.addEventListener('keydown', e => { if(e.key === 'Escape'){e.preventDefault(); editing=false; form.remove(); schedule()} })
+    shell.querySelector('.ws-header').after(form); input.focus()
+  }
+  function tabContext(e, tab) {
+    if (!selected.has(tab.id)) { selected = new Set([tab.id]); anchor = tab.id; updateSelection() }
+    const n = selected.size
+    contextMenu(e, [[`Create new folder${n > 1 ? ` (${n} tabs)` : ''}…`, groupSelected],
+      ['Save to bookmarks', async () => { if(await run('saveTabs',{tabIds:[...selected]})){selected.clear(); anchor=null; updateSelection()} }]])
+  }
+  function registerTab(row, tab) {
+    row.dataset.tabId = String(tab.id)
+    if (!visibleOrder.includes(tab.id)) visibleOrder.push(tab.id)
+    row.classList.toggle('ws-selected', selected.has(tab.id))
+    row.addEventListener('contextmenu', e => tabContext(e,tab))
+  }
   function startDrag(e, item) {
-    drag = item; e.dataTransfer.effectAllowed = 'copyMove'
-    e.dataTransfer.setData('application/x-workspace-item', JSON.stringify(item))
+    if (!e.dataTransfer) return
+    if (item.kind === 'tab') {
+      if (!selected.has(item.id)) { selected = new Set([item.id]); anchor = item.id; updateSelection() }
+      item.ids = [...selected]
+    }
+    drag = {...item, windowId:win.id, workspaceId:state.workspace.id}
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData(dragType, JSON.stringify(drag))
+    e.stopPropagation()
+  }
+  function acceptsDrag(e) {
+    // During dragover Firefox exposes types but not necessarily payload data.
+    return !!drag || Array.from(e.dataTransfer?.types ?? []).includes(dragType)
+  }
+  function clearDrag() {
+    drag = null; shell.querySelectorAll('.ws-drop').forEach(el=>el.classList.remove('ws-drop')); schedule()
   }
   function dropOn(el, handler) {
-    el.addEventListener('dragover', e => { if (drag) { e.preventDefault(); e.stopPropagation(); el.classList.add('ws-drop') } })
-    el.addEventListener('dragleave', () => el.classList.remove('ws-drop'))
+    const accept = e => {
+      if (!acceptsDrag(e)) return
+      e.preventDefault(); e.stopPropagation()
+      e.dataTransfer.dropEffect = 'move'; el.classList.add('ws-drop')
+    }
+    el.addEventListener('dragenter', accept); el.addEventListener('dragover', accept)
+    el.addEventListener('dragleave', e => { if (!(e.relatedTarget instanceof Node) || !el.contains(e.relatedTarget)) el.classList.remove('ws-drop') })
     el.addEventListener('drop', e => {
-      if (!drag) return
-      e.preventDefault(); e.stopPropagation(); el.classList.remove('ws-drop')
-      const item = drag; drag = null; handler(item)
+      if (!acceptsDrag(e)) return
+      e.preventDefault(); e.stopPropagation()
+      let item = drag
+      try { const raw = e.dataTransfer.getData(dragType); if (raw) item = JSON.parse(raw) } catch {}
+      clearDrag()
+      // Only bind live tabs from this workspace; no unsafe URL-only matching.
+      if (item?.windowId !== win.id || item.workspaceId !== state.workspace.id) return
+      handler(item)
     })
+  }
+  async function saveDrop(item, parentId) {
+    if (item.kind === 'tab') {
+      if (await run('saveTabs',{tabIds:item.ids ?? [item.id],parentId})) { selected.clear(); anchor=null; updateSelection() }
+    } else if (item.kind === 'bookmark') await run('moveBookmark',{bookmarkId:item.id,parentId})
   }
   function render() {
     if (!state) return
     const { workspace: ws, root, tabs, identities, workspaces } = state
-    const projection = projectTabs(tabs)
-    const active = tabs.find(t => t.active)
+    const visibleTabs = tabs.filter(t => t.url !== setupUrl)
+    const projection = projectTabs(visibleTabs)
+    const active = visibleTabs.find(t => t.active)
+    const validIds = new Set(visibleTabs.map(t=>t.id))
+    selected = new Set([...selected].filter(id=>validIds.has(id)))
+    visibleOrder = []
     const identityName = id => identities.find(i => i.cookieStoreId === id)?.name ?? (id === DEFAULT_CONTAINER ? 'Default identity' : 'Missing identity')
     const scrolls = Object.fromEntries([...shell.querySelectorAll('.ws-scroll')].map(e => [e.id,e.scrollTop]))
     const header = h('header', 'ws-header'), label = h('div', 'ws-heading')
-    label.append(h('strong', '', ws.name), h('small', '', identityName(ws.containerId)))
+    const title = h('strong', 'ws-title', ws.name)
+    title.tabIndex = 0; title.title = 'Right-click to rename workspace'
+    title.addEventListener('contextmenu',e=>contextMenu(e,[['Rename',()=>inlineRename(title,ws.name)]]))
+    title.addEventListener('dblclick',()=>inlineRename(title,ws.name))
+    title.addEventListener('keydown',e=>{if(e.key==='F2'){e.preventDefault();inlineRename(title,ws.name)}})
+    label.append(title, h('small', '', identityName(ws.containerId)))
     header.append(label, btn('▾', 'Workspace launcher and settings', () => { launcher = !launcher; render() }))
+    header.append(btn('×','Hide sidebar',()=>browser.sidebarAction.close(),'ws-hide'))
     if (classic) header.append(btn('⋯', 'Switch to classic Sidebery', switchClassic))
     const contents = [header]
     if (error) contents.push(h('p', 'ws-error', error))
     const wrong = tabs.filter(t => t.cookieStoreId !== ws.containerId)
     if (wrong.length) contents.push(h('p', 'ws-warning', `${wrong.length} tab(s) use another identity. They are not silently reopened.`))
-    const setup = ws.fresh && !tabs.some(t => !isBlank(t.url)) && !root.children?.length
-    if (setup || launcher) {
+    const setup = ws.fresh && !tabs.some(t => !emptyUrl(t.url)) && !root.children?.length
+    if ((setup && !tabs.some(t=>t.url===setupUrl)) || launcher) {
       const section = h('section', 'ws-launcher')
-      section.append(field('Rename', ws.name === 'Untitled workspace' ? '' : ws.name, name => run('rename', { name }), 'Workspace name'))
       if (setup) {
         const select = h('select'); select.setAttribute('aria-label', 'Workspace container')
         for (const item of [{ cookieStoreId: DEFAULT_CONTAINER, name: 'Default identity' }, ...identities]) {
@@ -131,7 +259,7 @@ function init() {
       const form = field('Create folder', '', name => run('folder', { name }), 'Folder name'); bar.after(form); form.querySelector('input').focus()
     })
     bar.append(newFolder)
-    dropOn(bar, item => item.kind === 'tab' ? run('saveTab', { tabId: item.id, parentId: root.id }) : run('moveBookmark', { bookmarkId: item.id, parentId: root.id }))
+    dropOn(bar, item => saveDrop(item, root.id))
     contents.push(bar)
     const renderTab = (t, level, host, seen = new Set()) => {
       if (seen.has(t.id)) return
@@ -139,6 +267,7 @@ function init() {
       const children = projection.children.get(t.id) ?? []
       const row = h('div', `ws-line ws-tab${t.active ? ' ws-active' : ''}`)
       row.style.paddingInlineStart = `${Math.min(level,12)*12+4}px`
+      registerTab(row,t)
       row.draggable = true; row.addEventListener('dragstart', e => startDrag(e, { kind:'tab', id:t.id }))
       if (children.length) row.append(btn(t.folded ? '▸' : '▾', 'Toggle child tabs', () => run('foldTab', { tabId: t.id })))
       else row.append(h('span', 'ws-indent', ''))
@@ -146,10 +275,10 @@ function init() {
       else if (t.favIconUrl && /^(https?:|data:image\/|moz-anno:)/.test(t.favIconUrl)) {
         const icon = h('img','ws-favicon'); icon.src = t.favIconUrl; icon.alt = ''; icon.draggable = false; row.append(icon)
       } else row.append(h('span', 'ws-icon', t.discarded ? '○' : '◇'))
-      const main = btn(t.title || t.url || 'New tab', t.url || 'New tab', () => run('activate', { tabId:t.id }), 'ws-main')
+      const main = btn(t.title || t.url || 'New tab', t.url || 'New tab', e => selectTab(e,t,()=>run('activate', { tabId:t.id })), 'ws-main')
       if (t.active) main.setAttribute('aria-current','page')
       row.append(main, btn('+', 'New child tab', () => run('newTab', { parentId:t.id }), 'ws-row-action'), btn('×', 'Close tab', () => run('closeTab', { tabId:t.id }), 'ws-row-action'))
-      dropOn(row, item => { if (item.kind === 'tab') run('moveTab', {tabId:item.id,parentId:t.id}) })
+      dropOn(row, item => { if (item.kind === 'tab' && (item.ids?.length ?? 1) === 1 && item.id!==t.id) run('moveTab', {tabId:item.id,parentId:t.id}) })
       host.append(row)
       if (!t.folded) for (const child of children) renderTab(child, level+1, host, seen)
     }
@@ -165,17 +294,18 @@ function init() {
       const folder = !b.url, t = projection.attached.get(b.id)
       const row = h('div', `ws-line ws-bookmark${t?.active?' ws-active':''}`)
       row.style.paddingInlineStart = `${Math.min(level,12)*12+4}px`
-      row.draggable = true; row.addEventListener('dragstart', e => startDrag(e, {kind:'bookmark',id:b.id,tabId:t?.id}))
+      if(t)registerTab(row,t)
+      row.draggable = true; row.addEventListener('dragstart', e => startDrag(e, t && selected.has(t.id) && selected.size>1 ? {kind:'tab',id:t.id} : {kind:'bookmark',id:b.id,tabId:t?.id}))
       if (folder) {
         const expanded = ws.expanded.includes(b.id) || liveFolderIds.has(b.id) || !!search
         row.append(btn(expanded?'▾':'▸', 'Toggle folder', () => run('expand',{bookmarkId:b.id})), btn(b.title || 'Folder', b.title || 'Folder', () => run('expand',{bookmarkId:b.id}), 'ws-main'))
         row.append(btn('+▱','Create nested folder', () => { const form = field('Create folder','',name=>run('folder',{name,parentId:b.id}),'Folder name'); row.after(form); form.querySelector('input').focus() }, 'ws-row-action'))
-        dropOn(row, item => item.kind==='tab'?run('saveTab',{tabId:item.id,parentId:b.id}):run('moveBookmark',{bookmarkId:item.id,parentId:b.id}))
+        dropOn(row, item => saveDrop(item,b.id))
         host.append(row)
         if (expanded) for (const child of b.children ?? []) renderBookmark(child, level+1, host)
       } else {
         if (search && !`${b.title} ${b.url}`.toLowerCase().includes(search.toLowerCase()) && !t) return
-        row.append(h('span',t?'ws-live':'ws-icon',t?'●':'☆'),btn(b.title || b.url,b.url,()=>run('openBookmark',{bookmarkId:b.id}),'ws-main'))
+        row.append(h('span',t?'ws-live':'ws-icon',t?'●':'☆'),btn(b.title || b.url,b.url,e=>t?selectTab(e,t,()=>run('openBookmark',{bookmarkId:b.id})):run('openBookmark',{bookmarkId:b.id}),'ws-main'))
         if (t && projection.children.get(t.id)?.length) row.append(btn(t.folded?'▸':'▾','Toggle child tabs',()=>run('foldTab',{tabId:t.id}),'ws-row-action'))
         if (t) row.append(btn('+','New child tab',()=>run('newTab',{parentId:t.id}),'ws-row-action'),btn('×','Close live tab; retain bookmark',()=>run('closeTab',{tabId:t.id}),'ws-row-action'))
         host.append(row)
@@ -185,33 +315,38 @@ function init() {
     if (ws.bookmarksVisible) {
       const input = h('input','ws-search'); input.placeholder = 'Search bookmarks'; input.value = search; input.setAttribute('aria-label','Search bookmarks')
       const list = h('div','ws-scroll ws-bookmarks'); list.id='workspace-bookmarks'
-      const populate = () => { list.replaceChildren(); for (const b of root.children??[]) renderBookmark(b,0,list); if (!list.childElementCount) list.append(h('p','ws-note','Drag tabs here to save them.')) }
+      dropOn(list, item=>saveDrop(item,root.id))
+      const populate = () => { visibleOrder = []; list.replaceChildren(); for (const b of root.children??[]) renderBookmark(b,0,list); if (!list.childElementCount) list.append(h('p','ws-note','Drag tabs here to save them.')) }
       input.addEventListener('input',()=>{search=input.value;populate()})
       input.addEventListener('focus',()=>editing=true); input.addEventListener('blur',()=>{editing=false;schedule()})
       populate(); contents.push(input,list)
       const divider = h('div','ws-divider'); divider.setAttribute('role','separator'); divider.setAttribute('aria-label','Resize bookmark section'); divider.setAttribute('aria-orientation','horizontal'); divider.tabIndex=0
-      let ratio = Number(sessionStorage.getItem(`workspace-shelf:${ws.id}`)) || 0.4
-      list.style.flexBasis = `${ratio*100}%`
-      const resize = next => { ratio = Math.max(.15,Math.min(.7,next)); list.style.flexBasis=`${ratio*100}%`; sessionStorage.setItem(`workspace-shelf:${ws.id}`,String(ratio)) }
+      let ratio = Number(sessionStorage.getItem(`workspace-shelf:${ws.id}`))
+      list.style.flexBasis = ratio ? `${ratio*100}%` : 'auto'
+      if (!ratio) list.style.maxHeight = '40%'
+      const resize = next => { ratio = Math.max(.08,Math.min(.7,next)); list.style.maxHeight='70%'; list.style.flexBasis=`${ratio*100}%`; sessionStorage.setItem(`workspace-shelf:${ws.id}`,String(ratio)) }
       divider.addEventListener('pointerdown',e=>{divider.setPointerCapture(e.pointerId);e.preventDefault()})
       divider.addEventListener('pointermove',e=>{if(divider.hasPointerCapture(e.pointerId))resize((e.clientY-list.getBoundingClientRect().top)/shell.clientHeight)})
-      divider.addEventListener('keydown',e=>{if(e.key==='ArrowUp'||e.key==='ArrowDown'){e.preventDefault();resize(ratio+(e.key==='ArrowUp'?-.05:.05))}})
+      divider.addEventListener('keydown',e=>{if(e.key==='ArrowUp'||e.key==='ArrowDown'){e.preventDefault();resize((ratio || list.clientHeight/shell.clientHeight)+(e.key==='ArrowUp'?-.05:.05))}})
       contents.push(divider)
     } else if (active?.bookmarkId) {
       const top = h('div','ws-current'); renderTab(active,0,top); contents.push(top)
     }
     // If a folder is folded, an attached tab is still reachable via its bookmark path.
-    const tabHeader = h('div','ws-section-head'); tabHeader.append(h('strong','ws-main','Open tabs'),btn('+','New tab in workspace identity',()=>run('newTab')))
+    const tabHeader = h('div','ws-section-head'); tabHeader.append(h('strong','ws-main','Open tabs'),h('small','ws-selection-count',selected.size>1?`${selected.size} selected`:''),btn('+','New tab in workspace identity',()=>run('newTab')))
     const tabList = h('div','ws-scroll ws-tabs'); tabList.id='workspace-tabs'
     for (const t of projection.roots) renderTab(t,0,tabList)
-    const detach = item => { if(item.kind==='bookmark'&&item.tabId)run('detach',{tabId:item.tabId}); else if(item.kind==='tab')run('moveTab',{tabId:item.id,parentId:null}) }
+    const detach = item => { if(item.kind==='bookmark'&&item.tabId)run('detach',{tabId:item.tabId}); else if(item.kind==='tab'&&(item.ids?.length??1)===1)run('moveTab',{tabId:item.id,parentId:null}) }
     dropOn(tabHeader,detach); dropOn(tabList,detach)
     contents.push(tabHeader,tabList)
     shell.replaceChildren(...contents)
     for (const el of shell.querySelectorAll('.ws-scroll')) el.scrollTop = scrolls[el.id]??0
+    updateSelection()
   }
-  shell.addEventListener('dragend',()=>{drag=null;shell.querySelectorAll('.ws-drop').forEach(el=>el.classList.remove('ws-drop'))})
-  shell.addEventListener('keydown',e=>e.stopPropagation())
+  shell.addEventListener('dragend',clearDrag)
+  document.addEventListener('pointerdown', e=>{if(menu&&!menu.contains(e.target))closeMenu()})
+  document.addEventListener('keydown', e=>{if(e.key==='Escape'&&menu){e.preventDefault();closeMenu();return}})
+  shell.addEventListener('keydown',e=>{if(e.key==='Escape'&&!editing){selected.clear();anchor=null;updateSelection()}e.stopPropagation()})
   browser.runtime.onMessage.addListener(m=>{if(m?.workspaceChanged&&m.windowId===win.id)schedule()})
   refresh()
 }

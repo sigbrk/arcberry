@@ -1,0 +1,30 @@
+:root { color-scheme: light dark; font: 14px/1.5 system-ui, sans-serif; --fg: light-dark(#20232a,#e8eaf0); --muted: light-dark(#676e7a,#aab1be); --bg: light-dark(#f4f5f7,#202226); --panel: light-dark(#fff,#272a30); --line: light-dark(#d8dce2,#414650); --hover: light-dark(#e9edf3,#363b46); --accent: light-dark(#245bbb,#93b5ff); }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; color: var(--fg); background: var(--bg); }
+main { width: min(480px, calc(100% - 32px)); margin: clamp(24px, 12vh, 110px) auto; padding: 24px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
+h1 { font-size: 23px; font-weight: 650; letter-spacing: -.4px; margin: 0 0 3px; }
+h2 { font-size: 15px; margin: 0 0 10px; font-weight: 600; }
+p { margin: 0 0 16px; color: var(--muted); }
+form { display: flex; flex-direction: column; gap: 7px; }
+label { font-size: 12px; font-weight: 600; }
+label span { color: var(--muted); font-weight: normal; }
+input, select, button { font: inherit; color: inherit; border-radius: 7px; }
+input, select { width: 100%; min-width: 0; padding: 8px 10px; background: transparent; border: 1px solid var(--line); }
+label:not(:first-child) { margin-top: 5px; }
+#new-identity label { display: block; margin-bottom: 6px; }
+button { cursor: pointer; border: 1px solid var(--line); background: transparent; padding: 8px 10px; }
+button:hover { background: var(--hover); }
+button:disabled { opacity: .55; cursor: wait; }
+button.primary { background: var(--accent); color: light-dark(white,#161d2b); border: 0; font-weight: 600; margin: 5px 0 0; }
+.hint { font-size: 12px; margin: 0; }
+#restore-section { border-top: 1px solid var(--line); margin-top: 20px; padding-top: 17px; }
+#restore-list { display: grid; gap: 5px; margin-top: 10px; max-height: 32vh; overflow: auto; }
+.ws-choice { display: flex; align-items: center; gap: 12px; text-align: left; width: 100%; }
+.ws-choice-text { min-width: 0; flex: 1; }
+.ws-choice-text strong, .ws-choice-text small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-choice-text strong { font-weight: 550; }
+.ws-choice-text small, .ws-status { font-size: 11px; color: var(--muted); }
+.ws-status { text-transform: capitalize; white-space: nowrap; }
+#error { color: light-dark(#a62e19,#ffb6a6); font-size: 13px; margin-bottom: 12px; }
+#status { margin: 12px 0 0; font-size: 12px; }

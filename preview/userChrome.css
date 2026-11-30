@@ -10,3 +10,12 @@
 #TabsToolbar {
   min-height: 0 !important;
 }
+
+/* Optional: hide Firefox's redundant outer sidebar header. This applies to
+ * all native/extension sidebar panels in this profile. The workspace panel
+ * has its own compact title and close button. Remove these rules if you
+ * want Firefox's sidebar selector/header back. Use the sidebar shortcut. */
+#sidebar-header,
+#sidebar-panel-header {
+  display: none !important;
+}
