@@ -1,0 +1,63 @@
+# Sidebery Workspaces — first development iteration
+
+Base: uploaded Sidebery 5.7.0 source, upstream archive commit `042f38b7753992114c3c692d5b9f43e7353879fc`. MIT license retained. This is a development fork, not a signed extension or production release. It keeps the original Sidebery code and adds an alternative workspace surface, with a classic Sidebery fallback via the `⋯` button. It is not yet a full refactor of Sidebery's own tab/bookmark renderers.
+
+## Try the dependency-free preview
+
+The preview uses the same workspace controller, projection and UI as the fork but **does not include Sidebery's full engine**. It uses native Firefox opener relations and the workspace's own tree metadata. It is useful for testing the new UX, not upstream Sidebery integration.
+
+1. Use a disposable Firefox profile (`about:profiles` → Create a New Profile → Launch profile in new browser). Do not use a profile with important tabs; collapsing bookmarks intentionally closes their inactive tabs, including any unsaved state in those pages.
+2. Unzip the preview package. Open `about:debugging#/runtime/this-firefox` and click **Load Temporary Add-on**. Select the preview's `manifest.json`.
+3. Click the extension's toolbar button to open the workspace sidebar. Make sure Firefox containers are enabled. Press `⌘N` to create a fresh workspace. The initialization controls appear in the sidebar, not as a modal dialog. If the sidebar is hidden, reopen it.
+4. Choose an existing container or create an identity; rename the workspace or start browsing. Use the workspace `+` to create a correctly scoped tab. Use the `★+` button or drag a tab onto Bookmarks/a folder to save it. Expand Bookmarks to see the saved item with its live-tab indicator. Create child tabs using `+` on a row. Drag a bookmark to Open tabs to detach the live tab while keeping the saved URL.
+5. Collapse bookmarks: inactive attached tabs close, the active attached tab appears at the top, and switching to a temporary tab also closes the formerly active attached tab. Ordinary children survive. Bookmark URLs never follow navigation of an attached tab.
+6. Close a workspace, then open a fresh `⌘N` window to restore it. Archived workspaces are also available there. Selecting an already-open workspace focuses it instead. Deleting a closed workspace removes metadata, but retains bookmarks and containers.
+
+Shortcuts: **Control+Shift+B** on macOS toggles the bookmarks section and opens the sidebar if needed. **Control+Shift+T** toggles the whole sidebar (Firefox's built-in extension sidebar command). If unavailable or conflicting, assign them via `about:addons` → gear → Manage Extension Shortcuts. Full-screen behavior and native tab hiding require real Firefox testing.
+
+The preview is a temporary addon, with a separate extension ID. Firefox removes temporary addons on browser restart; bookmark folders remain native bookmarks, but don't rely on temporary-install metadata surviving removal/reinstallation. Disable the preview before trying the fork, to avoid two workspace controllers operating on the same profile.
+
+## Build the full fork
+
+The uploaded upstream manifest declares Firefox 153+; the fork preserves this minimum. Use a compatible Firefox and Node.js 22.16+ (or a newer supported LTS). In the extracted source directory:
+
+```sh
+npm ci
+npm run test.workspace
+npm run build
+```
+
+Load `addon/manifest.json` as a temporary addon using the same Firefox debugging page. `npm run test` and `npm run lint.types` run the upstream suite/type checker after dependencies are installed. `npm run build.ext` packages a built extension. The fork has a separate developer ID to avoid replacing the official Sidebery extension. Disable official Sidebery and the preview during testing.
+
+This environment has no Firefox executable and DNS access to the npm registry failed (`EAI_AGAIN`); the full Vite/Vue build, upstream tests and live browser behavior have **not** been verified. The workspace code is dependency-free, syntax-checked and tested against a mock of the Firefox API using Node's test runner.
+
+## Implemented foundation
+
+- Normal non-private windows map to unique persistent workspace IDs (`sessions` + local registry). The last-focused managed window supplies the initial container for new windows. Existing windows are adopted without changing their loaded sites.
+- Each workspace gets a native folder under Other Bookmarks → Workspaces. Nested folders, search, moving bookmarks between folders and tab-to-folder drag-and-drop are supported in the new view. Bookmark entries are only rendered when expanded; the subtree is cached in the background. Bookmarks do not create tabs until clicked.
+- Attachments use a workspace ID and bookmark ID in Firefox tab session storage. Opening first checks an attachment, then an exact current URL in the same workspace/container; no normalization of query strings or fragments. An exact URL match can reattach a live tab to the newly selected bookmark. Closing a live tab never deletes its saved item.
+- A single serialized background writer manages initialization, snapshots and restoration. Snapshots include live URLs, parent relationships, active selection, pinned status, bookmark bindings and workspace metadata. Restore creates tabs in the workspace identity; it is a URL/tree restoration, not a guarantee of restoring complete back/forward history, forms or in-page state. An empty provisional workspace is discarded on successful restore.
+- Scrollable stacked bookmark/tab sections, drag-resizable divider, live saved rows, active saved tab at top when collapsed, basic nested tab creation/folding/reparenting. Live bookmark paths automatically expand to avoid losing their live tabs in closed folders. Dividers are session-local in this iteration.
+- Original Sidebery remains installed in the fork and the alternative view reads its per-tab session tree (`data`) when present, falling back to native opener relations. Workspace-specific manual tree overrides are stored separately. The classic view can still display attached tabs; full bidirectional integration with upstream selection, commands, drag ordering, tree persistence and context menus remains to be done.
+
+## Native tab strip
+
+Vanilla Firefox WebExtensions cannot hide browser chrome directly. An optional `docs/workspace/userChrome.css` snippet is provided. In `about:config`, enable `toolkit.legacyUserProfileCustomizations.stylesheets`. Open the active profile folder via `about:support`, create `chrome/userChrome.css` (append the snippet to an existing file rather than overwriting it), and restart Firefox. This is reversible and does not alter the browser's binaries or update channel. It has not been tested on macOS and may leave an empty titlebar strip; preserve a way to show tabs, and remove the rule if window controls or layout are affected. This profile-wide CSS affects all windows, even when the sidebar is hidden.
+
+## Known limitations / next iteration
+
+- Firefox does not expose the exact source window for native ⌘N, or a pre-navigation container assignment for every native tab creation. The controller inherits from tracked focus, replaces only a safely detected native new-tab/home tab, and warns on identity mismatches; it deliberately does not reopen nonblank pages silently. This is not a security boundary. Use separate Firefox profiles for strict isolation.
+- No automatic macOS Space placement. Move workspace windows to Spaces normally. Startup restoration and ⌘N behavior still require browser testing; the native window/tab creation event order can differ from the mock.
+- The new workspace view is not yet fully wired to all Sidebery features. Fine-grained sibling ordering, complete bookmark editing/multi-selection, persistence of divider width, direct transfer between workspaces and large-tree virtualization/performance benchmarking are outstanding. Existing bookmark files are retained on metadata deletion. Saved bookmark data remains in Firefox.
+- Bookmark collapse really closes inactive attached tabs (not just discards them). Avoid unsaved forms/media work when testing.
+- No signing, AMO publishing or browser installation has been attempted.
+
+## Files
+
+`src/workspace/core.mjs` — pure tree and bookmark projection helpers.
+`src/workspace/controller.mjs` — browser adapter, serialized workspace lifecycle and session associations.
+`src/workspace/background.mjs` — startup integration.
+`src/workspace/sidebar.mjs` / `sidebar.css` — sidebar UI.
+`tests/workspace/controller.test.mjs` — mocked API tests.
+
+To run only the dependency-free tests: `node --test tests/workspace/controller.test.mjs`.

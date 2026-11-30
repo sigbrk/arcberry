@@ -1,0 +1,12 @@
+/* Optional, reversible, profile-local Firefox chrome customization.
+ * Keeps native titlebar controls intact; does not modify Firefox binaries.
+ * Enable toolkit.legacyUserProfileCustomizations.stylesheets, place in chrome/,
+ * and restart Firefox. Remove this rule if the native tab strip is needed.
+ * Not tested against the current macOS Firefox chrome layout.
+ */
+#TabsToolbar > .toolbar-items {
+  visibility: collapse !important;
+}
+#TabsToolbar {
+  min-height: 0 !important;
+}

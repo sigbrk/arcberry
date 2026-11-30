@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { createWorkspaceController } from '../../src/workspace/controller.mjs'
+import { TAB_KEY, WINDOW_KEY, STORAGE_KEY, matchingTab, projectTabs } from '../../src/workspace/core.mjs'
+
+const clone = value => structuredClone(value)
+function mockBrowser() {
+  const event = () => ({ handlers: [], addListener(fn) { this.handlers.push(fn) }, emit(...args) { for (const h of this.handlers) h(...args) } })
+  const wins = new Map(), tabs = new Map(), nodes = new Map([['unfiled_____', { id: 'unfiled_____', title: 'Other Bookmarks' }]])
+  const sessionWindows = new Map(), sessionTabs = new Map(), storage = {}, identities = new Map()
+  let seq = 10, focused
+  const winEvents = Object.fromEntries(['onCreated','onFocusChanged','onRemoved'].map(k=>[k,event()]))
+  const tabEvents = Object.fromEntries(['onCreated','onActivated','onUpdated','onRemoved','onMoved','onAttached','onDetached'].map(k=>[k,event()]))
+  const bookmarkEvents = Object.fromEntries(['onCreated','onRemoved','onMoved','onChanged'].map(k=>[k,event()]))
+  const read = (map,id) => { if(!map.has(id)) throw Error(`Missing ${id}`); return map.get(id) }
+  const subtree = id => { const n = clone(read(nodes,id)); if(!n.url)n.children=[...nodes.values()].filter(x=>x.parentId===id).map(x=>subtree(x.id)); return n }
+  const session = (map,id) => { if(!map.has(id)) map.set(id,{}); return map.get(id) }
+  const active = tab => { for(const t of tabs.values()) if(t.windowId===tab.windowId)t.active=t.id===tab.id; tabEvents.onActivated.emit({windowId:tab.windowId,tabId:tab.id}) }
+  function addWindow({cookieStoreId='firefox-default',url='about:newtab',incognito=false,type='normal',emit=true,storedId}={}) {
+    const win={id:seq++,type,incognito,focused:true}; for(const w of wins.values())w.focused=false; wins.set(win.id,win)
+    const tab={id:seq++,windowId:win.id,index:0,active:true,cookieStoreId,url,title:url,pinned:false}; tabs.set(tab.id,tab)
+    if(storedId)session(sessionWindows,win.id)[WINDOW_KEY]=storedId
+    focused=win.id
+    if(emit){winEvents.onCreated.emit(clone(win));winEvents.onFocusChanged.emit(win.id);tabEvents.onCreated.emit(clone(tab))}
+    return clone(win)
+  }
+  const api = {
+    storage:{local:{async get(key){return {[key]:clone(storage[key])}},async set(obj){Object.assign(storage,clone(obj))}}},
+    runtime:{onMessage:event(),async sendMessage(){}},commands:{onCommand:event()},sidebarAction:{async open(){}},
+    contextualIdentities:{async query(){return clone([...identities.values()])},async get(id){return clone(read(identities,id))},async create(info){const identity={...info,cookieStoreId:`firefox-container-${seq++}`};identities.set(identity.cookieStoreId,identity);return clone(identity)}},
+    windows:{...winEvents,async get(id){return clone(read(wins,id))},async getAll(){return clone([...wins.values()])},async getLastFocused(){return clone(read(wins,focused))},async update(id){focused=id;winEvents.onFocusChanged.emit(id);return clone(read(wins,id))},async remove(id){read(wins,id);wins.delete(id);for(const t of [...tabs.values()])if(t.windowId===id){tabs.delete(t.id);tabEvents.onRemoved.emit(t.id,{windowId:id,isWindowClosing:true})}winEvents.onRemoved.emit(id)}},
+    sessions:{async getWindowValue(id,key){return clone(session(sessionWindows,id)[key])},async setWindowValue(id,key,value){session(sessionWindows,id)[key]=clone(value)},async getTabValue(id,key){return clone(session(sessionTabs,id)[key])},async setTabValue(id,key,value){session(sessionTabs,id)[key]=clone(value)},async removeTabValue(id,key){delete session(sessionTabs,id)[key]}},
+    tabs:{...tabEvents,async query({windowId}){return clone([...tabs.values()].filter(t=>t.windowId===windowId).sort((a,b)=>a.index-b.index))},async get(id){return clone(read(tabs,id))},async create(info){read(wins,info.windowId);const t={id:seq++,index:[...tabs.values()].filter(t=>t.windowId===info.windowId).length,title:info.url??'New tab',url:'about:newtab',pinned:false,active:false,...info};tabs.set(t.id,t);tabEvents.onCreated.emit(clone(t));if(t.active)active(t);return clone(t)},async update(id,change){const t=read(tabs,id);Object.assign(t,change);if(change.active)active(t);if(Object.keys(change).some(k=>k!=='active'))tabEvents.onUpdated.emit(id,clone(change),clone(t));return clone(t)},async remove(ids){for(const id of Array.isArray(ids)?ids:[ids]){const t=read(tabs,id);tabs.delete(id);tabEvents.onRemoved.emit(id,{windowId:t.windowId,isWindowClosing:false});if(t.active){const next=[...tabs.values()].find(x=>x.windowId===t.windowId);if(next)active(next)}}}},
+    bookmarks:{...bookmarkEvents,async create(info){read(nodes,info.parentId);const n={id:`b${seq++}`,...info};nodes.set(n.id,n);bookmarkEvents.onCreated.emit(n.id,clone(n));return clone(n)},async get(id){return [clone(read(nodes,id))]},async getSubTree(id){return[subtree(id)]},async getChildren(id){return subtree(id).children??[]},async update(id,info){const n=read(nodes,id);Object.assign(n,info);bookmarkEvents.onChanged.emit(id,info);return clone(n)},async move(id,info){const n=read(nodes,id);Object.assign(n,info);bookmarkEvents.onMoved.emit(id,info);return clone(n)},async remove(id){if(subtree(id).children?.length)throw Error('Folder not empty');nodes.delete(id);bookmarkEvents.onRemoved.emit(id,{})}},
+  }
+  return { api, addWindow, storage, tabs, wins, nodes, sessionWindows, sessionTabs, identities }
+}
+async function fixture() {
+  const mock=mockBrowser(), errors=[]
+  const identity=await mock.api.contextualIdentities.create({name:'Work',color:'blue',icon:'fingerprint'})
+  const first=mock.addWindow({emit:false,cookieStoreId:identity.cookieStoreId,url:'https://example.org/'})
+  let seq=0
+  const controller=createWorkspaceController(mock.api,{uuid:()=>`ws-${++seq}`,warn:e=>errors.push(e)})
+  await controller.start();await controller.idle()
+  const cmd=(id,action,arg)=>controller.command(id,action,arg)
+  const state=id=>cmd(id,'state')
+  const settle=async()=>{for(let i=0;i<12;i++)await controller.idle();assert.deepEqual(errors,[])}
+  return {...mock,identity,first,controller,cmd,state,settle}
+}
+test('new normal windows inherit the focused workspace container; private windows do not',async()=>{
+  const f=await fixture();const second=f.addWindow();await f.settle();const s=await f.state(second.id)
+  assert.equal(s.workspace.containerId,f.identity.cookieStoreId);assert.equal(s.workspace.fresh,true)
+  assert.equal(s.tabs.length,1);assert.equal(s.tabs[0].cookieStoreId,f.identity.cookieStoreId)
+  assert.notEqual(s.workspace.id,(await f.state(f.first.id)).workspace.id)
+  const privateWin=f.addWindow({incognito:true});await f.settle();assert.equal((await f.state(privateWin.id)).unmanaged,true)
+})
+test('saved bookmark attaches once, survives navigation, and reuses the same tab',async()=>{
+  const f=await fixture(), id=f.first.id;await f.cmd(id,'toggle');let s=await f.state(id)
+  const initial=s.tabs[0];await f.cmd(id,'saveTab',{tabId:initial.id});await f.settle();s=await f.state(id)
+  const b=s.root.children[0];assert.equal(s.tabs[0].bookmarkId,b.id)
+  await f.api.tabs.update(initial.id,{url:'https://example.org/other'});await f.settle()
+  await f.cmd(id,'openBookmark',{bookmarkId:b.id});await f.settle();s=await f.state(id)
+  assert.equal(s.tabs.length,1);assert.equal(s.tabs[0].url,'https://example.org/other');assert.equal(s.root.children[0].url,'https://example.org/')
+  await f.cmd(id,'newTab');await f.settle();s=await f.state(id);assert.equal(s.tabs.length,2)
+  await f.cmd(id,'closeTab',{tabId:initial.id});await f.settle();s=await f.state(id);assert.equal(s.root.children.length,1)
+  await f.cmd(id,'openBookmark',{bookmarkId:b.id});await f.settle();s=await f.state(id);assert.equal(s.tabs.length,2);assert.equal(s.tabs.find(t=>t.bookmarkId===b.id).url,b.url)
+})
+test('collapse closes inactive bookmark tabs, retains active and temporary child tabs; switching away closes the retained bookmark',async()=>{
+  const f=await fixture(), id=f.first.id;await f.cmd(id,'toggle');let s=await f.state(id)
+  await f.cmd(id,'saveTab',{tabId:s.tabs[0].id});const first=s.tabs[0].id
+  const next=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://second.example/',active:true});await f.settle()
+  await f.cmd(id,'saveTab',{tabId:next.id});await f.cmd(id,'newTab',{parentId:next.id});await f.settle();s=await f.state(id)
+  const child=s.tabs.find(t=>t.parentId===next.id);assert.ok(child)
+  await f.cmd(id,'activate',{tabId:next.id});await f.cmd(id,'toggle');await f.settle();s=await f.state(id)
+  assert.equal(s.workspace.bookmarksVisible,false);assert.ok(!s.tabs.some(t=>t.id===first));assert.ok(s.tabs.some(t=>t.id===next.id));assert.ok(s.tabs.some(t=>t.id===child.id));assert.equal(s.root.children.length,2)
+  const p=projectTabs(s.tabs);assert.equal(p.attached.size,1);assert.equal(p.children.get(next.id)[0].id,child.id)
+  await f.cmd(id,'activate',{tabId:child.id});await f.settle();s=await f.state(id);assert.equal(s.tabs.length,1);assert.equal(s.tabs[0].id,child.id);assert.equal(s.root.children.length,2)
+})
+test('restore archived workspace in fresh window with session and bookmark IDs intact',async()=>{
+  const f=await fixture(), id=f.first.id;await f.cmd(id,'rename',{name:'Project A'});await f.cmd(id,'toggle');let s=await f.state(id)
+  await f.cmd(id,'saveTab',{tabId:s.tabs[0].id});await f.cmd(id,'newTab',{parentId:s.tabs[0].id});await f.settle();s=await f.state(id)
+  const wsId=s.workspace.id, rootId=s.root.id, bookmarkId=s.root.children[0].id
+  await f.cmd(id,'closeWorkspace');await f.settle();assert.equal(f.storage[STORAGE_KEY].workspaces[wsId].status,'closed')
+  const fresh=f.addWindow();await f.settle();await f.cmd(fresh.id,'archive',{workspaceId:wsId});await f.cmd(fresh.id,'restore',{workspaceId:wsId});await f.settle();s=await f.state(fresh.id)
+  assert.equal(s.workspace.id,wsId);assert.equal(s.root.id,rootId);assert.equal(s.tabs.length,2);assert.equal(s.tabs.find(t=>t.bookmarkId).bookmarkId,bookmarkId);assert.equal(s.tabs.find(t=>!t.bookmarkId).parentId,s.tabs.find(t=>t.bookmarkId).id)
+  assert.equal(Object.keys(f.storage[STORAGE_KEY].workspaces).length,1)
+})
+test('bookmark matches never cross container and reuse exact URL without modifying it',()=>{
+  const bookmark={id:'b1',url:'https://x.test/#fragment'}
+  assert.equal(matchingTab([{id:1,url:bookmark.url,cookieStoreId:'other'}],bookmark,'work'),undefined)
+  assert.equal(matchingTab([{id:2,url:'https://x.test/',cookieStoreId:'work'}],bookmark,'work'),undefined)
+  assert.equal(matchingTab([{id:3,url:bookmark.url,cookieStoreId:'work',bookmarkId:'b2'}],bookmark,'work').id,3)
+})
+test('other workspace bookmark IDs are rejected and containers can be changed only in a fresh empty workspace',async()=>{
+  const f=await fixture();await f.cmd(f.first.id,'toggle');const s=await f.state(f.first.id);await f.cmd(f.first.id,'saveTab',{tabId:s.tabs[0].id});const b=(await f.state(f.first.id)).root.children[0]
+  const fresh=f.addWindow();await f.settle();await assert.rejects(f.cmd(fresh.id,'openBookmark',{bookmarkId:b.id}),/not in this workspace/)
+  // Rejections are surfaced by the queue as well as to the caller; no settle() after deliberate errors.
+  await f.cmd(fresh.id,'container',{containerId:'firefox-default'});const after=await f.state(fresh.id);assert.equal(after.workspace.containerId,'firefox-default');assert.equal(after.tabs.every(t=>t.cookieStoreId==='firefox-default'),true)
+})

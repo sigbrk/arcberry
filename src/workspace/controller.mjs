@@ -1,0 +1,366 @@
+import { DEFAULT_CONTAINER, WINDOW_KEY, TAB_KEY, TREE_KEY, STORAGE_KEY, isBlank, isManagedWindow,
+  flattenBookmarks, validBinding, collapsedClosures, matchingTab } from './core.mjs'
+
+// A single background writer serializes events and commands across all windows.
+export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(), warn = console.warn } = {}) {
+  let registry = { version: 1, rootId: null, workspaces: {} }
+  const windows = new Map(), trees = new Map(), treeOverrides = new Map()
+  let lastFocused = null, tail = Promise.resolve()
+  const enqueue = fn => { const result = tail.then(fn); tail = result.catch(warn); return result }
+  const save = () => api.storage.local.set({ [STORAGE_KEY]: registry })
+  const notify = windowId => { void api.runtime.sendMessage({ workspaceChanged: true, windowId }).catch(() => {}) }
+  const current = id => registry.workspaces[windows.get(id)]
+  const getNode = async id => { try { return (await api.bookmarks.get(id))[0] } catch { return null } }
+  const getWindow = async id => { try { return await api.windows.get(id) } catch { return null } }
+  const bindingOf = async id => { try { return await api.sessions.getTabValue(id, TAB_KEY) } catch { return null } }
+  async function rootFolder() {
+    if (registry.rootId && await getNode(registry.rootId)) return registry.rootId
+    registry.rootId = (await api.bookmarks.create({ parentId: 'unfiled_____', title: 'Workspaces' })).id
+    await save(); return registry.rootId
+  }
+  async function folderFor(ws) {
+    if (ws.folderId && await getNode(ws.folderId)) return ws.folderId
+    ws.folderId = (await api.bookmarks.create({ parentId: await rootFolder(), title: ws.name })).id
+    trees.delete(ws.id); await save(); return ws.folderId
+  }
+  async function treeFor(ws) {
+    const folderId = await folderFor(ws)
+    if (!trees.has(ws.id)) {
+      const root = (await api.bookmarks.getSubTree(folderId))[0]
+      trees.set(ws.id, { root, nodes: flattenBookmarks(root) })
+    }
+    return trees.get(ws.id)
+  }
+  async function identityExists(id) {
+    if (id === DEFAULT_CONTAINER) return true
+    try { return !!(await api.contextualIdentities.get(id)) } catch { return false }
+  }
+  async function tabsFor(windowId, ws) {
+    const tabs = await api.tabs.query({ windowId })
+    const { nodes } = await treeFor(ws)
+    const ids = new Set(tabs.map(t => t.id))
+    const overrides = treeOverrides.get(windowId) ?? new Map()
+    const result = await Promise.all(tabs.map(async t => {
+      let data, localTree
+      try { data = await api.sessions.getTabValue(t.id, 'data'); localTree = await api.sessions.getTabValue(t.id, TREE_KEY) } catch {}
+      const override = overrides.get(t.id) ?? localTree
+      const preferred = override && 'parentId' in override ? override.parentId : data?.parentId ?? t.openerTabId
+      const parentId = ids.has(preferred) && preferred !== t.id ? preferred : (ids.has(t.openerTabId) && t.openerTabId !== t.id && preferred !== null ? t.openerTabId : null)
+      return { id: t.id, url: t.url ?? '', title: t.title ?? '', active: !!t.active, pinned: !!t.pinned,
+        discarded: !!t.discarded, favIconUrl: t.favIconUrl, cookieStoreId: t.cookieStoreId,
+        parentId, folded: !!(override?.folded ?? data?.folded),
+        bookmarkId: validBinding(ws, t, await bindingOf(t.id), nodes) }
+    }))
+    // Firefox's duplicate-tab/session restore can copy session values. Retain one attachment;
+    // the other tabs stay visible as ordinary tabs instead of being silently closed.
+    const used = new Set()
+    for (const tab of [...result].sort((a, b) => Number(b.active) - Number(a.active))) {
+      if (!tab.bookmarkId) continue
+      if (used.has(tab.bookmarkId)) {
+        await api.sessions.removeTabValue(tab.id, TAB_KEY).catch(warn)
+        tab.bookmarkId = null
+      } else used.add(tab.bookmarkId)
+    }
+    return result
+  }
+  async function capture(id) {
+    const ws = current(id)
+    if (!ws || !await getWindow(id)) return
+    const tabs = await tabsFor(id, ws)
+    if (!tabs.length) return // a closing window is not an empty saved session
+    ws.snapshot = tabs.map(({ favIconUrl, ...t }) => t)
+    ws.updated = Date.now(); await save()
+  }
+  async function bindWindow(id, ws) {
+    await api.sessions.setWindowValue(id, WINDOW_KEY, ws.id)
+    windows.set(id, ws.id); ws.status = 'open'; await save()
+  }
+  async function newWorkspace(win, inherited, fresh) {
+    const tabs = await api.tabs.query({ windowId: win.id })
+    const proposed = inherited ?? tabs.find(t => t.active)?.cookieStoreId ?? DEFAULT_CONTAINER
+    const containerId = await identityExists(proposed) ? proposed : DEFAULT_CONTAINER
+    const ws = { id: uuid(), name: 'Untitled workspace', containerId, folderId: null, status: 'open',
+      fresh, bookmarksVisible: false, expanded: [], snapshot: [], updated: Date.now() }
+    registry.workspaces[ws.id] = ws
+    await bindWindow(win.id, ws)
+    await folderFor(ws)
+    return ws
+  }
+  async function initWindow(win, inherited, fresh = false) {
+    if (!isManagedWindow(win) || current(win.id)) return current(win.id)
+    let storedId
+    try { storedId = await api.sessions.getWindowValue(win.id, WINDOW_KEY) } catch {}
+    let ws = registry.workspaces[storedId]
+    if (ws && ![...windows.values()].includes(ws.id)) await bindWindow(win.id, ws)
+    else ws = await newWorkspace(win, inherited, fresh)
+    if (fresh) {
+      for (const tab of await api.tabs.query({ windowId: win.id })) await convertNativeBlank(tab, ws)
+    }
+    await closeHidden(win.id, ws); await capture(win.id); notify(win.id); return ws
+  }
+  async function convertNativeBlank(tab, ws) {
+    // Never reopen a nonblank URL automatically: that can repeat a request or destroy form state.
+    if (!ws || tab.cookieStoreId === ws.containerId || tab.pinned || tab.openerTabId ||
+        !['about:newtab', 'about:home'].includes(tab.url) || tab.pendingUrl && tab.pendingUrl !== tab.url ||
+        !await identityExists(ws.containerId)) return
+    let live
+    try { live = await api.tabs.get(tab.id) } catch { return }
+    if (live.url !== tab.url || live.cookieStoreId === ws.containerId || live.windowId !== tab.windowId) return
+    const replacement = await api.tabs.create({ windowId: tab.windowId, index: live.index,
+      active: live.active, cookieStoreId: ws.containerId })
+    try {
+      const latest = await api.tabs.get(tab.id)
+      if (latest.url === tab.url && (!latest.pendingUrl || latest.pendingUrl === latest.url)) await api.tabs.remove(tab.id)
+    } catch {}
+    return replacement
+  }
+  async function closeHidden(id, ws) {
+    if (ws.bookmarksVisible) return
+    const tabs = await tabsFor(id, ws)
+    const active = tabs.find(t => t.active)
+    if (!active) return
+    const ids = collapsedClosures(tabs, active.id)
+    if (ids.length) await api.tabs.remove(ids)
+  }
+  async function requireEmpty(id, ws) {
+    const tabs = await tabsFor(id, ws), { root } = await treeFor(ws)
+    if (!ws.fresh || root.children?.length || tabs.some(t => !isBlank(t.url) || t.bookmarkId)) {
+      throw Error('Restore or change identity in a fresh empty workspace (⌘N).')
+    }
+    return tabs
+  }
+  async function openBookmark(id, ws, bookmarkId) {
+    const { nodes } = await treeFor(ws), bookmark = nodes.get(bookmarkId)
+    if (!bookmark?.url) throw Error('Bookmark is not in this workspace.')
+    if (!await identityExists(ws.containerId)) throw Error('Workspace container no longer exists.')
+    const tabs = await tabsFor(id, ws)
+    let tab = matchingTab(tabs, bookmark, ws.containerId)
+    if (!tab) tab = await api.tabs.create({ windowId: id, cookieStoreId: ws.containerId, url: bookmark.url, active: true })
+    await api.sessions.setTabValue(tab.id, TAB_KEY, { workspaceId: ws.id, bookmarkId })
+    await api.tabs.update(tab.id, { active: true })
+    ws.fresh = false; await closeHidden(id, ws)
+  }
+  async function saveTab(id, ws, tabId, parentId) {
+    const tabs = await tabsFor(id, ws), tab = tabs.find(t => t.id === tabId)
+    if (!tab || tab.cookieStoreId !== ws.containerId || !tab.url || isBlank(tab.url)) throw Error('Choose a nonblank tab in the workspace identity.')
+    const { nodes } = await treeFor(ws)
+    const parent = nodes.get(parentId ?? ws.folderId)
+    if (!parent || parent.url || parent.type === 'separator') throw Error('Choose a workspace folder.')
+    if (tab.bookmarkId) { await api.bookmarks.move(tab.bookmarkId, { parentId: parent.id }); trees.delete(ws.id); return }
+    let bookmark = parent.children?.find(b => b.url === tab.url)
+    if (!bookmark) bookmark = await api.bookmarks.create({ parentId: parent.id, title: tab.title || tab.url, url: tab.url })
+    if (tabs.some(t => t.bookmarkId === bookmark.id && t.id !== tab.id)) throw Error('That bookmark already has a live tab.')
+    await api.sessions.setTabValue(tab.id, TAB_KEY, { workspaceId: ws.id, bookmarkId: bookmark.id })
+    ws.fresh = false; trees.delete(ws.id); await closeHidden(id, ws)
+  }
+  async function restore(id, from, targetId) {
+    const target = registry.workspaces[targetId]
+    if (!target || target.id === from.id) return
+    const openId = [...windows].find(([, v]) => v === targetId)?.[0]
+    if (openId !== undefined && await getWindow(openId)) {
+      await api.windows.update(openId, { focused: true }); return
+    }
+    const oldTabs = await requireEmpty(id, from)
+    if (!await identityExists(target.containerId)) throw Error('The saved container no longer exists.')
+    await folderFor(target)
+    const created = [], idMap = new Map()
+    try {
+      for (const tab of target.snapshot ?? []) {
+        if (!target.bookmarksVisible && tab.bookmarkId && !tab.active) continue
+        const options = { windowId: id, cookieStoreId: target.containerId, active: false, pinned: tab.pinned }
+        if (tab.url && !isBlank(tab.url)) options.url = tab.url
+        if (idMap.has(tab.parentId) && !tab.pinned) options.openerTabId = idMap.get(tab.parentId)
+        const next = await api.tabs.create(options)
+        created.push(next.id); idMap.set(tab.id, next.id)
+        if (tab.bookmarkId && (await treeFor(target)).nodes.get(tab.bookmarkId)?.url) {
+          await api.sessions.setTabValue(next.id, TAB_KEY, { workspaceId: target.id, bookmarkId: tab.bookmarkId })
+        }
+        if (tab.active) await api.tabs.update(next.id, { active: true })
+      }
+      if (!created.length) created.push((await api.tabs.create({ windowId: id, cookieStoreId: target.containerId, active: true })).id)
+      // Second pass handles opener parents that appear later in the snapshot.
+      const restoredTree = new Map()
+      for (const tab of target.snapshot ?? []) {
+        const child = idMap.get(tab.id), parent = idMap.get(tab.parentId)
+        if (!child) continue
+        restoredTree.set(child, { parentId: parent ?? null, folded: tab.folded })
+        await api.sessions.setTabValue(child, TREE_KEY, restoredTree.get(child))
+        if (parent && !tab.pinned) await api.tabs.update(child, { openerTabId: parent }).catch(() => {})
+      }
+      treeOverrides.set(id, restoredTree)
+      await bindWindow(id, target)
+    } catch (err) {
+      if (created.length) await api.tabs.remove(created).catch(() => {})
+      throw err
+    }
+    // Dispose only of the verified-empty, newly initialized placeholder.
+    from.status = 'archived'; from.fresh = false; target.fresh = false
+    const placeholder = await getNode(from.folderId)
+    if (placeholder && !(await api.bookmarks.getChildren(placeholder.id)).length) {
+      try { await api.bookmarks.remove(placeholder.id); delete registry.workspaces[from.id]; trees.delete(from.id) } catch (err) { warn(err) }
+    }
+    if (oldTabs.length) await api.tabs.remove(oldTabs.map(t => t.id)).catch(warn)
+    await closeHidden(id, target)
+  }
+  async function state(id) {
+    const ws = current(id)
+    if (!ws) return { unmanaged: true }
+    const [{ root }, tabs, identities] = await Promise.all([treeFor(ws), tabsFor(id, ws), api.contextualIdentities.query({})])
+    return { workspace: ws, root, tabs, identities,
+      workspaces: Object.values(registry.workspaces).filter(w => w.id !== ws.id).map(w => ({
+        id: w.id, name: w.name, status: w.status, containerId: w.containerId, updated: w.updated })) }
+  }
+  async function command(id, action, arg = {}) {
+    const ws = current(id)
+    if (action === 'state') {
+      if (!ws) { const win = await getWindow(id); if (isManagedWindow(win)) await initWindow(win, current(lastFocused)?.containerId, true) }
+      return state(id)
+    }
+    if (!ws) throw Error('Not a managed workspace window.')
+    const tabInWindow = async tabId => {
+      const tab = await api.tabs.get(tabId)
+      if (tab.windowId !== id) throw Error('Tab is in another workspace.')
+      return tab
+    }
+    switch (action) {
+      case 'rename': {
+        const name = String(arg.name).trim(); if (!name) break
+        await api.bookmarks.update(await folderFor(ws), { title: name }); ws.name = name; break
+      }
+      case 'container': {
+        const old = await requireEmpty(id, ws)
+        let cid = arg.containerId
+        if (arg.name) cid = (await api.contextualIdentities.create({ name: String(arg.name).trim(), color: 'blue', icon: 'fingerprint' })).cookieStoreId
+        if (!await identityExists(cid)) throw Error('Container not found.')
+        const next = await api.tabs.create({ windowId: id, cookieStoreId: cid, active: true })
+        ws.containerId = cid; await save()
+        const ids = old.filter(t => t.id !== next.id).map(t => t.id); if (ids.length) await api.tabs.remove(ids); break
+      }
+      case 'start': ws.fresh = false; break
+      case 'toggle': ws.bookmarksVisible = !ws.bookmarksVisible; await save(); await closeHidden(id, ws); break
+      case 'expand': {
+        if (!(await treeFor(ws)).nodes.has(arg.bookmarkId)) throw Error('Folder is outside workspace.')
+        ws.expanded = ws.expanded.includes(arg.bookmarkId) ? ws.expanded.filter(x => x !== arg.bookmarkId) : [...ws.expanded, arg.bookmarkId]; break
+      }
+      case 'openBookmark': await openBookmark(id, ws, arg.bookmarkId); break
+      case 'saveTab': await saveTab(id, ws, arg.tabId, arg.parentId); break
+      case 'detach': await tabInWindow(arg.tabId); await api.sessions.removeTabValue(arg.tabId, TAB_KEY); break
+      case 'activate': await tabInWindow(arg.tabId); await api.tabs.update(arg.tabId, { active: true }); await closeHidden(id, ws); break
+      case 'closeTab': await tabInWindow(arg.tabId); await api.tabs.remove(arg.tabId); break
+      case 'newTab': {
+        if (!await identityExists(ws.containerId)) throw Error('Container not found.')
+        const conf = { windowId: id, cookieStoreId: ws.containerId, active: true }
+        if (arg.parentId != null) { await tabInWindow(arg.parentId); conf.openerTabId = arg.parentId }
+        const tab = await api.tabs.create(conf)
+        if (arg.parentId != null) await api.sessions.setTabValue(tab.id, TREE_KEY, { parentId: arg.parentId, folded: false })
+        ws.fresh = false; break
+      }
+      case 'foldTab': {
+        const tab = (await tabsFor(id, ws)).find(t => t.id === arg.tabId)
+        if (!tab) throw Error('Tab is not in this workspace.')
+        const value = { parentId: tab.parentId, folded: !tab.folded }
+        treeOverrides.get(id)?.delete(tab.id)
+        await api.sessions.setTabValue(tab.id, TREE_KEY, value); break
+      }
+      case 'moveTab': {
+        const tabs = await tabsFor(id, ws), byId = new Map(tabs.map(t => [t.id, t]))
+        const tab = byId.get(arg.tabId), parent = byId.get(arg.parentId)
+        if (!tab || tab.bookmarkId || (arg.parentId != null && !parent)) throw Error('Invalid tab move.')
+        const seen = new Set([tab.id]); let ancestor = parent
+        while (ancestor) {
+          if (seen.has(ancestor.id)) throw Error('Cannot move a tab into its own branch.')
+          seen.add(ancestor.id); ancestor = byId.get(ancestor.parentId)
+        }
+        const value = { parentId: parent?.id ?? null, folded: tab.folded }
+        treeOverrides.get(id)?.delete(tab.id)
+        await api.sessions.setTabValue(tab.id, TREE_KEY, value)
+        if (parent) await api.tabs.update(tab.id, { openerTabId: parent.id }).catch(warn)
+        break
+      }
+      case 'folder': {
+        const { nodes } = await treeFor(ws), parent = nodes.get(arg.parentId ?? ws.folderId)
+        if (!parent || parent.url || parent.type === 'separator') throw Error('Invalid folder.')
+        const title = String(arg.name).trim(); if (!title) break
+        await api.bookmarks.create({ parentId: parent.id, title }); trees.delete(ws.id); ws.fresh = false; break
+      }
+      case 'moveBookmark': {
+        const { nodes } = await treeFor(ws), node = nodes.get(arg.bookmarkId), parent = nodes.get(arg.parentId)
+        if (!node || node.id === ws.folderId || !parent || parent.url || parent.type === 'separator') throw Error('Invalid bookmark move.')
+        if (flattenBookmarks(node).has(parent.id)) throw Error('Cannot move a folder into itself.')
+        await api.bookmarks.move(node.id, { parentId: parent.id }); trees.delete(ws.id); break
+      }
+      case 'restore': await restore(id, ws, arg.workspaceId); break
+      case 'archive': {
+        const target = registry.workspaces[arg.workspaceId]
+        if (target && target.status !== 'open') target.status = 'archived'; break
+      }
+      case 'deleteWorkspace': {
+        const target = registry.workspaces[arg.workspaceId]
+        if (target && target.status !== 'open') {
+          // Native bookmark data and shared containers survive workspace deletion.
+          delete registry.workspaces[target.id]; trees.delete(target.id)
+        }
+        break
+      }
+      case 'closeWorkspace': await capture(id); await api.windows.remove(id); return true
+      default: throw Error('Unknown workspace action.')
+    }
+    await save(); await capture(id); notify(id); return true
+  }
+  function refresh(id, fn = async () => {}) {
+    return enqueue(async () => { if (!current(id)) return; await fn(); await capture(id); notify(id) })
+  }
+  function start() {
+    const ready = enqueue(async () => {
+      registry = (await api.storage.local.get(STORAGE_KEY))[STORAGE_KEY] ?? registry
+      for (const ws of Object.values(registry.workspaces)) if (ws.status === 'open') ws.status = 'closed'
+      const wins = await api.windows.getAll({ windowTypes: ['normal'] })
+      for (const win of wins) if (isManagedWindow(win)) { await initWindow(win); if (win.focused) lastFocused = win.id }
+      await save()
+    })
+    api.windows.onCreated.addListener(win => {
+      const source = lastFocused, inherited = current(source)?.containerId
+      if (isManagedWindow(win)) void enqueue(async () => {
+        await initWindow(win, inherited ?? current(source)?.containerId, true)
+        if (win.focused) lastFocused = win.id
+      }).catch(warn)
+    })
+    api.windows.onFocusChanged.addListener(id => { if (windows.has(id)) lastFocused = id })
+    api.windows.onRemoved.addListener(id => { void enqueue(async () => {
+      const ws = current(id); windows.delete(id); treeOverrides.delete(id)
+      if (ws) { ws.status = 'closed'; await save(); notify(id) }
+    }).catch(warn) })
+    api.tabs.onCreated.addListener(tab => { void refresh(tab.windowId, async () => { await convertNativeBlank(tab, current(tab.windowId)) }).catch(warn) })
+    api.tabs.onActivated.addListener(({ windowId }) => { void refresh(windowId, async () => { await closeHidden(windowId, current(windowId)) }).catch(warn) })
+    api.tabs.onUpdated.addListener((_, change, tab) => {
+      if (change.url !== undefined || change.title !== undefined || change.pinned !== undefined || change.openerTabId !== undefined || change.discarded !== undefined || change.favIconUrl !== undefined) {
+        void refresh(tab.windowId, async () => {
+          const ws = current(tab.windowId); if (change.url && !isBlank(change.url)) ws.fresh = false
+          else if (change.url) await convertNativeBlank(tab, ws)
+        }).catch(warn)
+      }
+    })
+    api.tabs.onRemoved.addListener((_, info) => { if (!info.isWindowClosing) void refresh(info.windowId).catch(warn) })
+    api.tabs.onMoved.addListener((_, info) => { void refresh(info.windowId).catch(warn) })
+    api.tabs.onAttached.addListener((_, info) => { void refresh(info.newWindowId).catch(warn) })
+    api.tabs.onDetached.addListener((_, info) => { void refresh(info.oldWindowId).catch(warn) })
+    for (const event of [api.bookmarks.onCreated, api.bookmarks.onRemoved, api.bookmarks.onMoved, api.bookmarks.onChanged]) {
+      event.addListener(() => { trees.clear(); for (const id of windows.keys()) notify(id) })
+    }
+    api.runtime.onMessage.addListener(msg => {
+      if (msg?.workspaceCommand !== 1 || !Number.isInteger(msg.windowId)) return undefined
+      return enqueue(() => command(msg.windowId, msg.workspaceAction, msg.arg)).catch(err => ({ error: String(err.message ?? err) }))
+    })
+    api.commands.onCommand.addListener(name => {
+      if (name !== 'workspace_toggle_bookmarks') return
+      // Open while the keyboard gesture is still live. If already open this is a no-op.
+      try { Promise.resolve(api.sidebarAction.open()).catch(warn) } catch (err) { warn(err) }
+      void enqueue(async () => {
+        const win = await api.windows.getLastFocused()
+        if (isManagedWindow(win) && current(win.id)) await command(win.id, 'toggle')
+      }).catch(warn)
+    })
+    return ready
+  }
+  return { start, command: (id, action, arg) => enqueue(() => command(id, action, arg)), idle: () => tail }
+}

@@ -28,7 +28,8 @@
     "release-notes": "node build/release-notes.js",
     "release.nightly": "node build/release-nightly.js",
     "test": "vitest run",
-    "test.watch": "vitest watch"
+    "test.watch": "vitest watch",
+    "test.workspace": "node --test tests/workspace/controller.test.mjs"
   },
   "author": "mbnuqw",
   "license": "MIT",

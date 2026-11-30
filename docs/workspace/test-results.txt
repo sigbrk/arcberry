@@ -1,0 +1,46 @@
+TAP version 13
+# Subtest: new normal windows inherit the focused workspace container; private windows do not
+ok 1 - new normal windows inherit the focused workspace container; private windows do not
+  ---
+  duration_ms: 6.044538
+  type: 'test'
+  ...
+# Subtest: saved bookmark attaches once, survives navigation, and reuses the same tab
+ok 2 - saved bookmark attaches once, survives navigation, and reuses the same tab
+  ---
+  duration_ms: 4.115529
+  type: 'test'
+  ...
+# Subtest: collapse closes inactive bookmark tabs, retains active and temporary child tabs; switching away closes the retained bookmark
+ok 3 - collapse closes inactive bookmark tabs, retains active and temporary child tabs; switching away closes the retained bookmark
+  ---
+  duration_ms: 4.379526
+  type: 'test'
+  ...
+# Subtest: restore archived workspace in fresh window with session and bookmark IDs intact
+ok 4 - restore archived workspace in fresh window with session and bookmark IDs intact
+  ---
+  duration_ms: 4.249966
+  type: 'test'
+  ...
+# Subtest: bookmark matches never cross container and reuse exact URL without modifying it
+ok 5 - bookmark matches never cross container and reuse exact URL without modifying it
+  ---
+  duration_ms: 0.176901
+  type: 'test'
+  ...
+# Subtest: other workspace bookmark IDs are rejected and containers can be changed only in a fresh empty workspace
+ok 6 - other workspace bookmark IDs are rejected and containers can be changed only in a fresh empty workspace
+  ---
+  duration_ms: 2.46602
+  type: 'test'
+  ...
+1..6
+# tests 6
+# suites 0
+# pass 6
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 77.513721
