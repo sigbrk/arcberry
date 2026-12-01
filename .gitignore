@@ -11,3 +11,6 @@ build/*
 /.devenv/
 /.direnv/
 .idea
+# Python migration tool caches
+__pycache__/
+*.pyc
