@@ -1,1 +1,1 @@
-// The toolbar action opens the Arcbery command palette (manifest default_popup).
+browser.browserAction.onClicked.addListener(() => browser.sidebarAction.toggle().catch(console.error))

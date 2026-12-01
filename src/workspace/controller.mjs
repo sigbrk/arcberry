@@ -10,7 +10,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   const treeEpoch = `${Date.now()}-${Math.random()}`; let treeSequence=0
   // Persist only bookmark-ID-based recovery records; native tab IDs are session-local.
   const undoLog = [], internalTabs = new Set(), routeCandidates = new Set()
-  const recent = new Map(), paletteModes = new Map()
+  const recent = new Map()
   const faviconStorageKey='arcbery.favicons.v1'
   const faviconCache=new Map(), liveIcons=new Map();let faviconDirty=false,faviconRevision=0
   const inlineIcon=url=>typeof url==='string' && /^data:image\/[a-z0-9.+-]+[;,]/i.test(url) && url.length<=8*1024
@@ -1206,100 +1206,6 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     for(const b of nodes.values())if(b.url&&!attached.has(b.id)&&!openUrls.has(b.url)&&match(b.title,b.url))results.push({kind:'bookmark',id:b.id,title:b.title,url:b.url})
     return results.slice(0,12)
   }
-  const paletteActions = [
-    ['toggle','Toggle bookmarks'],['suspend','Suspend workspace'],['mru','Previous tab'],['undo','Undo last Arcbery action'],['newTab','New blank tab'],['closeWorkspace','Close workspace']
-  ]
-  const scoreMatch=(text, query)=>{
-    const hay=String(text).toLowerCase();let score=0
-    for(const token of query.toLowerCase().split(/\s+/).filter(Boolean)) {
-      const at=hay.indexOf(token)
-      if(at>=0){score+=100-Math.min(at,80);continue}
-      let pos=0, first=-1, last=-1
-      for(const c of token){const i=hay.indexOf(c,pos);if(i<0)return -Infinity;if(first<0)first=i;last=i;pos=i+1}
-      score+=Math.max(1,20-Math.floor((last-first-token.length+1)/2))
-    }
-    return score
-  }
-  async function paletteSearch(id,ws,input) {
-    const text=String(input??'').trim().slice(0,4096), prefix=text[0], scoped=['@','#','>'].includes(prefix), q=scoped?text.slice(1).trim():text
-    const rows=[]
-    const add=(r,priority=0)=>{const score=scoreMatch(r.title+' '+(r.url??'')+' '+(r.path??'')+' '+(r.workspaceName??''),q);if(score!==-Infinity)rows.push({...r,score:score+priority})}
-    if(prefix==='>')for(const [action,title] of paletteActions)add({kind:'action',action,title})
-    else if(prefix==='#')for(const w of Object.values(registry.workspaces))add({kind:'workspace',workspaceId:w.id,title:w.name,path:w.status})
-    else {
-      const targets=prefix==='@'?Object.values(registry.workspaces):[ws]
-      for(const w of targets){
-        const owner=[...windows].find(([,wid])=>wid===w.id)?.[0]
-        const open=owner===undefined?[]:await mruTabs(owner)
-        // Native live tabs are ordered by actual recent activation. Bindings
-        // are only needed to deduplicate against the saved tree.
-        const {root,nodes}=await treeFor(w)
-        const attached=new Set(), openUrls=new Set()
-        for(const [position,t] of open.entries()){
-          if(emptyUrl(t.url))continue
-          const bid=validBinding(w,t,await bindingOf(t.id),nodes)
-          if(bid)attached.add(bid)
-          if(matchesIdentity(t,w.containerId))openUrls.add(t.url)
-          add({kind:'tab',id:t.id,workspaceId:w.id,title:t.title||t.url,url:t.url,workspaceName:w.name,discarded:!!t.discarded},30+Math.max(0,20-position))
-        }
-        if(!q)continue // empty palette shows only recent live tabs, not thousands of bookmarks
-        const stack=(root.children??[]).map(n=>[n,'']).reverse()
-        while(stack.length){const [n,path]=stack.pop();if(n.url){if(!attached.has(n.id)&&!openUrls.has(n.url))add({kind:'bookmark',id:n.id,workspaceId:w.id,title:n.title||n.url,url:n.url,path,workspaceName:w.name},5)}else if(n.children)for(let i=n.children.length-1;i>=0;i--)stack.push([n.children[i],path?path+' / '+n.title:n.title])}
-      }
-    }
-    return rows.sort((a,b)=>b.score-a.score).slice(0,30).map(({score,...r})=>r)
-  }
-  async function focusOrOpenWorkspace(id,ws,target) {
-    if(target.id===ws.id)return id
-    let owner=await openWindowFor(target)
-    if(owner===null){
-      const win=await api.windows.create({type:'normal',cookieStoreId:target.containerId,focused:true})
-      const provisional=await newWorkspace(win,target.containerId,true)
-      await restore(win.id,provisional,target.id)
-      owner=await openWindowFor(target)
-    }
-    if(owner===null)throw Error('Could not open workspace.')
-    await api.windows.update(owner,{focused:true});lastFocused=owner;return owner
-  }
-  async function paletteChoose(id,ws,arg) {
-    const target=registry.workspaces[arg.workspaceId??ws.id]
-    if(!target)throw Error('Workspace no longer exists.')
-    if(arg.kind==='action'){
-      if(!paletteActions.some(([action])=>action===arg.action))throw Error('Unknown palette action.')
-      return command(id,arg.action)
-    }
-    if(arg.kind==='bookmark'){
-      if(!(await treeFor(target)).nodes.get(String(arg.id))?.url)throw Error('Bookmark no longer exists.')
-      const owner=await focusOrOpenWorkspace(id,ws,target);return command(owner,'openBookmark',{bookmarkId:String(arg.id)})
-    }
-    if(arg.kind==='tab'){
-      const t=await api.tabs.get(Number(arg.id));if(current(t.windowId)?.id!==target.id)throw Error('Tab is no longer in that workspace.')
-      if(t.windowId!==id)await api.windows.update(t.windowId,{focused:true})
-      return command(t.windowId,'activate',{tabId:t.id})
-    }
-    if(arg.kind==='workspace'){await focusOrOpenWorkspace(id,ws,target);return true}
-    throw Error('Unknown palette result.')
-  }
-  async function paletteNavigate(id,ws,arg) {
-    const text=String(arg.text??'').trim().slice(0,4096)
-    if(!text && !arg.newTab)return true
-    let url=null
-    if(text && /^(https?:\/\/|about:blank$)/i.test(text)) {
-      try{const u=new URL(text);if(!['http:','https:','about:'].includes(u.protocol))throw Error();url=u.href}catch{throw Error('Invalid URL.')}
-    }else if(text && /^[^\s/:]+(?:\.[^\s/:]+)+(?::\d+)?(?:[/?#][^\s]*)?$/.test(text)){
-      try{url=new URL('https://'+text).href}catch{}
-    }else if(/^[a-z][a-z0-9+.-]*:/i.test(text))throw Error('Use the native Firefox address bar for browser-internal or special URLs.')
-    if(!await identityExists(ws.containerId))throw Error('Workspace identity no longer exists.')
-    const active=await api.tabs.get(Number(arg.tabId)).catch(()=>null)
-    const same=active?.windowId===id && active.active && active.cookieStoreId===ws.containerId && !isManagementPage(active.url) && !active.pinned && active.autoDiscardable!==false
-    let tab=same&&!arg.newTab?active:null,created=false
-    if(!tab){tab=await createTab({windowId:id,index:await firstOrdinaryIndex(id),cookieStoreId:ws.containerId,active:true,...(url?{url}:{})});created=true}
-    try {
-      if(url&&!created)await api.tabs.update(tab.id,{url})
-      else if(text&&!url){if(!api.search?.search)throw Error('Firefox search API unavailable.');await api.search.search({query:text,tabId:tab.id})}
-    }catch(err){if(created)await api.tabs.remove(tab.id).catch(()=>{});throw err}
-    ws.fresh=false;await save();await capture(id);notify(id);return true
-  }
   async function state(id, knownTreeRevision, knownFaviconRevision) {
     const ws = current(id)
     if (!ws) return { unmanaged: true }
@@ -1328,16 +1234,6 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       case 'autoBackupNow': return automaticBackup('scheduled',true)
       case 'importBackup': return importBackup(arg.text)
       case 'search': return scopedSearch(id,ws,arg.text)
-      case 'paletteContext': {
-        const pending=paletteModes.get(id);paletteModes.delete(id)
-        const mode=pending?.expires>Date.now()?pending:null
-        const requested=Number.isInteger(arg.tabId)?await api.tabs.get(arg.tabId).catch(()=>null):null
-        const active=(await api.tabs.query({windowId:id})).find(t=>t.active)
-        return {name:ws.name,mode:arg.mode==='new'?'new':mode?.mode??'current',tabId:requested?.windowId===id?requested.id:mode?.tabId??active?.id,url:active?.url??''}
-      }
-      case 'paletteSearch': return paletteSearch(id,ws,arg.text)
-      case 'paletteChoose': return paletteChoose(id,ws,arg)
-      case 'paletteNavigate': return paletteNavigate(id,ws,arg)
       case 'dismissRestoreNotice': delete ws.restoreNotice;break
       case 'rename': {
         const name = String(arg.name).trim(); if (!name) break
@@ -1512,20 +1408,6 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       await capture(id);notify(id)
     });return batch.promise
   }
-  // A toolbar popup stays inside Firefox, unlike windows.create({type:'popup'}).
-  // Record the invocation before the popup loads, then consume it exactly once.
-  function openToolbarPalette(id,mode,tabId) {
-    if(!current(id))return
-    const invocation={mode,tabId,expires:Date.now()+10000}
-    paletteModes.set(id,invocation)
-    // Call directly from commands.onCommand to retain the user gesture on older Firefox.
-    try {
-      Promise.resolve(api.browserAction.openPopup({windowId:id})).catch(err=>{
-        if(paletteModes.get(id)===invocation)paletteModes.delete(id)
-        warn(err)
-      })
-    } catch(err) { paletteModes.delete(id);warn(err) }
-  }
   function start() {
     const ready = enqueue(async () => {
       registry = (await api.storage.local.get(STORAGE_KEY))[STORAGE_KEY] ?? registry
@@ -1548,7 +1430,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     })
     api.windows.onFocusChanged.addListener(id => { if (windows.has(id)) lastFocused = id })
     api.windows.onRemoved.addListener(id => { void enqueue(async () => {
-      const ws = current(id); windows.delete(id); treeOverrides.delete(id); tabRevisions.delete(id); recent.delete(id); paletteModes.delete(id)
+      const ws = current(id); windows.delete(id); treeOverrides.delete(id); tabRevisions.delete(id); recent.delete(id)
       if (ws) {
         ws.status = [...windows.values()].includes(ws.id) ? 'open' : 'closed'
         try { await cleanupEmptyClosed(ws) } catch (err) { warn(err) }
@@ -1622,13 +1504,6 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       }).catch(warn)})
     }
     api.commands.onCommand.addListener((name, tab) => {
-      if(['workspace_palette_current','workspace_palette_new'].includes(name)) {
-        if(tab?.incognito)return
-        const id=tab?.windowId??lastFocused
-        if(!Number.isInteger(id)||!current(id))return
-        openToolbarPalette(id,name==='workspace_palette_new'?'new':'current',tab?.id)
-        return
-      }
       if (!['workspace_toggle_bookmarks','workspace_save_active_tab','workspace_undo','workspace_mru'].includes(name)) return
       if (tab?.incognito) return
       // Open while the keyboard gesture is still live. If already open this is a no-op.

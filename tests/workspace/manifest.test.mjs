@@ -1,0 +1,20 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { readFileSync, existsSync, readdirSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
+const preview = new URL('../../preview/', import.meta.url)
+const manifest = JSON.parse(readFileSync(new URL('manifest.json',preview),'utf8'))
+test('toolbar action toggles the sidebar; palette and its permissions are removed',async()=>{
+  assert.equal(manifest.browser_action.default_popup,undefined)
+  assert.ok(!manifest.permissions.includes('search'))
+  assert.ok(!Object.keys(manifest.commands).some(k=>k.includes('palette')))
+  assert.equal(manifest.omnibox.keyword,'ws')
+  assert.ok(manifest.commands.workspace_mru)
+  assert.ok(manifest.commands._execute_sidebar_action)
+  assert.ok(!readdirSync(new URL('workspace/',preview)).some(n=>n.startsWith('palette.')))
+  assert.ok(existsSync(new URL('sidebar.html',preview)))
+  let clicked,toggles=0
+  runInNewContext(readFileSync(new URL('toolbar.js',preview),'utf8'),{console,browser:{browserAction:{onClicked:{addListener(fn){clicked=fn}}},sidebarAction:{async toggle(){toggles++}}}})
+  assert.equal(typeof clicked,'function')
+  await clicked();await clicked();assert.equal(toggles,2)
+})

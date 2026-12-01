@@ -973,27 +973,6 @@ test('MRU alternates between recently activated tabs, not their native index',as
   await f.cmd(id,'activate',{tabId:first.id});await f.cmd(id,'activate',{tabId:b.id});await f.cmd(id,'mru');assert.ok((await f.api.tabs.get(first.id)).active)
   await f.cmd(id,'mru');assert.ok((await f.api.tabs.get(b.id)).active);assert.ok(!(await f.api.tabs.get(a.id)).active)
 })
-test('palette search is workspace-scoped by default and supports all-workspace, workspace and command prefixes',async()=>{
-  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,original=await f.state(id)
-  const folder=await f.api.bookmarks.create({parentId:original.root.id,title:'Database notes'})
-  const bookmark=await f.api.bookmarks.create({parentId:folder.id,title:'PostgreSQL tutorial',url:'https://pg.example/'})
-  const other=f.addWindow();await f.settle();await f.cmd(other.id,'initialize',{name:'Other project',containerId:cid});const os=await f.state(other.id)
-  const otherBookmark=await f.api.bookmarks.create({parentId:os.root.id,title:'PostgreSQL reference',url:'https://ref.example/'})
-  let result=await f.cmd(id,'paletteSearch',{text:'pstgrsql'});assert.ok(result.some(r=>r.id===bookmark.id));assert.ok(!result.some(r=>r.id===otherBookmark.id))
-  result=await f.cmd(id,'paletteSearch',{text:'@postgresql'});assert.ok(result.some(r=>r.id===otherBookmark.id));assert.ok(result.some(r=>r.id===bookmark.id))
-  assert.equal((await f.cmd(id,'paletteSearch',{text:'#other project'}))[0].workspaceId,os.workspace.id)
-  assert.equal((await f.cmd(id,'paletteSearch',{text:'>suspend'}))[0].action,'suspend')
-  await f.cmd(id,'paletteChoose',{kind:'bookmark',workspaceId:os.workspace.id,id:otherBookmark.id});await f.settle()
-  assert.ok((await f.state(other.id)).tabs.some(t=>t.bookmarkId===otherBookmark.id&&t.active));assert.ok(!(await f.state(id)).tabs.some(t=>t.url===otherBookmark.url))
-})
-test('palette URL navigation and default-engine web searches use the assigned container',async()=>{
-  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,first=(await f.state(id)).tabs[0];let searched
-  f.api.search={async search(arg){searched=arg}}
-  await f.cmd(id,'paletteNavigate',{text:'https://example.net/',tabId:first.id});assert.equal((await f.api.tabs.get(first.id)).url,'https://example.net/')
-  await f.cmd(id,'paletteNavigate',{text:'a technical question',tabId:first.id,newTab:true});await f.settle()
-  assert.equal(searched.query,'a technical question');assert.notEqual(searched.tabId,first.id);assert.equal((await f.api.tabs.get(searched.tabId)).cookieStoreId,cid)
-  assert.equal((await f.api.tabs.query({windowId:id})).length,2)
-})
 test('native inline favicon cache persists after closing a bookmark tab and is scoped to container',async()=>{
   const f=await fixture(),id=f.first.id,first=(await f.state(id)).tabs[0],icon='data:image/png;base64,iVBORw0KGgo='
   await f.api.tabs.update(first.id,{favIconUrl:icon});await f.settle();await f.cmd(id,'saveActiveTab');await f.cmd(id,'newTab');await f.cmd(id,'closeTab',{tabId:first.id});await f.settle()
@@ -1034,8 +1013,6 @@ test('ordinary new tabs appear first; pinned tabs and nested child relationships
   assert.equal(s.tabs.find(t=>t.active).parentId,original.id)
   const native=await f.api.tabs.create({windowId:id,cookieStoreId:cid,active:true,url:'https://new.example/'})
   await f.settle();s=await f.state(id);assert.equal(s.tabs[1].id,native.id)
-  await f.cmd(id,'paletteNavigate',{text:'https://palette.example/',newTab:true,tabId:native.id});await f.settle();s=await f.state(id)
-  assert.equal(s.tabs[1].url,'https://palette.example/')
 })
 test('a native tab with an in-progress navigation is not replaced for identity inheritance',async()=>{
   const f=await fixture(),id=f.first.id
@@ -1050,15 +1027,12 @@ test('pending navigations are protected from automatic discards',async()=>{
   const tab=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://old.example/',pendingUrl:'https://loading.example/',status:'complete',active:false,lastAccessed:1})
   await f.settle();await f.cmd(id,'loadedBudget',{cap:1});await f.settle();assert.ok(!f.tabs.get(tab.id).discarded)
 })
-test('keyboard palette stays in the owner window and consumes invocation mode once',async()=>{
+test('retired palette shortcuts do not create windows, tabs or change workspace state',async()=>{
   const f=await fixture(),id=f.first.id,tab=(await f.state(id)).tabs[0],calls=[]
   f.api.browserAction={async openPopup(opts){calls.push(opts)}}
-  f.api.commands.onCommand.emit('workspace_palette_new',{id:tab.id,windowId:id})
-  await f.settle();assert.deepEqual(calls,[{windowId:id}]);assert.equal(f.wins.size,1)
-  const context=await f.cmd(id,'paletteContext',{});assert.equal(context.mode,'new');assert.equal(context.tabId,tab.id)
-  assert.equal((await f.cmd(id,'paletteContext',{})).mode,'current')
-  f.api.commands.onCommand.emit('workspace_palette_current',{id:tab.id,windowId:id});await f.settle()
-  assert.equal((await f.cmd(id,'paletteContext',{})).mode,'current');assert.equal(f.wins.size,1)
+  const before=await f.state(id)
+  for(const command of ['workspace_palette_current','workspace_palette_new'])f.api.commands.onCommand.emit(command,{id:tab.id,windowId:id})
+  await f.settle();assert.equal(calls.length,0);assert.equal(f.wins.size,1);assert.deepEqual((await f.state(id)).tabs,before.tabs)
 })
 test('scheduled backup waits for downloads outside the workspace command queue',async()=>{
   const f=mockBrowser(),w=f.addWindow({emit:false,url:'https://example.test/'});let release,started=false,complete=false

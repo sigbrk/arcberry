@@ -24,7 +24,6 @@
     "sessions",
     "alarms",
     "clipboardWrite",
-    "search",
     "downloads"
   ],
   "icons": {
@@ -39,9 +38,8 @@
     "default_panel": "sidebar.html"
   },
   "browser_action": {
-    "default_title": "Arcbery command palette",
-    "default_icon": "icon.svg",
-    "default_popup": "workspace/palette.html"
+    "default_title": "Toggle Arcbery sidebar",
+    "default_icon": "icon.svg"
   },
   "commands": {
     "workspace_save_active_tab": {
@@ -67,20 +65,6 @@
     },
     "workspace_undo": {
       "description": "Undo last Arcbery action"
-    },
-    "workspace_palette_current": {
-      "suggested_key": {
-        "default": "Alt+Shift+L",
-        "mac": "MacCtrl+Shift+L"
-      },
-      "description": "Open Arcbery palette (current tab)"
-    },
-    "workspace_palette_new": {
-      "suggested_key": {
-        "default": "Alt+Shift+N",
-        "mac": "MacCtrl+Shift+N"
-      },
-      "description": "Open Arcbery palette (new tab)"
     },
     "workspace_mru": {
       "description": "Switch to previous workspace tab"
