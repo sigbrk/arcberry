@@ -353,5 +353,22 @@ with sync_playwright() as p:
     assert page.locator('#workspace-bookmarks .ws-bookmark').count()==400
     more.click();page.wait_for_function("document.querySelectorAll('#workspace-bookmarks .ws-bookmark').length===800")
     print('PASS: large bookmark trees render in bounded 400-row batches')
+    # Firefox-provided favicons replace placeholders for ordinary and attached
+    # tabs, update on navigation, and fall back when missing or broken.
+    icon_data='data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20width=%2216%22%20height=%2216%22%3E%3Crect%20width=%2216%22%20height=%2216%22%20fill=%22red%22/%3E%3C/svg%3E'
+    page.evaluate("""url=>{for(const id of [1,3,7])harness.state.tabs.find(t=>t.id===id).favIconUrl=url;harness.emit()}""",icon_data)
+    for id in [1,3,7]:
+        row=page.locator(f'[data-tab-id="{id}"]')
+        row.locator('.ws-favicon:not([hidden])').wait_for()
+        assert row.locator('.ws-favicon').get_attribute('src')==icon_data
+        assert row.locator('.ws-bookmark-status').count()==int(id!=1)
+    assert page.locator('[data-tab-id="6"] .ws-favicon-fallback').count()==1
+    assert page.locator('[data-bookmark-id="root-b"] .ws-icon').text_content()=='☆'
+    page.evaluate("""()=>{harness.state.tabs.find(t=>t.id===1).favIconUrl='data:image/png;base64,invalid';harness.emit()}""")
+    page.wait_for_function("!document.querySelector('[data-tab-id=\"1\"] .ws-favicon')&&!!document.querySelector('[data-tab-id=\"1\"] .ws-favicon-fallback:not([hidden])')")
+    page.evaluate("""()=>{harness.state.tabs.find(t=>t.id===1).favIconUrl='javascript:alert(1)';harness.emit()}""")
+    page.wait_for_timeout(150)
+    assert page.locator('[data-tab-id="1"] .ws-favicon').count()==0
+    print('PASS: native favicons in live and ordinary tabs, fallback on load failure, no unsafe image schemes')
     assert not errors,errors
     browser.close()

@@ -150,3 +150,11 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 .ws-tree-row { content-visibility: auto; contain-intrinsic-size: auto 34px; }
 #workspace-shell .ws-inline-edit { min-width:0; flex:1; font:inherit; color:inherit; background:var(--ws-bg); border:1px solid #719be9; border-radius:4px; padding:4px; }
 #workspace-shell .ws-more { color:var(--ws-muted); padding:8px; width:100%; }
+
+/* Native site favicons for every live tab, including attached bookmarks. */
+.ws-page-icon { position:relative; display:inline-flex; width:18px; height:18px; flex:0 0 18px; align-items:center; justify-content:center; color:var(--ws-muted); }
+.ws-favicon-fallback { width:18px; height:18px; flex-shrink:0; }
+.ws-page-icon [hidden] { display:none !important; }
+.ws-page-discarded .ws-favicon,.ws-page-discarded .ws-favicon-fallback { opacity:.55; }
+.ws-bookmark-status { position:absolute; inset-inline-start:-2px; bottom:-2px; width:7px; height:7px; border-radius:50%; background:light-dark(#237c55,#72c7a0); border:1px solid light-dark(#f3f4f6,#202226); }
+.ws-page-discarded .ws-bookmark-status { background:light-dark(#f3f4f6,#202226); border-color:light-dark(#237c55,#72c7a0); }

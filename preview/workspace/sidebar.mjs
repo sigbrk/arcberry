@@ -439,12 +439,38 @@ function init() {
     // One icon slot per row, regardless of whether it is a folder, a live
     // bookmark or an ordinary tab. Put disclosure inside the same slot so
     // adding children never shifts a tab's title to the right.
-    const tabIcon = (t, bookmark = false) => {
-      if (bookmark || t?.bookmarkId) return h('span', t ? 'ws-live' : 'ws-icon', t ? '●' : '☆')
-      if (t.favIconUrl && /^(https?:|data:image\/|moz-anno:)/.test(t.favIconUrl)) {
-        const icon = h('img','ws-favicon'); icon.src = t.favIconUrl; icon.alt = ''; icon.draggable = false; return icon
+    const globeIcon = () => {
+      const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg')
+      svg.setAttribute('viewBox','0 0 24 24'); svg.setAttribute('class','ws-favicon-fallback')
+      svg.setAttribute('aria-hidden','true'); svg.setAttribute('fill','none'); svg.setAttribute('stroke','currentColor'); svg.setAttribute('stroke-width','1.6')
+      for (const [tag, attrs] of [['circle',{cx:12,cy:12,r:9}],['ellipse',{cx:12,cy:12,rx:4,ry:9}],['path',{d:'M3 12h18M5 7h14M5 17h14'}]]) {
+        const el=document.createElementNS(ns,tag); for(const [key,value] of Object.entries(attrs))el.setAttribute(key,String(value)); svg.append(el)
       }
-      return h('span', 'ws-icon', t.discarded ? '○' : '◇')
+      return svg
+    }
+    const tabIcon = (t, bookmark = false) => {
+      // Closed saved bookmarks have no live tab/favIconUrl. Never look up
+      // their URLs via a third-party favicon service (or visit them just for an icon).
+      if (!t) return h('span','ws-icon','☆')
+      const frame = h('span', `ws-page-icon${t.discarded?' ws-page-discarded':''}`)
+      const fallback = globeIcon(); frame.append(fallback)
+      const url = t.favIconUrl
+      // Only accept image-capable schemes supplied by Firefox's tabs API.
+      if (typeof url === 'string' && /^(https?:\/\/|data:image\/|moz-anno:favicon:)/i.test(url)) {
+        const icon = h('img','ws-favicon'); icon.alt = ''; icon.draggable = false; icon.referrerPolicy='no-referrer'
+        icon.hidden = true
+        icon.addEventListener('load',()=>{icon.hidden=false;fallback.setAttribute('hidden','')})
+        icon.addEventListener('error',()=>{icon.remove();fallback.removeAttribute('hidden')})
+        frame.append(icon); icon.src=url
+      }
+      // A small corner marker preserves the live-bookmark distinction without
+      // replacing the site icon. Muted icons identify discarded tabs.
+      if (bookmark || t.bookmarkId) {
+        const marker=h('span','ws-bookmark-status');marker.title=t.discarded?'Unloaded bookmark tab':'Open bookmark tab'
+        marker.setAttribute('aria-label',marker.title);frame.append(marker)
+      }
+      if (t.discarded) frame.title='Unloaded tab'
+      return frame
     }
     const tabControl = (t, children, bookmark = false) => {
       const icon = tabIcon(t, bookmark)
