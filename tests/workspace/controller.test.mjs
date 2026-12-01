@@ -1050,16 +1050,15 @@ test('pending navigations are protected from automatic discards',async()=>{
   const tab=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://old.example/',pendingUrl:'https://loading.example/',status:'complete',active:false,lastAccessed:1})
   await f.settle();await f.cmd(id,'loadedBudget',{cap:1});await f.settle();assert.ok(!f.tabs.get(tab.id).discarded)
 })
-test('keyboard palette is centered over owner window and never creates a workspace',async()=>{
-  const f=await fixture(),id=f.first.id,tab=(await f.state(id)).tabs[0];const calls=[],create=f.api.windows.create
-  f.api.windows.create=async opts=>{calls.push(opts);return create(opts)}
+test('keyboard palette stays in the owner window and consumes invocation mode once',async()=>{
+  const f=await fixture(),id=f.first.id,tab=(await f.state(id)).tabs[0],calls=[]
+  f.api.browserAction={async openPopup(opts){calls.push(opts)}}
   f.api.commands.onCommand.emit('workspace_palette_new',{id:tab.id,windowId:id})
-  for(let i=0;i<30&&!calls.length;i++)await new Promise(r=>setTimeout(r,1));await f.settle()
-  assert.equal(calls.length,1);const opts=calls[0];assert.equal(opts.type,'popup');assert.equal(opts.left,350);assert.equal(opts.top,290);assert.equal(opts.width,700);assert.equal(opts.height,420)
-  const url=new URL(opts.url);assert.equal(url.searchParams.get('owner'),String(id));assert.equal(url.searchParams.get('mode'),'new')
-  const popup=[...f.wins.values()].find(w=>w.type==='popup');assert.ok(popup)
-  assert.equal((await f.state(popup.id)).unmanaged,true);assert.equal(Object.keys(f.storage[STORAGE_KEY].workspaces).length,1)
-  const context=await f.cmd(id,'paletteContext',{mode:'new',tabId:tab.id});assert.equal(context.mode,'new');assert.equal(context.tabId,tab.id)
+  await f.settle();assert.deepEqual(calls,[{windowId:id}]);assert.equal(f.wins.size,1)
+  const context=await f.cmd(id,'paletteContext',{});assert.equal(context.mode,'new');assert.equal(context.tabId,tab.id)
+  assert.equal((await f.cmd(id,'paletteContext',{})).mode,'current')
+  f.api.commands.onCommand.emit('workspace_palette_current',{id:tab.id,windowId:id});await f.settle()
+  assert.equal((await f.cmd(id,'paletteContext',{})).mode,'current');assert.equal(f.wins.size,1)
 })
 test('scheduled backup waits for downloads outside the workspace command queue',async()=>{
   const f=mockBrowser(),w=f.addWindow({emit:false,url:'https://example.test/'});let release,started=false,complete=false

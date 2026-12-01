@@ -497,10 +497,11 @@ function init() {
     }
     const appendTabStatus = (row,t) => {
       if(!t)return
-      if(t.protected){
-        const lock=h('span','ws-protected');lock.title='Protected from automatic unloading';lock.setAttribute('aria-label',lock.title)
+      {
+        const lock=btn('',t.protected?'Remove tab protection':'Protect tab from unloading',e=>{e.stopPropagation();run('protectTab',{tabId:t.id,protected:!t.protected})},`ws-protection${t.protected?' ws-protected':''}`)
+        lock.setAttribute('aria-pressed',String(!!t.protected))
         const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('fill','none');svg.setAttribute('stroke','currentColor');svg.setAttribute('stroke-width','1.9');svg.setAttribute('stroke-linecap','round');svg.setAttribute('stroke-linejoin','round');svg.setAttribute('aria-hidden','true')
-        const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d','M7 10V7a5 5 0 0 1 10 0v3 M5 10h14v11H5z M12 14v3');svg.append(path);lock.append(svg);row.append(lock)
+        const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',t.protected?'M7 10V7a5 5 0 0 1 10 0v3 M5 10h14v11H5z M12 14v3':'M7 10V7a5 5 0 0 1 10-1 M5 10h14v11H5z M12 14v3');svg.append(path);lock.append(svg);row.append(lock)
       }
       if(t.audible||t.muted){const audio=btn('',t.muted?'Unmute tab':'Mute playing tab',e=>{e.stopPropagation();run('muteTab',{tabId:t.id})},'ws-audio');const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('fill','none');svg.setAttribute('stroke','currentColor');svg.setAttribute('stroke-width','1.8');const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',t.muted?'M3 9h4l5-4v14l-5-4H3z M16 9l5 6m0-6-5 6':'M3 9h4l5-4v14l-5-4H3z M16 9a5 5 0 0 1 0 6m3-9a9 9 0 0 1 0 12');svg.append(path);audio.append(svg);row.append(audio)}
       else if(t.loading){const mark=h('span','ws-loading','');mark.title='Loading';row.append(mark)}

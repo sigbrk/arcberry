@@ -1329,7 +1329,8 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       case 'importBackup': return importBackup(arg.text)
       case 'search': return scopedSearch(id,ws,arg.text)
       case 'paletteContext': {
-        const mode=paletteModes.get(id);paletteModes.delete(id)
+        const pending=paletteModes.get(id);paletteModes.delete(id)
+        const mode=pending?.expires>Date.now()?pending:null
         const requested=Number.isInteger(arg.tabId)?await api.tabs.get(arg.tabId).catch(()=>null):null
         const active=(await api.tabs.query({windowId:id})).find(t=>t.active)
         return {name:ws.name,mode:arg.mode==='new'?'new':mode?.mode??'current',tabId:requested?.windowId===id?requested.id:mode?.tabId??active?.id,url:active?.url??''}
@@ -1511,21 +1512,19 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       await capture(id);notify(id)
     });return batch.promise
   }
-  let paletteOpening=false, paletteWindowId=null
-  async function openCenteredPalette(id,mode,tabId) {
-    if(paletteOpening)return
-    paletteOpening=true
+  // A toolbar popup stays inside Firefox, unlike windows.create({type:'popup'}).
+  // Record the invocation before the popup loads, then consume it exactly once.
+  function openToolbarPalette(id,mode,tabId) {
+    if(!current(id))return
+    const invocation={mode,tabId,expires:Date.now()+10000}
+    paletteModes.set(id,invocation)
+    // Call directly from commands.onCommand to retain the user gesture on older Firefox.
     try {
-      const parent=await getWindow(id)
-      if(!isManagedWindow(parent)||!current(id))return
-      if(paletteWindowId!==null){await api.windows.remove(paletteWindowId).catch(()=>{});paletteWindowId=null}
-      const width=Math.min(700,Math.max(340,(parent.width??1000)-32))
-      const height=Math.min(420,Math.max(240,(parent.height??800)-32))
-      const params=new URLSearchParams({owner:String(id),mode,...(Number.isInteger(tabId)?{tabId:String(tabId)}:{})})
-      const bounds=Number.isFinite(parent.left)&&Number.isFinite(parent.top)?{left:Math.round(parent.left+((parent.width??width)-width)/2),top:Math.round(parent.top+((parent.height??height)-height)/2)}:{}
-      const win=await api.windows.create({type:'popup',url:api.runtime.getURL('workspace/palette.html')+'?'+params.toString(),width,height,...bounds,focused:true,allowScriptsToClose:true})
-      paletteWindowId=win.id
-    } finally {paletteOpening=false}
+      Promise.resolve(api.browserAction.openPopup({windowId:id})).catch(err=>{
+        if(paletteModes.get(id)===invocation)paletteModes.delete(id)
+        warn(err)
+      })
+    } catch(err) { paletteModes.delete(id);warn(err) }
   }
   function start() {
     const ready = enqueue(async () => {
@@ -1548,7 +1547,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       }).catch(warn)
     })
     api.windows.onFocusChanged.addListener(id => { if (windows.has(id)) lastFocused = id })
-    api.windows.onRemoved.addListener(id => { if(id===paletteWindowId)paletteWindowId=null; void enqueue(async () => {
+    api.windows.onRemoved.addListener(id => { void enqueue(async () => {
       const ws = current(id); windows.delete(id); treeOverrides.delete(id); tabRevisions.delete(id); recent.delete(id); paletteModes.delete(id)
       if (ws) {
         ws.status = [...windows.values()].includes(ws.id) ? 'open' : 'closed'
@@ -1627,7 +1626,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         if(tab?.incognito)return
         const id=tab?.windowId??lastFocused
         if(!Number.isInteger(id)||!current(id))return
-        void openCenteredPalette(id,name==='workspace_palette_new'?'new':'current',tab?.id).catch(warn)
+        openToolbarPalette(id,name==='workspace_palette_new'?'new':'current',tab?.id)
         return
       }
       if (!['workspace_toggle_bookmarks','workspace_save_active_tab','workspace_undo','workspace_mru'].includes(name)) return

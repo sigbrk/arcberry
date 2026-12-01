@@ -166,3 +166,10 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 /* Only mounted viewport rows occupy DOM; spacer height preserves scrollbar. */
 .ws-content .ws-virtual{position:relative;flex:0 0 auto;min-height:0;overflow:visible;overflow-anchor:none}
 #workspace-shell .ws-virtual>.ws-tree-row{position:absolute;inset-inline:0;height:36px;min-height:36px;max-height:36px;content-visibility:visible;margin:0}
+
+/* Protection is an explicit toggle; the reserved slot prevents text shifting. */
+#workspace-shell .ws-protection { flex:0 0 22px; width:22px; min-width:22px; padding:2px; display:inline-flex; align-items:center; justify-content:center; color:var(--ws-muted); opacity:0; pointer-events:none; }
+#workspace-shell .ws-line:hover .ws-protection:not(.ws-protected), #workspace-shell .ws-protection:focus-visible { opacity:.55; pointer-events:auto; }
+#workspace-shell .ws-protection.ws-protected { color:light-dark(#916400,#e8c780); opacity:1; pointer-events:auto; }
+#workspace-shell .ws-protection:hover, #workspace-shell .ws-protection:focus-visible { opacity:1; background:var(--ws-hover); }
+.ws-protection svg { width:17px;height:17px;display:block; }

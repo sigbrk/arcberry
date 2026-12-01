@@ -58,6 +58,7 @@ const browser = {
       if(m.workspaceAction==='exportBackup')return {text:JSON.stringify({format:'arcbery-workspaces',version:1})};
       if(m.workspaceAction==='importBackup')return {count:2};
       if(m.workspaceAction==='markdown')return {text:'- [Docs](<https://docs.example/>)'};
+      if(m.workspaceAction==='protectTab')state.tabs.find(t=>t.id===m.arg.tabId).protected=m.arg.protected;
       if(m.workspaceAction==='unloadPolicy')state.workspace.unloadMinutes=m.arg.minutes;
       if(m.workspaceAction==='toggle')toggle();
       if(m.workspaceAction==='activate')state.tabs.forEach(t=>{t.active=t.id===m.arg.tabId;if(t.active)t.discarded=false});
@@ -384,5 +385,18 @@ with sync_playwright() as p:
     page.wait_for_timeout(150)
     assert page.locator('[data-tab-id="1"] .ws-favicon').count()==0
     print('PASS: native favicons in live and ordinary tabs, fallback on load failure, no unsafe image schemes')
+    # Both ordinary and attached live tabs use clickable protection controls.
+    for tid in (7,1):
+        pane.evaluate('(el)=>el.scrollTop=0' if tid==7 else '(el)=>el.scrollTop=el.scrollHeight')
+        row=page.locator(f'[data-tab-id="{tid}"]')
+        row.scroll_into_view_if_needed();row.hover()
+        lock=row.locator('.ws-protection')
+        assert lock.get_attribute('aria-pressed')=='false'
+        assert 0<float(lock.evaluate('(e)=>getComputedStyle(e).opacity'))<1
+        lock.click();page.wait_for_function(f"document.querySelector('[data-tab-id=\"{tid}\"] .ws-protection')?.getAttribute('aria-pressed')==='true'")
+        assert row.locator('.ws-protection').evaluate('(e)=>getComputedStyle(e).opacity')=='1'
+        row.locator('.ws-protection').click();page.wait_for_function(f"document.querySelector('[data-tab-id=\"{tid}\"] .ws-protection')?.getAttribute('aria-pressed')==='false'")
+    assert page.evaluate("harness.calls.filter(c=>c.workspaceAction==='protectTab').map(c=>c.arg.protected)")==[True,False,True,False]
+    print('PASS: hover-only unprotected lock and click-to-protect/unprotect ordinary and live bookmark rows')
     assert not errors,errors
     browser.close()
