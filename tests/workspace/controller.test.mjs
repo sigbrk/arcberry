@@ -929,3 +929,86 @@ test('explicit workspace close prefers a recorded native window session and veri
   assert.equal(restoredCalls,1);assert.ok(!f.wins.has(fresh.id));const s=await f.state(restoredId)
   assert.equal(s.workspace.id,wsid);assert.equal(s.tabs.length,2);assert.equal(s.tabs.find(t=>t.url==='https://child.example/').parentId,s.tabs.find(t=>t.bookmarkId).id)
 })
+
+test('global loaded-tab budget counts protected and active tabs before evicting oldest eligible tabs across windows',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId
+  const other=f.addWindow();await f.settle();await f.cmd(other.id,'initialize',{name:'Other',containerId:cid})
+  const base=Date.now()-100000
+  const a=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://old.example/',lastAccessed:base})
+  const b=await f.api.tabs.create({windowId:other.id,cookieStoreId:cid,url:'https://newer.example/',lastAccessed:base+1000})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://protected.example/',lastAccessed:base-1000})
+  const d=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://newest.example/',lastAccessed:base+2000})
+  await f.settle();await f.cmd(id,'protectTab',{tabId:c.id,protected:true});await f.cmd(id,'loadedBudget',{cap:4});await f.settle()
+  assert.equal((await f.api.tabs.get(a.id)).discarded,true);assert.equal((await f.api.tabs.get(b.id)).discarded,true)
+  assert.ok(!(await f.api.tabs.get(c.id)).discarded);assert.ok(!(await f.api.tabs.get(d.id)).discarded)
+  assert.equal([...f.tabs.values()].filter(t=>!t.discarded).length,4)
+  await f.cmd(id,'loadedBudget',{cap:1});await f.settle()
+  assert.ok(!(await f.api.tabs.get(c.id)).discarded);assert.equal([...f.tabs.values()].filter(t=>!t.discarded).length,3)
+})
+test('protected tab closure requires confirmation; suspension does not close or unload protected or audible tabs',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId
+  const a=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://a.example/'})
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://b.example/',audible:true})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://c.example/'})
+  await f.settle();await f.cmd(id,'protectTab',{tabId:a.id,protected:true});await f.cmd(id,'suspend');await f.settle()
+  assert.equal((await f.api.tabs.get(c.id)).discarded,true);assert.ok(!(await f.api.tabs.get(a.id)).discarded);assert.ok(!(await f.api.tabs.get(b.id)).discarded)
+  await assert.rejects(f.cmd(id,'closeTab',{tabId:a.id}),/Confirm closure/);assert.ok(f.tabs.has(a.id))
+  await f.cmd(id,'closeTab',{tabId:a.id,confirmed:true});assert.ok(!f.tabs.has(a.id))
+})
+test('URL fallback creates inactive tabs discarded and preserves tab protection',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId
+  const a=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://a.example/',title:'A'})
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://b.example/',title:'B'})
+  await f.settle();await f.cmd(id,'protectTab',{tabId:b.id,protected:true});const original=await f.state(id)
+  await f.cmd(id,'closeWorkspace');await f.settle();const fresh=f.addWindow();await f.settle();await f.cmd(fresh.id,'restore',{workspaceId:original.workspace.id});await f.settle()
+  const s=await f.state(fresh.id),lazy=s.tabs.find(t=>t.url===a.url),protectedTab=s.tabs.find(t=>t.url===b.url)
+  assert.equal(lazy.discarded,true);assert.equal(lazy.title,'A');assert.equal(protectedTab.protected,true);assert.equal(protectedTab.discarded,false)
+})
+test('MRU alternates between recently activated tabs, not their native index',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,first=(await f.state(id)).tabs[0]
+  const a=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://a.example/',active:true})
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://b.example/',active:true})
+  await f.cmd(id,'activate',{tabId:first.id});await f.cmd(id,'activate',{tabId:b.id});await f.cmd(id,'mru');assert.ok((await f.api.tabs.get(first.id)).active)
+  await f.cmd(id,'mru');assert.ok((await f.api.tabs.get(b.id)).active);assert.ok(!(await f.api.tabs.get(a.id)).active)
+})
+test('palette search is workspace-scoped by default and supports all-workspace, workspace and command prefixes',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,original=await f.state(id)
+  const folder=await f.api.bookmarks.create({parentId:original.root.id,title:'Database notes'})
+  const bookmark=await f.api.bookmarks.create({parentId:folder.id,title:'PostgreSQL tutorial',url:'https://pg.example/'})
+  const other=f.addWindow();await f.settle();await f.cmd(other.id,'initialize',{name:'Other project',containerId:cid});const os=await f.state(other.id)
+  const otherBookmark=await f.api.bookmarks.create({parentId:os.root.id,title:'PostgreSQL reference',url:'https://ref.example/'})
+  let result=await f.cmd(id,'paletteSearch',{text:'pstgrsql'});assert.ok(result.some(r=>r.id===bookmark.id));assert.ok(!result.some(r=>r.id===otherBookmark.id))
+  result=await f.cmd(id,'paletteSearch',{text:'@postgresql'});assert.ok(result.some(r=>r.id===otherBookmark.id));assert.ok(result.some(r=>r.id===bookmark.id))
+  assert.equal((await f.cmd(id,'paletteSearch',{text:'#other project'}))[0].workspaceId,os.workspace.id)
+  assert.equal((await f.cmd(id,'paletteSearch',{text:'>suspend'}))[0].action,'suspend')
+  await f.cmd(id,'paletteChoose',{kind:'bookmark',workspaceId:os.workspace.id,id:otherBookmark.id});await f.settle()
+  assert.ok((await f.state(other.id)).tabs.some(t=>t.bookmarkId===otherBookmark.id&&t.active));assert.ok(!(await f.state(id)).tabs.some(t=>t.url===otherBookmark.url))
+})
+test('palette URL navigation and default-engine web searches use the assigned container',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,first=(await f.state(id)).tabs[0];let searched
+  f.api.search={async search(arg){searched=arg}}
+  await f.cmd(id,'paletteNavigate',{text:'https://example.net/',tabId:first.id});assert.equal((await f.api.tabs.get(first.id)).url,'https://example.net/')
+  await f.cmd(id,'paletteNavigate',{text:'a technical question',tabId:first.id,newTab:true});await f.settle()
+  assert.equal(searched.query,'a technical question');assert.notEqual(searched.tabId,first.id);assert.equal((await f.api.tabs.get(searched.tabId)).cookieStoreId,cid)
+  assert.equal((await f.api.tabs.query({windowId:id})).length,2)
+})
+test('native inline favicon cache persists after closing a bookmark tab and is scoped to container',async()=>{
+  const f=await fixture(),id=f.first.id,first=(await f.state(id)).tabs[0],icon='data:image/png;base64,iVBORw0KGgo='
+  await f.api.tabs.update(first.id,{favIconUrl:icon});await f.settle();await f.cmd(id,'saveActiveTab');await f.cmd(id,'newTab');await f.cmd(id,'closeTab',{tabId:first.id});await f.settle()
+  let s=await f.state(id);assert.equal(s.favicons['https://example.org'],icon);assert.ok(f.storage['arcbery.favicons.v1'].some(x=>x[1]===icon))
+  const other=f.addWindow();await f.settle();await f.cmd(other.id,'initialize',{name:'Personal',containerId:'firefox-default'});const os=await f.state(other.id)
+  await f.api.bookmarks.create({parentId:os.root.id,title:'Same origin',url:'https://example.org/'});s=await f.state(other.id);assert.equal(s.favicons['https://example.org'],undefined)
+})
+test('automatic backup waits for completed disk downloads and saves recovery before permanent deletion',async()=>{
+  const f=await fixture(),id=f.first.id,ws=(await f.state(id)).workspace;const files=[]
+  f.api.downloads={onChanged:{addListener(){},removeListener(){}},async download(opts){files.push({...opts,text:await(await fetch(opts.url)).text()});return files.length},async search(){return[{state:'complete'}]}}
+  await f.cmd(id,'autoBackupNow');assert.equal(files.length,2);assert.ok(files[0].filename.includes('/daily-'));assert.ok(files[1].filename.includes('/weekly-'))
+  assert.equal(JSON.parse(files[0].text).workspaces[0].id,ws.id);assert.equal(files[0].saveAs,false);assert.ok((await f.state(id)).autoBackup.lastDaily)
+  await f.cmd(id,'deleteWorkspace',{workspaceId:ws.id,confirmed:true});await f.settle();assert.equal(files.length,3);assert.ok(files[2].filename.includes('/before-change-'));assert.equal(JSON.parse(files[2].text).workspaces[0].id,ws.id)
+})
+test('failed pre-deletion backup refuses permanent deletion rather than claiming recoverability',async()=>{
+  const f=await fixture(),id=f.first.id,ws=(await f.state(id)).workspace
+  f.api.downloads={onChanged:{addListener(){},removeListener(){}},async download(){return 1},async search(){return[{state:'interrupted',error:'disk full'}]}}
+  await assert.rejects(f.cmd(id,'deleteWorkspace',{workspaceId:ws.id,confirmed:true}),/disk full/)
+  assert.ok(f.wins.has(id));assert.ok(f.nodes.has(ws.folderId));assert.ok(f.storage[STORAGE_KEY].workspaces[ws.id]);assert.equal((await f.state(id)).autoBackup.error,'disk full')
+})

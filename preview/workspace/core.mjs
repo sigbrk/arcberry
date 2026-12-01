@@ -86,3 +86,6 @@ export function markdownLinks(node) {
   }
   walk(node,0);return lines.join('\n')
 }
+
+// Scope local favicon caches to both site origin and container identity.
+export function faviconOrigin(url) {try{const u=new URL(url);return ['http:','https:'].includes(u.protocol)?u.origin:null}catch{return null}}

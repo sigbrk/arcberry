@@ -348,11 +348,25 @@ with sync_playwright() as p:
     editor=page.get_by_label('Edit bookmark URL');editor.fill('https://changed.example/');editor.press('Enter')
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='editBookmark'&&c.arg.url==='https://changed.example/')")
     print('PASS: inline bookmark title and saved-URL editing')
-    page.evaluate("()=>{for(let i=0;i<1200;i++)harness.state.root.children.push({id:'big'+i,title:'Large '+i,url:'https://big.example/'+i});harness.emit()}")
-    more=page.get_by_role('button',name='Render next 400 bookmark rows');more.wait_for()
-    assert page.locator('#workspace-bookmarks .ws-bookmark').count()==400
-    more.click();page.wait_for_function("document.querySelectorAll('#workspace-bookmarks .ws-bookmark').length===800")
-    print('PASS: large bookmark trees render in bounded 400-row batches')
+    page.evaluate("()=>{for(let i=0;i<20000;i++)harness.state.root.children.push({id:'big'+i,title:'Large '+i,url:'https://big.example/'+i});harness.emit()}")
+    page.wait_for_function("document.querySelector('#workspace-bookmarks')?.classList.contains('ws-virtual')")
+    total=page.locator('#workspace-bookmarks').get_attribute('data-row-count')
+    assert int(total)>20000
+    pane=page.locator('#workspace-content');page.keyboard.press('Escape');pane.evaluate('(el)=>el.scrollTop=(Number(el.querySelector("#workspace-bookmarks").dataset.rowCount)-20000)*36')
+    first=page.locator('[data-bookmark-id="big0"] .ws-main');first.wait_for();first.click(modifiers=['Meta'])
+    pane.evaluate('(el)=>el.scrollTop=(Number(el.querySelector("#workspace-bookmarks").dataset.rowCount)-19000)*36')
+    page.wait_for_function("!!document.querySelector('[data-bookmark-id=big1000]')")
+    page.locator('[data-bookmark-id="big1000"] .ws-main').click(modifiers=['Shift'])
+    page.locator('[data-bookmark-id="big1000"] .ws-main').click(button='right')
+    page.get_by_role('menuitem',name='Copy links as Markdown').click()
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='markdown'&&c.arg.bookmarkIds?.length===1001)")
+    assert page.locator('#workspace-bookmarks .ws-bookmark').count()<90
+    pane.evaluate('(el)=>el.scrollTop=el.scrollHeight')
+    page.locator('[data-bookmark-id="big19999"]').wait_for()
+    assert page.locator('#workspace-bookmarks .ws-bookmark').count()<90
+    pane.evaluate('(el)=>el.scrollTop=0')
+    page.locator('[data-bookmark-id="root-live"]').wait_for()
+    print('PASS: 20,000+ bookmark rows virtualized, far scrolling and offscreen range selection')
     # Firefox-provided favicons replace placeholders for ordinary and attached
     # tabs, update on navigation, and fall back when missing or broken.
     icon_data='data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20width=%2216%22%20height=%2216%22%3E%3Crect%20width=%2216%22%20height=%2216%22%20fill=%22red%22/%3E%3C/svg%3E'

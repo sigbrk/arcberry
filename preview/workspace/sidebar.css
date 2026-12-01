@@ -158,3 +158,11 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 .ws-page-discarded .ws-favicon,.ws-page-discarded .ws-favicon-fallback { opacity:.55; }
 .ws-bookmark-status { position:absolute; inset-inline-start:-2px; bottom:-2px; width:7px; height:7px; border-radius:50%; background:light-dark(#237c55,#72c7a0); border:1px solid light-dark(#f3f4f6,#202226); }
 .ws-page-discarded .ws-bookmark-status { background:light-dark(#f3f4f6,#202226); border-color:light-dark(#237c55,#72c7a0); }
+
+/* Compact, nonintrusive media and protection indicators. */
+#workspace-shell .ws-audio{width:22px;min-width:22px;flex:0 0 22px;padding:2px;color:var(--ws-muted)}
+.ws-audio svg{width:18px;height:18px;display:block}.ws-protected{font-size:11px;color:light-dark(#916400,#e8c780);flex-shrink:0}.ws-loading{width:10px;height:10px;border:2px solid var(--ws-muted);border-top-color:transparent;border-radius:50%;animation:ws-spin 1s linear infinite;flex-shrink:0}@keyframes ws-spin{to{transform:rotate(360deg)}}
+
+/* Only mounted viewport rows occupy DOM; spacer height preserves scrollbar. */
+.ws-content .ws-virtual{position:relative;flex:0 0 auto;min-height:0;overflow:visible;overflow-anchor:none}
+#workspace-shell .ws-virtual>.ws-tree-row{position:absolute;inset-inline:0;height:36px;min-height:36px;max-height:36px;content-visibility:visible;margin:0}

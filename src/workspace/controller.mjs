@@ -1,6 +1,7 @@
+import { backupPaths, dayNumber, weekNumber, writeBackup } from './auto-backup.mjs'
 import { BACKUP_FORMAT, portableTree, validateBackup } from './backup.mjs'
 import { DEFAULT_CONTAINER, WINDOW_KEY, TAB_KEY, TREE_KEY, STORAGE_KEY, isBlank, isManagedWindow,
-  flattenBookmarks, validBinding, collapsedClosures, matchingTab, canAutoReopen, untitledWorkspaceNumber, domainOf, markdownLinks, inSplitView, isManagementPage, matchesIdentity } from './core.mjs'
+  flattenBookmarks, validBinding, collapsedClosures, matchingTab, canAutoReopen, untitledWorkspaceNumber, domainOf, markdownLinks, inSplitView, isManagementPage, matchesIdentity, faviconOrigin } from './core.mjs'
 
 // A single background writer serializes events and commands across all windows.
 export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(), warn = console.warn } = {}) {
@@ -9,6 +10,52 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   const treeEpoch = `${Date.now()}-${Math.random()}`; let treeSequence=0
   // Persist only bookmark-ID-based recovery records; native tab IDs are session-local.
   const undoLog = [], internalTabs = new Set(), routeCandidates = new Set()
+  const recent = new Map(), paletteModes = new Map()
+  const faviconStorageKey='arcbery.favicons.v1'
+  const faviconCache=new Map(), liveIcons=new Map();let faviconDirty=false,faviconRevision=0
+  const inlineIcon=url=>typeof url==='string' && /^data:image\/[a-z0-9.+-]+[;,]/i.test(url) && url.length<=8*1024
+  const iconKey=(containerId,url)=>{const origin=faviconOrigin(url);return origin?JSON.stringify([containerId,origin]):null}
+  function observeIcon(tab, value=tab.favIconUrl) {
+    if(!value || typeof value!=='string')return
+    const key=iconKey(tab.cookieStoreId,tab.url);if(!key)return
+    // Keep native event values when a subsequent tabs.query omits them. Do
+    // not fetch closed bookmarks or send their URLs to external services.
+    liveIcons.set(tab.id,{url:tab.url,value})
+    if(!inlineIcon(value)||faviconCache.get(key)===value)return
+    faviconCache.delete(key);faviconCache.set(key,value);faviconDirty=true;faviconRevision++
+    while(faviconCache.size>1000)faviconCache.delete(faviconCache.keys().next().value)
+  }
+  async function persistIcons(){if(faviconDirty){await api.storage.local.set({[faviconStorageKey]:[...faviconCache]});faviconDirty=false}}
+  function getIcon(tab){
+    observeIcon(tab);const seen=liveIcons.get(tab.id),native=tab.favIconUrl||(seen?.url===tab.url?seen.value:null),cached=faviconCache.get(iconKey(tab.cookieStoreId,tab.url))
+    // Do not turn scrolling through unloaded placeholders into icon network requests.
+    return tab.discarded&&!inlineIcon(native)?cached:native||cached
+  }
+  function bookmarkIcons(ws,nodes) {
+    const result=Object.create(null)
+    for(const n of nodes.values()){const origin=faviconOrigin(n.url);if(origin&&!result[origin]){const cached=faviconCache.get(iconKey(ws.containerId,n.url));if(cached)result[origin]=cached}}
+    return result
+  }
+  const defaultBudget = 30
+  const loadedBudget = () => registry.loadedBudget ?? defaultBudget
+  function touch(windowId, tabId) {
+    if (!Number.isInteger(tabId)) return
+    const order = recent.get(windowId) ?? []
+    recent.set(windowId, [tabId, ...order.filter(x=>x!==tabId)])
+  }
+  const canDiscard = t => !t.active && !t.pinned && !t.discarded && !t.audible && !t.attention &&
+    t.status!=='loading' && t.autoDiscardable!==false && !inSplitView(t) && canAutoReopen(t.url) &&
+    !Object.values(t.sharingState??{}).some(Boolean)
+  async function createRestoredTab(options, tab, lazy = false) {
+    // Firefox creates these placeholders without making a network request.
+    const discarded = lazy && !options.pinned && canAutoReopen(options.url)
+    const next = await createTab({...options,...(discarded?{discarded:true,title:tab.title||options.url}:{})})
+    if (tab.protected || tab.muted) {
+      try { await api.tabs.update(next.id,{...(tab.protected?{autoDiscardable:false}:{}),...(tab.muted?{muted:true}:{})}) }
+      catch(err) { await api.tabs.remove(next.id).catch(warn); throw err }
+    }
+    return next
+  }
   const durableUndo = entry => ['deleteFolder','deleteBookmark','bookmarkEdit','bookmarkMove','bookmarkGroup'].includes(entry.kind)
   const pushUndo = entry => { undoLog.push(entry); if (undoLog.length > 30) undoLog.shift(); notifyRegistry() }
   const lastUndo = ws => [...undoLog].reverse().find(e => e.source === ws.id || e.dest === ws.id)
@@ -67,7 +114,8 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       const preferred = override && 'parentId' in override ? override.parentId : data?.parentId ?? t.openerTabId
       const parentId = ids.has(preferred) && preferred !== t.id ? preferred : (ids.has(t.openerTabId) && t.openerTabId !== t.id && preferred !== null ? t.openerTabId : null)
       return { id: t.id, index: t.index, url: t.url ?? '', title: t.title ?? '', active: !!t.active, pinned: !!t.pinned,
-        discarded: !!t.discarded, splitViewId: t.splitViewId, favIconUrl: t.favIconUrl, cookieStoreId: t.cookieStoreId,
+        discarded: !!t.discarded, splitViewId: t.splitViewId, favIconUrl: getIcon(t), cookieStoreId: t.cookieStoreId,
+        protected:t.autoDiscardable===false, audible:!!t.audible, muted:!!t.mutedInfo?.muted, loading:t.status==='loading',
         parentId, folded: !!(override?.folded ?? data?.folded), ...(t.pendingUrl ? {pendingUrl:t.pendingUrl} : {}),
         bookmarkId: validBinding(ws, t, await bindingOf(t.id), nodes) }
     }))
@@ -93,7 +141,8 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     }
     const tabs = all.filter(t => t.url !== setupUrl || !isEmptyTab(t))
     ws.emptyOnClose = all.every(isEmptyTab)
-    const snapshot = tabs.map(({ favIconUrl, ...t }) => t)
+    const snapshot = tabs.map(({ favIconUrl, audible, loading, ...t }) => t)
+    await persistIcons()
     if (JSON.stringify(snapshot) === JSON.stringify(ws.snapshot)) return
     ws.snapshot = snapshot; ws.updated = Date.now(); await save()
   }
@@ -241,7 +290,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     for (const tid of ids) {
       try {
         const t = await api.tabs.get(tid)
-        if(t.windowId===id && !t.active && !t.discarded && !t.pinned && !t.audible && t.status!=='loading' && t.autoDiscardable!==false && !inSplitView(t) && !Object.values(t.sharingState??{}).some(Boolean)) await api.tabs.discard(tid)
+        if(t.windowId===id && canDiscard(t)) await api.tabs.discard(tid)
       } catch {}
     }
   }
@@ -512,7 +561,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const tabs=await api.tabs.query({windowId:restored.id})
     const map=new Map();for(const t of tabs){const saved=oldSnapshot.find(x=>x.index===t.index&&x.url===t.url&&x.cookieStoreId===t.cookieStoreId);if(saved)map.set(saved.id,t.id)}
     const tree=new Map()
-    for(const t of oldSnapshot){const tid=map.get(t.id);if(tid===undefined)continue;const value={parentId:map.get(t.parentId)??null,folded:!!t.folded};tree.set(tid,value);await api.sessions.setTabValue(tid,TREE_KEY,value)}
+    for(const t of oldSnapshot){const tid=map.get(t.id);if(tid===undefined)continue;const value={parentId:map.get(t.parentId)??null,folded:!!t.folded};tree.set(tid,value);await api.sessions.setTabValue(tid,TREE_KEY,value);if(t.protected)await api.tabs.update(tid,{autoDiscardable:false}).catch(warn)}
     treeOverrides.set(restored.id,tree)
     await bindWindow(restored.id,target);delete target.nativeSessionId;target.fresh=false
     await capture(restored.id)
@@ -561,7 +610,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
           options.url = restoreUrl
         }
         if (idMap.has(tab.parentId) && !tab.pinned) options.openerTabId = idMap.get(tab.parentId)
-        const next = await createTab(options)
+        const next = await createRestoredTab(options, tab, !tab.active && !tab.protected)
         created.push(next.id); idMap.set(tab.id, next.id)
         if (tab.bookmarkId && (await treeFor(target)).nodes.get(tab.bookmarkId)?.url) {
           await api.sessions.setTabValue(next.id, TAB_KEY, { workspaceId: target.id, bookmarkId: tab.bookmarkId })
@@ -652,16 +701,16 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
           throw Error('Another workspace uses this folder or a nested folder. Deletion refused.')
         }
       }
+      await automaticBackup('before-change')
       if (owner !== null) {
         await api.windows.remove(owner)
         windows.delete(owner); treeOverrides.delete(owner); target.status = 'closed'
         await save(); notifyRegistry()
       }
       if (folder) await api.bookmarks.removeTree(folderId)
-    } else if (owner !== null) {
-      await api.windows.remove(owner)
-      windows.delete(owner); treeOverrides.delete(owner); target.status = 'closed'
-      await save(); notifyRegistry()
+    } else {
+      await automaticBackup('before-change')
+      if(owner!==null){await api.windows.remove(owner);windows.delete(owner);treeOverrides.delete(owner);target.status='closed';await save();notifyRegistry()}
     }
     forgetWorkspace(target)
     await save(); notifyRegistry()
@@ -720,7 +769,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     try {
       for (const t of recreate) {
         const native = await api.tabs.get(t.id)
-        const next = await createTab({ ...reopenOptions(t, id, cid), index: native.index })
+        const next = await createRestoredTab({ ...reopenOptions(t, id, cid), index: native.index }, t, !t.active && !t.protected && t.discarded)
         map.set(t.id, next.id); undo.push(() => api.tabs.remove(next.id))
         if (t.bookmarkId) await setBinding(next.id, { workspaceId: ws.id, bookmarkId: t.bookmarkId }, undo)
       }
@@ -810,7 +859,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       }
       // Recreate cross-container tabs before any original is destroyed.
       for (const t of selected.filter(t=>t.cookieStoreId !== cid)) {
-        const next = await createTab(reopenOptions(t,destId,cid))
+        const next = await createRestoredTab(reopenOptions(t,destId,cid), t, t.discarded && !t.protected)
         map.set(t.id,next.id); replacements.push(t.id); undo.push(()=>api.tabs.remove(next.id))
       }
       for (const t of selected.filter(t=>t.cookieStoreId === cid)) {
@@ -908,9 +957,10 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     if (entry.nodes.some(n=>!nodes.has(n.id))) throw Error('A transferred bookmark was removed; undo refused.')
     await transfer(destId,dest,{workspaceId:source.id,folderId:entry.folderId,bookmarkId:entry.bookmarkId,bookmarkIds:entry.bookmarkIds,tabIds:entry.moved},entry)
   }
-  async function closeWithUndo(id, ws, ids) {
+  async function closeWithUndo(id, ws, ids, confirmed = false) {
     const tabs = await tabsFor(id,ws), selected = tabs.filter(t=>ids.includes(t.id))
     if (!ids.length || selected.length!==ids.length) throw Error('Select tabs in this workspace.')
+    if (!confirmed && selected.some(t=>t.protected)) throw Error('Confirm closure of protected tabs first.')
     const records = []
     try { for (const tab of selected) {
       // Capture the exact native recently-closed session rather than guessing
@@ -936,7 +986,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     for(const r of entry.records) {
       const result = await api.sessions.restore(r.sessionId), tab = result.tab
       if(!tab || tab.windowId!==id) throw Error('Firefox restored the tab in a different window.')
-      internalTabs.add(tab.id); restored.set(r.tab.id,tab.id)
+      internalTabs.add(tab.id); restored.set(r.tab.id,tab.id);if(r.tab.protected)await api.tabs.update(tab.id,{autoDiscardable:false}).catch(warn)
       const saved = r.tab.bookmarkId ? (await treeFor(ws)).nodes.get(r.tab.bookmarkId) : null
       if(saved?.url && matchesIdentity(tab, ws.containerId, saved.url)) {
         if(!existingBindings.has(r.tab.bookmarkId)) { await api.sessions.setTabValue(tab.id,TAB_KEY,{workspaceId:ws.id,bookmarkId:r.tab.bookmarkId}); existingBindings.add(r.tab.bookmarkId);ws.bookmarksVisible=true }
@@ -961,21 +1011,44 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     }
     undoLog.splice(undoLog.indexOf(entry),1);await save();notifyRegistry()
   }
+  async function discardIfEligible(id, tabId, cutoff = Infinity) {
+    try {
+      const live = await api.tabs.get(tabId)
+      if (live.windowId!==id || !canDiscard(live) || (cutoff!==Infinity && (!Number.isFinite(live.lastAccessed)||live.lastAccessed>cutoff))) return false
+      await api.tabs.discard(tabId)
+      return !!(await api.tabs.get(tabId)).discarded
+    } catch { return false }
+  }
+  async function suspendWorkspace(id) {
+    for (const tab of await api.tabs.query({windowId:id})) if(canDiscard(tab)) await discardIfEligible(id,tab.id)
+  }
   async function unloadIdle(now=Date.now()) {
-    for (const [id, workspaceId] of windows) {
-      const ws = registry.workspaces[workspaceId], minutes = ws?.unloadMinutes ?? 0
-      if(!minutes) continue
-      const tabs = await api.tabs.query({windowId:id}).catch(()=>[])
+    let loaded=0; const eligible=[]
+    // Global soft cap: protected and otherwise ineligible tabs consume the
+    // budget but are never evicted. The cap may be exceeded when necessary.
+    for(const [id,workspaceId] of windows) {
+      const ws=registry.workspaces[workspaceId], minutes=ws?.unloadMinutes??0
+      const tabs=await api.tabs.query({windowId:id}).catch(()=>[])
       for(const t of tabs) {
-        if(t.active || t.pinned || t.audible || t.discarded || t.status==='loading' || t.autoDiscardable===false || inSplitView(t) || !canAutoReopen(t.url) || t.sharingState?.camera || t.sharingState?.microphone || t.sharingState?.screen || !Number.isFinite(t.lastAccessed) || now-t.lastAccessed<minutes*60000) continue
-        // Recheck native state just before discarding. Firefox may still refuse
-        // to unload a page with a beforeunload listener; leave it alone.
-        try {
-          const live = await api.tabs.get(t.id)
-          if(live.windowId===id && !live.active && !live.audible && !live.pinned && !live.discarded && live.status!=='loading' && live.autoDiscardable!==false && !inSplitView(live) && canAutoReopen(live.url) && !Object.values(live.sharingState??{}).some(Boolean) && Number.isFinite(live.lastAccessed) && now-live.lastAccessed>=minutes*60000) await api.tabs.discard(t.id)
-        } catch {}
+        if(t.discarded)continue
+        loaded++
+        if(!canDiscard(t))continue
+        const last=Number.isFinite(t.lastAccessed)?t.lastAccessed:now
+        if(minutes && last<=now-minutes*60000 && await discardIfEligible(id,t.id,now-minutes*60000)) {loaded--;continue}
+        eligible.push({id,tabId:t.id,last})
       }
     }
+    const cap=loadedBudget()
+    if(!cap)return
+    for(const t of eligible.sort((a,b)=>a.last-b.last)) {
+      if(loaded<=cap)break
+      if(await discardIfEligible(t.id,t.tabId))loaded--
+    }
+  }
+  async function mruTabs(id) {
+    const tabs=await api.tabs.query({windowId:id}), order=recent.get(id)??[], rank=new Map(order.map((t,i)=>[t,i]))
+    return tabs.sort((a,b)=>Number(b.active)-Number(a.active) ||
+      (rank.get(a.id)??Infinity)-(rank.get(b.id)??Infinity) || (b.lastAccessed??0)-(a.lastAccessed??0))
   }
   async function maybeRoute(tabId) {
     if(!routeCandidates.has(tabId)) return
@@ -1007,6 +1080,29 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const trash=registry.deletedFoldersId&&await getNode(registry.deletedFoldersId)
     return {text:JSON.stringify({format:BACKUP_FORMAT,version:1,createdAt:new Date().toISOString(),identities,workspaces,routes:registry.domainRoutes??[],...(trash?{trash:portableTree((await api.bookmarks.getSubTree(trash.id))[0])}:{})},null,2)}
   }
+  async function automaticBackup(kind='scheduled',force=false,now=Date.now()) {
+    if(!api.downloads?.download)return false
+    const settings=registry.autoBackup??={enabled:true}
+    if(settings.enabled===false&&!force)return false
+    if(!force&&kind==='scheduled'&&settings.lastDaily&&dayNumber(settings.lastDaily)===dayNumber(now))return false
+    try {
+      const {text}=await exportBackup(), data=JSON.parse(text)
+      if(!data.workspaces.length)return false
+      // Timestamp is excluded so an unchanged library is not copied every day.
+      delete data.createdAt
+      const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(data))))).map(x=>x.toString(16).padStart(2,'0')).join('')
+      if(!force&&kind==='scheduled'&&settings.digest===digest&&settings.lastWeekly&&weekNumber(settings.lastWeekly)===weekNumber(now))return false
+      const namespace=registry.backupNamespace??=crypto.randomUUID()
+      const paths=backupPaths(namespace,now,kind,settings.checkpointSequence??0);await save()
+      if(kind==='before-change'){await writeBackup(api,paths.checkpoint,text);settings.checkpointSequence=(settings.checkpointSequence??0)+1}
+      else {
+        await writeBackup(api,paths.daily,text)
+        if(!settings.lastWeekly||weekNumber(settings.lastWeekly)!==weekNumber(now)) {await writeBackup(api,paths.weekly,text);settings.lastWeekly=now}
+        settings.lastDaily=now;settings.digest=digest
+      }
+      delete settings.error;await save();notifyRegistry();return true
+    }catch(err){settings.error=String(err.message??err);await save();notifyRegistry();throw err}
+  }
   async function importBackup(input) {
     // Fully validate before mutation. Always merge as new closed workspaces,
     // never overwrite existing folders, tabs, identities or cookies.
@@ -1033,7 +1129,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         let name=w.name,n=1;while(names.has(name))name=`${w.name} (imported ${n++})`;names.add(name)
         const id=uuid(),folder=await api.bookmarks.create({parentId:rootId,title:name});createdRoots.push(folder.id)
         const map=new Map([[w.root.id,folder.id]]);await copyChildren(w.root,folder.id,map)
-        const ws={id,name,containerId:idMap.get(w.containerId),folderId:folder.id,status:w.status==='archived'?'archived':'closed',fresh:false,bookmarksVisible:!!w.bookmarksVisible,expanded:(w.expanded??[]).map(x=>map.get(x)).filter(Boolean),unloadMinutes:[0,15,30,60,120].includes(w.unloadMinutes)?w.unloadMinutes:0,snapshot:w.tabs.map(t=>({id:t.id,index:Number.isInteger(t.index)?t.index:0,title:t.title??'',url:t.url,active:!!t.active,pinned:!!t.pinned,folded:!!t.folded,parentId:Number.isInteger(t.parentId)?t.parentId:null,cookieStoreId:idMap.get(t.cookieStoreId??w.containerId),bookmarkId:map.get(t.bookmarkId)??null})),updated:Date.now()}
+        const ws={id,name,containerId:idMap.get(w.containerId),folderId:folder.id,status:w.status==='archived'?'archived':'closed',fresh:false,bookmarksVisible:!!w.bookmarksVisible,expanded:(w.expanded??[]).map(x=>map.get(x)).filter(Boolean),unloadMinutes:[0,15,30,60,120].includes(w.unloadMinutes)?w.unloadMinutes:0,snapshot:w.tabs.map(t=>({id:t.id,index:Number.isInteger(t.index)?t.index:0,title:t.title??'',url:t.url,active:!!t.active,pinned:!!t.pinned,protected:!!t.protected,muted:!!t.muted,discarded:!!t.discarded,folded:!!t.folded,parentId:Number.isInteger(t.parentId)?t.parentId:null,cookieStoreId:idMap.get(t.cookieStoreId??w.containerId),bookmarkId:map.get(t.bookmarkId)??null})),updated:Date.now()}
         registry.workspaces[id]=ws;createdIds.push(id);workspaceMap.set(w.id,id)
       }
       if(backup.trash?.children?.length) {
@@ -1067,11 +1163,107 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     for(const b of nodes.values())if(b.url&&!attached.has(b.id)&&!openUrls.has(b.url)&&match(b.title,b.url))results.push({kind:'bookmark',id:b.id,title:b.title,url:b.url})
     return results.slice(0,12)
   }
-  async function state(id, knownTreeRevision) {
+  const paletteActions = [
+    ['toggle','Toggle bookmarks'],['suspend','Suspend workspace'],['mru','Previous tab'],['undo','Undo last Arcbery action'],['newTab','New blank tab'],['closeWorkspace','Close workspace']
+  ]
+  const scoreMatch=(text, query)=>{
+    const hay=String(text).toLowerCase();let score=0
+    for(const token of query.toLowerCase().split(/\s+/).filter(Boolean)) {
+      const at=hay.indexOf(token)
+      if(at>=0){score+=100-Math.min(at,80);continue}
+      let pos=0, first=-1, last=-1
+      for(const c of token){const i=hay.indexOf(c,pos);if(i<0)return -Infinity;if(first<0)first=i;last=i;pos=i+1}
+      score+=Math.max(1,20-Math.floor((last-first-token.length+1)/2))
+    }
+    return score
+  }
+  async function paletteSearch(id,ws,input) {
+    const text=String(input??'').trim().slice(0,4096), prefix=text[0], scoped=['@','#','>'].includes(prefix), q=scoped?text.slice(1).trim():text
+    const rows=[]
+    const add=(r,priority=0)=>{const score=scoreMatch(r.title+' '+(r.url??'')+' '+(r.path??'')+' '+(r.workspaceName??''),q);if(score!==-Infinity)rows.push({...r,score:score+priority})}
+    if(prefix==='>')for(const [action,title] of paletteActions)add({kind:'action',action,title})
+    else if(prefix==='#')for(const w of Object.values(registry.workspaces))add({kind:'workspace',workspaceId:w.id,title:w.name,path:w.status})
+    else {
+      const targets=prefix==='@'?Object.values(registry.workspaces):[ws]
+      for(const w of targets){
+        const owner=[...windows].find(([,wid])=>wid===w.id)?.[0]
+        const open=owner===undefined?[]:await mruTabs(owner)
+        // Native live tabs are ordered by actual recent activation. Bindings
+        // are only needed to deduplicate against the saved tree.
+        const {root,nodes}=await treeFor(w)
+        const attached=new Set(), openUrls=new Set()
+        for(const [position,t] of open.entries()){
+          if(emptyUrl(t.url))continue
+          const bid=validBinding(w,t,await bindingOf(t.id),nodes)
+          if(bid)attached.add(bid)
+          if(matchesIdentity(t,w.containerId))openUrls.add(t.url)
+          add({kind:'tab',id:t.id,workspaceId:w.id,title:t.title||t.url,url:t.url,workspaceName:w.name,discarded:!!t.discarded},30+Math.max(0,20-position))
+        }
+        if(!q)continue // empty palette shows only recent live tabs, not thousands of bookmarks
+        const stack=(root.children??[]).map(n=>[n,'']).reverse()
+        while(stack.length){const [n,path]=stack.pop();if(n.url){if(!attached.has(n.id)&&!openUrls.has(n.url))add({kind:'bookmark',id:n.id,workspaceId:w.id,title:n.title||n.url,url:n.url,path,workspaceName:w.name},5)}else if(n.children)for(let i=n.children.length-1;i>=0;i--)stack.push([n.children[i],path?path+' / '+n.title:n.title])}
+      }
+    }
+    return rows.sort((a,b)=>b.score-a.score).slice(0,30).map(({score,...r})=>r)
+  }
+  async function focusOrOpenWorkspace(id,ws,target) {
+    if(target.id===ws.id)return id
+    let owner=await openWindowFor(target)
+    if(owner===null){
+      const win=await api.windows.create({type:'normal',cookieStoreId:target.containerId,focused:true})
+      const provisional=await newWorkspace(win,target.containerId,true)
+      await restore(win.id,provisional,target.id)
+      owner=await openWindowFor(target)
+    }
+    if(owner===null)throw Error('Could not open workspace.')
+    await api.windows.update(owner,{focused:true});lastFocused=owner;return owner
+  }
+  async function paletteChoose(id,ws,arg) {
+    const target=registry.workspaces[arg.workspaceId??ws.id]
+    if(!target)throw Error('Workspace no longer exists.')
+    if(arg.kind==='action'){
+      if(!paletteActions.some(([action])=>action===arg.action))throw Error('Unknown palette action.')
+      return command(id,arg.action)
+    }
+    if(arg.kind==='bookmark'){
+      if(!(await treeFor(target)).nodes.get(String(arg.id))?.url)throw Error('Bookmark no longer exists.')
+      const owner=await focusOrOpenWorkspace(id,ws,target);return command(owner,'openBookmark',{bookmarkId:String(arg.id)})
+    }
+    if(arg.kind==='tab'){
+      const t=await api.tabs.get(Number(arg.id));if(current(t.windowId)?.id!==target.id)throw Error('Tab is no longer in that workspace.')
+      if(t.windowId!==id)await api.windows.update(t.windowId,{focused:true})
+      return command(t.windowId,'activate',{tabId:t.id})
+    }
+    if(arg.kind==='workspace'){await focusOrOpenWorkspace(id,ws,target);return true}
+    throw Error('Unknown palette result.')
+  }
+  async function paletteNavigate(id,ws,arg) {
+    const text=String(arg.text??'').trim().slice(0,4096)
+    if(!text && !arg.newTab)return true
+    let url=null
+    if(text && /^(https?:\/\/|about:blank$)/i.test(text)) {
+      try{const u=new URL(text);if(!['http:','https:','about:'].includes(u.protocol))throw Error();url=u.href}catch{throw Error('Invalid URL.')}
+    }else if(text && /^[^\s/:]+(?:\.[^\s/:]+)+(?::\d+)?(?:[/?#][^\s]*)?$/.test(text)){
+      try{url=new URL('https://'+text).href}catch{}
+    }else if(/^[a-z][a-z0-9+.-]*:/i.test(text))throw Error('Use the native Firefox address bar for browser-internal or special URLs.')
+    if(!await identityExists(ws.containerId))throw Error('Workspace identity no longer exists.')
+    const active=await api.tabs.get(Number(arg.tabId)).catch(()=>null)
+    const same=active?.windowId===id && active.active && active.cookieStoreId===ws.containerId && !isManagementPage(active.url) && !active.pinned && active.autoDiscardable!==false
+    let tab=same&&!arg.newTab?active:null,created=false
+    if(!tab){tab=await createTab({windowId:id,cookieStoreId:ws.containerId,active:true,...(url?{url}:{})});created=true}
+    try {
+      if(url&&!created)await api.tabs.update(tab.id,{url})
+      else if(text&&!url){if(!api.search?.search)throw Error('Firefox search API unavailable.');await api.search.search({query:text,tabId:tab.id})}
+    }catch(err){if(created)await api.tabs.remove(tab.id).catch(()=>{});throw err}
+    ws.fresh=false;await save();await capture(id);notify(id);return true
+  }
+  async function state(id, knownTreeRevision, knownFaviconRevision) {
     const ws = current(id)
     if (!ws) return { unmanaged: true }
-    const [{ root, revision }, tabs, identities] = await Promise.all([treeFor(ws), tabsFor(id, ws), api.contextualIdentities.query({})])
-    return { workspace: ws, ...(knownTreeRevision===revision?{}:{root}), treeRevision:revision, tabs, identities, identityMismatchCount:tabs.filter(t=>!matchesIdentity(t,ws.containerId)).length, undoAvailable: !!lastUndo(ws), domainRoutes: registry.domainRoutes ?? [],
+    const [{ root, nodes, revision }, tabs, identities] = await Promise.all([treeFor(ws), tabsFor(id, ws), api.contextualIdentities.query({})])
+    const {snapshot,...workspace}=ws
+    const iconRevision=`${ws.containerId}:${faviconRevision}`
+    return { workspace, ...(knownTreeRevision===revision?{}:{root}), treeRevision:revision, tabs, identities, identityMismatchCount:tabs.filter(t=>!matchesIdentity(t,ws.containerId)).length, loadedBudget:loadedBudget(), autoBackup:{enabled:true,...registry.autoBackup}, faviconRevision:iconRevision, ...(knownTreeRevision===revision&&knownFaviconRevision===iconRevision?{}:{favicons:bookmarkIcons(ws,nodes)}), undoAvailable: !!lastUndo(ws), domainRoutes: registry.domainRoutes ?? [],
       workspaces: Object.values(registry.workspaces).filter(w => w.id !== ws.id).map(w => ({
         id: w.id, name: w.name, status: [...windows.values()].includes(w.id) ? 'open' : (w.status === 'archived' ? 'archived' : 'closed'), containerId: w.containerId, updated: w.updated })) }
   }
@@ -1079,7 +1271,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const ws = current(id)
     if (action === 'state') {
       if (!ws) { const win = await getWindow(id); if (isManagedWindow(win)) await initWindow(win, current(lastFocused)?.containerId, true) }
-      return state(id,arg.knownTreeRevision)
+      return state(id,arg.knownTreeRevision,arg.knownFaviconRevision)
     }
     if (!ws) throw Error('Not a managed workspace window.')
     const tabInWindow = async tabId => {
@@ -1089,8 +1281,18 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     }
     switch (action) {
       case 'exportBackup': return exportBackup()
+      case 'autoBackupPolicy': registry.autoBackup={...(registry.autoBackup??{}),enabled:arg.enabled===true};await save();notifyRegistry();return true
+      case 'autoBackupNow': return automaticBackup('scheduled',true)
       case 'importBackup': return importBackup(arg.text)
       case 'search': return scopedSearch(id,ws,arg.text)
+      case 'paletteContext': {
+        const mode=paletteModes.get(id);paletteModes.delete(id)
+        const active=(await api.tabs.query({windowId:id})).find(t=>t.active)
+        return {name:ws.name,mode:mode?.mode??'current',tabId:mode?.tabId??active?.id,url:active?.url??''}
+      }
+      case 'paletteSearch': return paletteSearch(id,ws,arg.text)
+      case 'paletteChoose': return paletteChoose(id,ws,arg)
+      case 'paletteNavigate': return paletteNavigate(id,ws,arg)
       case 'dismissRestoreNotice': delete ws.restoreNotice;break
       case 'rename': {
         const name = String(arg.name).trim(); if (!name) break
@@ -1107,6 +1309,23 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       }
       case 'undo': await undoLast(id,ws); return true
       case 'dismissUndo': { const entry=lastUndo(ws); if(entry)undoLog.splice(undoLog.indexOf(entry),1); await save(); notifyRegistry();return true }
+      case 'protectTab': {
+        const t=await tabInWindow(arg.tabId)
+        await api.tabs.update(t.id,{autoDiscardable:!arg.protected});break
+      }
+      case 'muteTab': {
+        const t=await tabInWindow(arg.tabId);await api.tabs.update(t.id,{muted:!t.mutedInfo?.muted});break
+      }
+      case 'loadedBudget': {
+        const cap=Number(arg.cap)
+        if(!Number.isSafeInteger(cap)||cap<0||cap>500)throw Error('Invalid loaded-tab budget.')
+        registry.loadedBudget=cap;await save();await unloadIdle();notifyRegistry();break
+      }
+      case 'suspend': await suspendWorkspace(id);break
+      case 'mru': {
+        const tabs=await mruTabs(id);const next=tabs.find(t=>!t.active)
+        if(next)await api.tabs.update(next.id,{active:true});break
+      }
       case 'unloadPolicy': {
         const minutes=Number(arg.minutes)
         if(![0,15,30,60,120].includes(minutes)) throw Error('Invalid unload interval.')
@@ -1181,9 +1400,9 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       case 'closeTabs': {
         const ids = [...new Set(arg.tabIds ?? [])]
         for (const tabId of ids) await tabInWindow(tabId)
-        if(ids.length) await closeWithUndo(id,ws,ids); break
+        if(ids.length) await closeWithUndo(id,ws,ids,arg.confirmed===true); break
       }
-      case 'closeTab': await tabInWindow(arg.tabId); await closeWithUndo(id,ws,[arg.tabId]); break
+      case 'closeTab': await tabInWindow(arg.tabId); await closeWithUndo(id,ws,[arg.tabId],arg.confirmed===true); break
       case 'newTab': {
         if (!await identityExists(ws.containerId)) throw Error('Container not found.')
         const conf = { windowId: id, cookieStoreId: ws.containerId, active: true }
@@ -1249,6 +1468,8 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   function start() {
     const ready = enqueue(async () => {
       registry = (await api.storage.local.get(STORAGE_KEY))[STORAGE_KEY] ?? registry
+      const cache=(await api.storage.local.get(faviconStorageKey))[faviconStorageKey]
+      if(Array.isArray(cache))for(const [key,value] of cache.slice(-1000))if(typeof key==='string'&&inlineIcon(value))faviconCache.set(key,value)
       undoLog.push(...(registry.recoveryLog??[]).filter(durableUndo).slice(-30))
       await migrateUntitledNames()
       for (const ws of Object.values(registry.workspaces)) if (ws.status === 'open') ws.status = 'closed'
@@ -1265,7 +1486,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     })
     api.windows.onFocusChanged.addListener(id => { if (windows.has(id)) lastFocused = id })
     api.windows.onRemoved.addListener(id => { void enqueue(async () => {
-      const ws = current(id); windows.delete(id); treeOverrides.delete(id); tabRevisions.delete(id)
+      const ws = current(id); windows.delete(id); treeOverrides.delete(id); tabRevisions.delete(id); recent.delete(id); paletteModes.delete(id)
       if (ws) {
         ws.status = [...windows.values()].includes(ws.id) ? 'open' : 'closed'
         try { await cleanupEmptyClosed(ws) } catch (err) { warn(err) }
@@ -1281,12 +1502,15 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         if(existing && !internal && !tab.pinned) {const candidate=replacement?.id??tab.id;routeCandidates.add(candidate);await maybeRoute(candidate)}
       }).catch(warn)
     })
-    api.tabs.onActivated.addListener(({ windowId }) => { void refresh(windowId, async () => { await closeHidden(windowId, current(windowId)) }).catch(warn) })
+    api.tabs.onActivated.addListener(({ windowId,tabId }) => { touch(windowId,tabId); void refresh(windowId, async () => { await closeHidden(windowId, current(windowId)) }).catch(warn) })
     api.tabs.onUpdated.addListener((_, change, tab) => {
-      if (change.url !== undefined || change.pendingUrl !== undefined || change.title !== undefined || change.pinned !== undefined || change.openerTabId !== undefined || change.discarded !== undefined || change.favIconUrl !== undefined || change.splitViewId !== undefined) {
+      if (change.url !== undefined || change.pendingUrl !== undefined || change.title !== undefined || change.pinned !== undefined || change.openerTabId !== undefined || change.discarded !== undefined || change.favIconUrl !== undefined || change.splitViewId !== undefined || change.audible !== undefined || change.mutedInfo !== undefined || change.autoDiscardable !== undefined || change.status !== undefined) {
         if (change.url !== undefined || change.pendingUrl !== undefined || change.pinned !== undefined) tabsChanged(tab.windowId)
         void refresh(tab.windowId, async () => {
-          const ws = current(tab.windowId); if (change.url && !emptyUrl(change.url)) ws.fresh = false
+          const ws = current(tab.windowId);
+          if(change.url && liveIcons.get(tab.id)?.url!==change.url)liveIcons.delete(tab.id)
+          if(change.favIconUrl)observeIcon(tab,change.favIconUrl)
+          if (change.url && !emptyUrl(change.url)) ws.fresh = false
           else if (change.url && change.url !== setupUrl) {
             const replacement=await handleNewTab(tab, ws)
             if(replacement && routeCandidates.delete(tab.id))routeCandidates.add(replacement.id)
@@ -1295,16 +1519,18 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         }).catch(warn)
       }
     })
-    api.tabs.onRemoved.addListener((tabId, info) => { routeCandidates.delete(tabId);internalTabs.delete(tabId); if (!info.isWindowClosing) { tabsChanged(info.windowId); void refresh(info.windowId).catch(warn) } })
+    api.tabs.onRemoved.addListener((tabId, info) => { routeCandidates.delete(tabId);internalTabs.delete(tabId);liveIcons.delete(tabId);if(recent.has(info.windowId))recent.set(info.windowId,recent.get(info.windowId).filter(t=>t!==tabId)); if (!info.isWindowClosing) { tabsChanged(info.windowId); void refresh(info.windowId).catch(warn) } })
     api.tabs.onMoved.addListener((_, info) => { void refresh(info.windowId).catch(warn) })
     api.tabs.onAttached.addListener((_, info) => { tabsChanged(info.newWindowId); void refresh(info.newWindowId).catch(warn) })
     api.tabs.onDetached.addListener((_, info) => { tabsChanged(info.oldWindowId); void refresh(info.oldWindowId).catch(warn) })
+    let bookmarkNotifyTimer
     for (const event of [api.bookmarks.onCreated, api.bookmarks.onRemoved, api.bookmarks.onMoved, api.bookmarks.onChanged]) {
-      event.addListener(() => { trees.clear(); for (const id of windows.keys()) notify(id) })
+      event.addListener(() => {trees.clear();clearTimeout(bookmarkNotifyTimer);bookmarkNotifyTimer=setTimeout(()=>{for(const id of windows.keys())notify(id)},80)})
     }
     if(api.alarms && api.tabs.discard) {
       api.alarms.onAlarm.addListener(alarm=>{if(alarm.name==='arcbery-idle-unload')void enqueue(()=>unloadIdle()).catch(warn)})
       api.alarms.create('arcbery-idle-unload',{periodInMinutes:1})
+      if(api.downloads?.download){api.alarms.onAlarm.addListener(alarm=>{if(alarm.name==='arcbery-auto-backup')void enqueue(()=>automaticBackup()).catch(warn)});api.alarms.create('arcbery-auto-backup',{delayInMinutes:1,periodInMinutes:60})}
     }
     api.runtime.onMessage.addListener(msg => {
       if (msg?.workspaceCommand !== 1 || !Number.isInteger(msg.windowId)) return undefined
@@ -1330,17 +1556,25 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       }).catch(warn)})
     }
     api.commands.onCommand.addListener((name, tab) => {
-      if (!['workspace_toggle_bookmarks','workspace_save_active_tab','workspace_undo'].includes(name)) return
+      if(['workspace_palette_current','workspace_palette_new'].includes(name)) {
+        if(tab?.incognito)return
+        const id=tab?.windowId??lastFocused
+        if(!Number.isInteger(id)||!current(id))return
+        paletteModes.set(id,{mode:name==='workspace_palette_new'?'new':'current',tabId:tab?.id})
+        try{Promise.resolve(api.browserAction.openPopup({windowId:id})).catch(err=>{paletteModes.delete(id);warn(err)})}catch(err){paletteModes.delete(id);warn(err)}
+        return
+      }
+      if (!['workspace_toggle_bookmarks','workspace_save_active_tab','workspace_undo','workspace_mru'].includes(name)) return
       if (tab?.incognito) return
       // Open while the keyboard gesture is still live. If already open this is a no-op.
-      try { Promise.resolve(api.sidebarAction.open()).catch(warn) } catch (err) { warn(err) }
+      try { if(name!=='workspace_mru')Promise.resolve(api.sidebarAction.open()).catch(warn) } catch (err) { warn(err) }
       void enqueue(async () => {
         // Firefox supplies the tab active at keypress; use its window rather than
         // a later focused window, with a fallback for older browser versions.
         const win = Number.isInteger(tab?.windowId) ? await getWindow(tab.windowId) : await api.windows.getLastFocused()
         if (!isManagedWindow(win) || !current(win.id)) return
         try {
-          await command(win.id, name === 'workspace_save_active_tab' ? 'saveActiveTab' : name==='workspace_undo'?'undo':'toggle', { tabId: tab?.id })
+          await command(win.id, name === 'workspace_save_active_tab' ? 'saveActiveTab' : name==='workspace_undo'?'undo':name==='workspace_mru'?'mru':'toggle', { tabId: tab?.id })
           void api.runtime.sendMessage({ workspaceCommandResult: true, windowId: win.id, error: '' }).catch(() => {})
         } catch (err) {
           void api.runtime.sendMessage({ workspaceCommandResult: true, windowId: win.id, error: String(err.message ?? err) }).catch(() => {})
