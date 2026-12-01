@@ -1,0 +1,93 @@
+"""Run the actual sidebar AND background controller in Chromium with simulated Firefox APIs.
+This catches UI/controller contract errors that the dispatch-only UI tests cannot.
+"""
+import os
+import re
+import hashlib
+import uuid
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+root = Path(__file__).resolve().parents[2]
+setup = '''
+await (async()=>{
+const mock=mockBrowser(),api=mock.api,errors=[];
+const win=mock.addWindow({emit:false,url:'https://a.example/'});
+api.windows.getCurrent=async()=>win;
+api.runtime.sendMessage=async m=>{let result;for(const fn of api.runtime.onMessage.handlers){const v=fn(m);if(v!==undefined)result=await v}return result};
+window.browser=api;
+const controller=createWorkspaceController(api,{warn:e=>errors.push(String(e))});
+await controller.start();await controller.idle();
+const state=()=>controller.command(win.id,'state');
+const a=(await state()).tabs[0];await controller.command(win.id,'renameTab',{tabId:a.id,title:'A'});
+const add=async(title,parent)=>{const tab=await api.tabs.create({windowId:win.id,cookieStoreId:'firefox-default',url:`https://${title.toLowerCase()}.example/`,title,openerTabId:parent,active:false});await controller.idle();return tab};
+const b=await add('B',a.id),c=await add('C',b.id),d=await add('D',c.id);
+window.harness={state,add,errors,ids:{a:a.id,b:b.id,c:c.id,d:d.id},
+  command:async(action,arg)=>controller.command(win.id,action,arg),
+  shortcut:async tid=>{await api.tabs.update(tid,{active:true});await controller.idle();api.commands.onCommand.emit('workspace_save_active_tab',await api.tabs.get(tid));await controller.idle()},
+  tree:async()=>{const s=await state();return (await api.bookmarks.getSubTree(s.root.id))[0]}};
+})()
+'''
+
+def shape(node):
+    return (node['title'], node['url']) if 'url' in node else (node['title'], [shape(n) for n in node.get('children', [])])
+
+with sync_playwright() as p:
+    browser=p.chromium.launch(executable_path=os.environ.get('CHROMIUM_PATH','/usr/bin/chromium'),headless=True,args=['--no-sandbox','--disable-dev-shm-usage'])
+    page=browser.new_page(viewport={'width':420,'height':780})
+    page.set_default_timeout(8000)
+    errors=[]
+    page.on('pageerror',lambda e:errors.append(str(e)))
+    # This harness performs no HTTP requests (including localhost). Use a
+    # local digest bridge only if Chromium disables WebCrypto on about:blank.
+    page.set_content('<style>'+(root/'src/workspace/sidebar.css').read_text()+'</style><div id="workspace-shell" hidden></div>')
+    page.expose_function('testDigest',lambda data:list(hashlib.sha256(bytes(data)).digest()))
+    page.expose_function('testUUID',lambda:str(uuid.uuid4()))
+    page.evaluate("""()=>{const storage=new Map();Object.defineProperty(window,'sessionStorage',{value:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)}});if(!crypto.subtle)Object.defineProperty(crypto,'subtle',{value:{digest:async(algorithm,buf)=>new Uint8Array(await testDigest(Array.from(new Uint8Array(buf)))).buffer}});if(!crypto.randomUUID)Object.defineProperty(crypto,'randomUUID',{value:()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('').replace(/^(........)(....)(....)(....)(............)$/,'$1-$2-$3-$4-$5')})}""")
+    def module(path):
+        return re.sub(r"^import [\s\S]*? from ['\"][^'\"]+['\"]\s*;?\n",'',(root/path).read_text(),flags=re.M).replace('export ','')
+    files=['src/workspace/core.mjs','src/workspace/backup.mjs','src/workspace/auto-backup.mjs','tests/workspace/mock-browser.mjs','src/workspace/controller.mjs']
+    page.evaluate('async()=>{\n'+'\n'.join(module(f) for f in files)+'\n'+setup+'\n'+module('src/workspace/sidebar.mjs')+'\n}')
+    page.locator('.ws-identity').wait_for()
+    ids=page.evaluate('harness.ids')
+    def row(tid):return page.locator(f'[data-tab-id="{tid}"]')
+    def bm(tid):return page.locator(f'[data-tab-id="{tid}"][data-bookmark-id]')
+    row(ids['a']).locator('.ws-main').click(button='right')
+    page.get_by_role('menuitem',name='Save to bookmarks',exact=True).click()
+    bm(ids['d']).wait_for()
+    assert page.locator('.ws-group-form').count()==0
+    expected=('A',[('A','https://a.example/'),('B',[('B','https://b.example/'),('C',[('C','https://c.example/'),('D','https://d.example/')])])])
+    tree=page.evaluate('harness.tree()')
+    assert len(tree['children'])==1 and shape(tree['children'][0])==expected,shape(tree)
+    assert page.locator('.ws-folder-icon').count()==3
+    for tid in ids.values():assert bm(tid).count()==1
+    assert page.locator('#workspace-bookmarks .ws-tab:not([data-bookmark-id])').count()==0
+    print('PASS: right-click save through real sidebar and controller creates exact four-level native hierarchy')
+    # Clicking a saved leaf does not expose Save to bookmarks.
+    bm(ids['d']).locator('.ws-main').click(button='right')
+    assert page.get_by_role('menuitem',name='Save to bookmarks',exact=False).count()==0
+    page.keyboard.press('Escape')
+    e=page.evaluate("harness.add('E',harness.ids.c)")
+    row(e['id']).wait_for()
+    bm(ids['a']).locator('.ws-main').click(button='right')
+    page.get_by_role('menuitem',name='Save child tabs',exact=True).click()
+    bm(e['id']).wait_for()
+    after=page.evaluate('harness.tree()')
+    assert after['children'][0]['id']==tree['children'][0]['id']
+    assert after['children'][0]['children'][1]['id']==tree['children'][0]['children'][1]['id']
+    assert after['children'][0]['children'][1]['children'][1]['id']==tree['children'][0]['children'][1]['children'][1]['id']
+    assert len(after['children'][0]['children'][1]['children'][1]['children'])==3
+    assert page.locator('.ws-folder-icon').count()==3
+    print('PASS: extending a saved branch persists new descendants without extra wrappers')
+    page.evaluate('tid=>harness.shortcut(tid)',ids['d'])
+    page.wait_for_function('tid=>!!document.querySelector(`#workspace-tabs [data-tab-id="${tid}"]`) && !document.querySelector(`[data-tab-id="${tid}"][data-bookmark-id]`)',arg=ids['d'])
+    s=page.evaluate('harness.state()')
+    assert next(t for t in s['tabs'] if t['id']==ids['d'])['bookmarkId'] is None
+    assert len(page.evaluate('harness.tree()')['children'][0]['children'][1]['children'][1]['children'])==2
+    page.evaluate("harness.command('undo')")
+    bm(ids['d']).wait_for()
+    assert shape(page.evaluate('harness.tree()'))==shape(after)
+    print('PASS: nested live bookmark keyboard unpin and undo through actual controller and rendered sidebar')
+    assert not errors,errors
+    assert not page.evaluate('harness.errors'),page.evaluate('harness.errors')
+    browser.close()

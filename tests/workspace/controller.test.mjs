@@ -1,42 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createWorkspaceController } from '../../src/workspace/controller.mjs'
-import { TAB_KEY, WINDOW_KEY, STORAGE_KEY, matchingTab, projectTabs } from '../../src/workspace/core.mjs'
+import { TAB_KEY, WINDOW_KEY, STORAGE_KEY, matchingTab, projectTabs, bookmarkSaveMode, bookmarkSaveIntent, TREE_KEY } from '../../src/workspace/core.mjs'
 
-const clone = value => structuredClone(value)
-function mockBrowser() {
-  const event = () => ({ handlers: [], addListener(fn) { this.handlers.push(fn) }, emit(...args) { for (const h of this.handlers) h(...args) } })
-  const wins = new Map(), tabs = new Map(), nodes = new Map([['unfiled_____', { id: 'unfiled_____', title: 'Other Bookmarks' }]])
-  const sessionWindows = new Map(), sessionTabs = new Map(), storage = {}, identities = new Map(), closed = []
-  let seq = 10, focused
-  const winEvents = Object.fromEntries(['onCreated','onFocusChanged','onRemoved'].map(k=>[k,event()]))
-  const tabEvents = Object.fromEntries(['onCreated','onActivated','onUpdated','onRemoved','onMoved','onAttached','onDetached'].map(k=>[k,event()]))
-  const bookmarkEvents = Object.fromEntries(['onCreated','onRemoved','onMoved','onChanged'].map(k=>[k,event()]))
-  const read = (map,id) => { if(!map.has(id)) throw Error(`Missing ${id}`); return map.get(id) }
-  const subtree = id => { const n = clone(read(nodes,id)); if(!n.url)n.children=[...nodes.values()].filter(x=>x.parentId===id).map(x=>subtree(x.id)); return n }
-  const session = (map,id) => { if(!map.has(id)) map.set(id,{}); return map.get(id) }
-  const ordered = id => [...tabs.values()].filter(t=>t.windowId===id).sort((a,b)=>a.index-b.index)
-  const reindex = items => items.forEach((t,i)=>{t.index=i})
-  const active = tab => { for(const t of tabs.values()) if(t.windowId===tab.windowId)t.active=t.id===tab.id; tabEvents.onActivated.emit({windowId:tab.windowId,tabId:tab.id}) }
-  function addWindow({cookieStoreId='firefox-default',url='about:newtab',incognito=false,type='normal',emit=true,storedId}={}) {
-    const win={id:seq++,type,incognito,focused:true,left:100,top:50,width:1200,height:900}; for(const w of wins.values())w.focused=false; wins.set(win.id,win)
-    const tab={id:seq++,windowId:win.id,index:0,active:true,cookieStoreId,url,title:url,pinned:false}; tabs.set(tab.id,tab)
-    if(storedId)session(sessionWindows,win.id)[WINDOW_KEY]=storedId
-    focused=win.id
-    if(emit){winEvents.onCreated.emit(clone(win));winEvents.onFocusChanged.emit(win.id);tabEvents.onCreated.emit(clone(tab))}
-    return clone(win)
-  }
-  const api = {
-    storage:{local:{async get(key){return {[key]:clone(storage[key])}},async set(obj){Object.assign(storage,clone(obj))}}},
-    alarms:{onAlarm:event(),create(){}}, runtime:{onMessage:event(),getURL(path){return 'moz-extension://workspace-test/'+path},async sendMessage(){}},commands:{onCommand:event()},sidebarAction:{async open(){},async setTitle(){}},
-    contextualIdentities:{async query(){return clone([...identities.values()])},async get(id){return clone(read(identities,id))},async create(info){const identity={...info,cookieStoreId:`firefox-container-${seq++}`};identities.set(identity.cookieStoreId,identity);return clone(identity)}},
-    windows:{...winEvents,async create(info){return addWindow({cookieStoreId:info.cookieStoreId,url:info.url,type:info.type??'normal'})},async get(id){return clone(read(wins,id))},async getAll(){return clone([...wins.values()])},async getLastFocused(){return clone(read(wins,focused))},async update(id){focused=id;winEvents.onFocusChanged.emit(id);return clone(read(wins,id))},async remove(id){read(wins,id);wins.delete(id);for(const t of [...tabs.values()])if(t.windowId===id){tabs.delete(t.id);tabEvents.onRemoved.emit(t.id,{windowId:id,isWindowClosing:true})}winEvents.onRemoved.emit(id)}},
-    sessions:{async getRecentlyClosed(){return clone(closed.map(({tab})=>({tab})))},async restore(sessionId){const i=closed.findIndex(x=>x.tab.sessionId===sessionId);if(i<0)throw Error('Missing closed session');const {tab,data}=closed.splice(i,1)[0];const {id,sessionId:_,...options}=tab;const next=await api.tabs.create(options);sessionTabs.set(next.id,clone(data));return {tab:next}},async getWindowValue(id,key){return clone(session(sessionWindows,id)[key])},async setWindowValue(id,key,value){session(sessionWindows,id)[key]=clone(value)},async getTabValue(id,key){return clone(session(sessionTabs,id)[key])},async setTabValue(id,key,value){session(sessionTabs,id)[key]=clone(value)},async removeTabValue(id,key){delete session(sessionTabs,id)[key]}},
-    tabs:{...tabEvents,async discard(id){const t=read(tabs,id);if(t.active)throw Error("Active tab");t.discarded=true;tabEvents.onUpdated.emit(id,{discarded:true},clone(t));return clone(t)},async move(id,info){const t=read(tabs,id),old=t.windowId;read(wins,info.windowId);const destination=ordered(info.windowId).filter(x=>x.id!==id);t.windowId=info.windowId;destination.splice(info.index<0?destination.length:info.index,0,t);reindex(destination);if(old!==t.windowId)reindex(ordered(old)); if(old!==t.windowId){tabEvents.onDetached.emit(id,{oldWindowId:old});tabEvents.onAttached.emit(id,{newWindowId:t.windowId});if(t.active)active(t)}else tabEvents.onMoved.emit(id,{windowId:t.windowId});return clone(t)},async query({windowId}){return clone([...tabs.values()].filter(t=>t.windowId===windowId).sort((a,b)=>a.index-b.index))},async get(id){return clone(read(tabs,id))},async create(info){read(wins,info.windowId);const t={id:seq++,index:[...tabs.values()].filter(t=>t.windowId===info.windowId).length,title:info.url??'New tab',url:'about:newtab',pinned:false,active:false,...info};const siblings=ordered(info.windowId);siblings.splice(Math.max(0,t.index),0,t);tabs.set(t.id,t);reindex(siblings);tabEvents.onCreated.emit(clone(t));if(t.active)active(t);return clone(t)},async update(id,change){const t=read(tabs,id);Object.assign(t,change);if(change.active)active(t);if(Object.keys(change).some(k=>k!=='active'))tabEvents.onUpdated.emit(id,clone(change),clone(t));return clone(t)},async remove(ids){for(const id of Array.isArray(ids)?ids:[ids]){const t=read(tabs,id);closed.unshift({tab:{...clone(t),sessionId:`closed-${seq++}`},data:clone(sessionTabs.get(id)??{})});tabs.delete(id);reindex(ordered(t.windowId));tabEvents.onRemoved.emit(id,{windowId:t.windowId,isWindowClosing:false});if(t.active){const next=[...tabs.values()].find(x=>x.windowId===t.windowId);if(next)active(next)}}}},
-    bookmarks:{...bookmarkEvents,async create(info){read(nodes,info.parentId);const n={id:`b${seq++}`,...info};nodes.set(n.id,n);bookmarkEvents.onCreated.emit(n.id,clone(n));return clone(n)},async get(id){return [clone(read(nodes,id))]},async getTree(){return[subtree('unfiled_____')]},async getSubTree(id){return[subtree(id)]},async getChildren(id){return subtree(id).children??[]},async update(id,info){const n=read(nodes,id);Object.assign(n,info);bookmarkEvents.onChanged.emit(id,info);return clone(n)},async move(id,info){const n=read(nodes,id);Object.assign(n,info);bookmarkEvents.onMoved.emit(id,info);return clone(n)},async remove(id){if(subtree(id).children?.length)throw Error('Folder not empty');nodes.delete(id);bookmarkEvents.onRemoved.emit(id,{})},async removeTree(id){const walk=n=>{for(const child of n.children??[])walk(child);nodes.delete(n.id);bookmarkEvents.onRemoved.emit(n.id,{})};walk(subtree(id))}},
-  }
-  return { api, addWindow, storage, tabs, wins, nodes, sessionWindows, sessionTabs, identities }
-}
+import { mockBrowser, clone } from './mock-browser.mjs'
+
 async function fixture() {
   const mock=mockBrowser(), errors=[]
   const identity=await mock.api.contextualIdentities.create({name:'Work',color:'blue',icon:'fingerprint'})
@@ -1186,7 +1154,7 @@ test('grouped native subtree rejects a misplaced descendant and rolls back all a
 
 // v0.23 regressions: test the single public action used by the sidebar.
 test('saveSelection accepts nested duplicate URLs and blank descendants without dropping research',async()=>{
-  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0];const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:a.url,openerTabId:a.id,active:false});const blank=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'about:blank',openerTabId:b.id,active:false});const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://grandchild.example/',openerTabId:blank.id,active:false});await f.settle();const r=await f.cmd(id,'saveSelection',{tabIds:[a.id],name:'Research'});await f.settle();const s=await f.state(id),outer=s.root.children[0],branch=outer.children[0],nested=branch.children[1],underBlank=nested.children[1];assert.equal(r.saved,3);assert.equal(r.skippedBlank,1);assert.equal(branch.children[0].url,a.url);assert.equal(nested.children[0].url,b.url);assert.equal(underBlank.children[0].url,c.url);assert.equal(s.tabs.find(t=>t.id===blank.id).bookmarkId,null);await f.cmd(id,'undo');await f.settle();assert.equal((await f.state(id)).root.children.length,0);assert.ok((await f.state(id)).tabs.every(t=>!t.bookmarkId))
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0];const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:a.url,openerTabId:a.id,active:false});const blank=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'about:blank',openerTabId:b.id,active:false});const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://grandchild.example/',openerTabId:blank.id,active:false});await f.settle();const r=await f.cmd(id,'saveSelection',{tabIds:[a.id],name:'Research'});await f.settle();const s=await f.state(id),branch=s.root.children[0],nested=branch.children[1],underBlank=nested.children[1];assert.equal(branch.title,a.title);assert.equal(s.root.children.length,1);assert.equal(r.saved,3);assert.equal(r.skippedBlank,1);assert.equal(branch.children[0].url,a.url);assert.equal(nested.children[0].url,b.url);assert.equal(underBlank.children[0].url,c.url);assert.equal(s.tabs.find(t=>t.id===blank.id).bookmarkId,null);await f.cmd(id,'undo');await f.settle();assert.equal((await f.state(id)).root.children.length,0);assert.ok((await f.state(id)).tabs.every(t=>!t.bookmarkId))
 })
 test('unpinning an attached child places it at top of ordinary tabs and undo restores original location',async()=>{
   const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0];const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://child.example/',openerTabId:a.id,active:true});await f.settle();await f.cmd(id,'saveSelection',{tabIds:[a.id]});await f.cmd(id,'newTab');await f.settle();const before=(await f.state(id)).tabs.find(t=>t.id===b.id);await f.cmd(id,'saveActiveTab',{tabId:b.id});await f.settle();let s=await f.state(id),t=s.tabs.find(t=>t.id===b.id);assert.equal(t.parentId,null);assert.equal(t.bookmarkId,null);assert.equal(t.index,0);await f.cmd(id,'undo');await f.settle();t=(await f.state(id)).tabs.find(t=>t.id===b.id);assert.equal(t.bookmarkId,before.bookmarkId);assert.equal(t.parentId,a.id);assert.equal(t.index,before.index)
@@ -1208,4 +1176,98 @@ test('protected descendants require confirmation before any branch tab is closed
 })
 test('rename ordinary tabs, new folders, settings and bookmark save have individual undo records',async()=>{
   const f=await fixture(),id=f.first.id,t=(await f.state(id)).tabs[0];await f.cmd(id,'renameTab',{tabId:t.id,title:'Renamed'});await f.api.tabs.update(t.id,{title:'Browser changed'});await f.settle();assert.equal((await f.state(id)).tabs[0].title,'Renamed');await f.cmd(id,'undo');assert.equal((await f.state(id)).tabs[0].title,'Browser changed');await f.cmd(id,'saveSelection',{tabIds:[t.id]});await f.cmd(id,'folder',{name:'Folder'});await f.cmd(id,'folderColor',{folderId:(await f.state(id)).root.children.find(n=>!n.url).id,color:'#f04d4d'});await f.cmd(id,'undo');assert.deepEqual((await f.state(id)).folderColors,{});await f.cmd(id,'undo');assert.equal((await f.state(id)).root.children.length,1);await f.cmd(id,'undo');assert.equal((await f.state(id)).root.children.length,0)
+})
+
+// v0.24: exercise the public smart save action, the native folder shape, and
+// the actual browser command event, not just helper functions.
+test('smart save: single leaf, single deep tree, overlapping selections, and multiple independent roots',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const leaf=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://leaf.example/',active:false})
+  await f.settle();await f.cmd(id,'saveSelection',{tabIds:[leaf.id],name:'stale wrapper'})
+  let s=await f.state(id);assert.equal(s.root.children.length,1);assert.equal(s.root.children[0].url,leaf.url)
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://child.example/',openerTabId:a.id,active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://grandchild.example/',openerTabId:b.id,active:false})
+  await f.settle();await f.cmd(id,'saveSelection',{tabIds:[a.id,b.id,c.id],name:'stale wrapper'})
+  s=await f.state(id);const branch=s.root.children.find(n=>!n.url)
+  assert.equal(branch.title,a.title);assert.deepEqual(branch.children.map(n=>n.title),[a.title,b.title]);assert.deepEqual(branch.children[1].children.map(n=>n.url),[b.url,c.url]);assert.equal(s.root.children.length,2)
+  const d=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://sibling1.example/',active:false})
+  const e=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://sibling2.example/',active:false})
+  await f.settle();await assert.rejects(f.cmd(id,'saveSelection',{tabIds:[d.id,e.id]}),/Enter a folder name/);f.errors.length=0
+  await f.cmd(id,'saveSelection',{tabIds:[d.id,e.id],name:'Siblings'});await f.settle();s=await f.state(id)
+  assert.deepEqual(new Set(s.root.children.find(n=>n.title==='Siblings').children.map(n=>n.url)),new Set([d.url,e.url]));assert.equal(s.tabs.length,6)
+  await assert.rejects(f.cmd(id,'saveSelection',{tabIds:[leaf.id]}),/Choose unsaved tabs/);f.errors.length=0
+  assert.equal((await f.state(id)).root.children.length,3)
+})
+test('smart selection policy deduplicates explicit descendants of selected native folders',()=>{
+  const root={id:'root',children:[{id:'folder',children:[{id:'nested',children:[{id:'b',url:'https://b.example/'}]}]},{id:'leaf',url:'https://leaf.example/'}]}
+  const tabs=[{id:1,bookmarkId:'b'},{id:2,parentId:1},{id:3}]
+  assert.equal(bookmarkSaveMode(tabs,root,{tabIds:[1]}).mode,'none')
+  assert.equal(bookmarkSaveMode(tabs,root,{bookmarkIds:['folder','nested','b'],tabIds:[1]}).mode,'none')
+  assert.equal(bookmarkSaveMode(tabs,root,{bookmarkIds:['folder'],tabIds:[2]}).mode,'direct')
+  assert.equal(bookmarkSaveMode(tabs,root,{bookmarkIds:['folder'],tabIds:[2,3]}).mode,'group')
+  assert.equal(bookmarkSaveMode(tabs,root,{bookmarkIds:['leaf','folder']}).mode,'group')
+})
+test('shortcut unpins a deeply nested live bookmark by ID, preserves duplicates and children, clears association, and undo restores location',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://child.example/',openerTabId:a.id,active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://leaf.example/',openerTabId:b.id,active:true})
+  const d=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://child.example/',active:false})
+  await f.settle();await f.cmd(id,'saveSelection',{tabIds:[a.id]});await f.cmd(id,'saveSelection',{tabIds:[d.id]});await f.settle()
+  const before=await f.state(id),original=before.tabs.find(t=>t.id===b.id),duplicate=before.tabs.find(t=>t.id===d.id),oldParent=f.nodes.get(original.bookmarkId).parentId
+  await f.api.tabs.update(b.id,{active:true,url:'https://child.example/navigated'});await f.settle()
+  f.api.commands.onCommand.emit('workspace_save_active_tab',await f.api.tabs.get(b.id));await f.settle()
+  let s=await f.state(id),t=s.tabs.find(t=>t.id===b.id)
+  assert.equal(t.bookmarkId,null);assert.equal(t.parentId,null);assert.equal(t.index,0);assert.equal(t.url,'https://child.example/navigated');assert.equal(await f.api.sessions.getTabValue(b.id,TAB_KEY),undefined)
+  assert.equal(s.tabs.find(t=>t.id===c.id).parentId,b.id);assert.ok(s.tabs.find(t=>t.id===c.id).bookmarkId);assert.equal(s.tabs.find(t=>t.id===d.id).bookmarkId,duplicate.bookmarkId);assert.equal(f.nodes.get(original.bookmarkId).parentId,f.storage[STORAGE_KEY].deletedFoldersId)
+  await f.cmd(id,'undo');await f.settle();s=await f.state(id);t=s.tabs.find(t=>t.id===b.id);assert.equal(t.bookmarkId,original.bookmarkId);assert.equal(t.parentId,a.id);assert.equal(f.nodes.get(original.bookmarkId).parentId,oldParent)
+  assert.equal(s.tabs.length,4)
+})
+test('failed nested detach rolls back bookmark move and leaves binding intact',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0],b=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://child.example/',openerTabId:a.id,active:true})
+  await f.settle();await f.cmd(id,'saveSelection',{tabIds:[a.id]});const before=await f.state(id)
+  const remove=f.api.sessions.removeTabValue;f.api.sessions.removeTabValue=async(tid,key)=>{if(tid===b.id&&key===TAB_KEY)throw Error('Detach failed');return remove(tid,key)}
+  await assert.rejects(f.cmd(id,'saveActiveTab',{tabId:b.id}),/Detach failed/);f.errors.length=0;f.api.sessions.removeTabValue=remove
+  const after=await f.state(id);assert.deepEqual(after.root,before.root);assert.equal(after.tabs.find(t=>t.id===b.id).bookmarkId,before.tabs.find(t=>t.id===b.id).bookmarkId)
+})
+
+test('extend a pinned parent in place with recursively saved children and reuse its branch folder on subsequent saves',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  await f.cmd(id,'folder',{name:'Existing research'});let s=await f.state(id),outer=s.root.children[0];await f.cmd(id,'saveTab',{tabId:a.id,parentId:outer.id});await f.settle()
+  const original=(await f.state(id)).tabs[0].bookmarkId
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://b.example/',title:'B',openerTabId:a.id,active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://c.example/',title:'C',openerTabId:b.id,active:false})
+  const d=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://d.example/',title:'D',openerTabId:c.id,active:false})
+  await f.settle();s=await f.state(id);assert.equal(bookmarkSaveMode(s.tabs,s.root,{tabIds:[a.id]}).extend,true)
+  await f.cmd(id,'saveSelection',{tabIds:[a.id],expectedTree:bookmarkSaveIntent(s.tabs,s.root,{tabIds:[a.id]})});await f.settle();s=await f.state(id)
+  const branch=s.root.children[0].children[0],nested=branch.children[1],deep=nested.children[1]
+  assert.equal(s.root.children.length,1);assert.equal(branch.children[0].id,original);assert.equal(nested.title,'B');assert.equal(deep.title,'C');assert.deepEqual(deep.children.map(n=>n.url),[c.url,d.url]);assert.ok(s.tabs.every(t=>t.bookmarkId));assert.equal(bookmarkSaveMode(s.tabs,s.root,{tabIds:[a.id]}).mode,'none')
+  const e=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://e.example/',title:'E',openerTabId:c.id,active:false});await f.settle()
+  await f.cmd(id,'saveSelection',{tabIds:[a.id]});await f.settle();s=await f.state(id)
+  const again=s.root.children[0].children[0];assert.equal(again.id,branch.id);assert.equal(again.children[1].id,nested.id);assert.equal(again.children[1].children[1].id,deep.id)
+  assert.deepEqual(again.children[1].children[1].children.map(n=>n.url),[c.url,d.url,e.url]);assert.ok(s.tabs.every(t=>t.bookmarkId));assert.equal(projectTabs(s.tabs).children.size,0)
+  await f.cmd(id,'undo');await f.settle();s=await f.state(id);assert.deepEqual(s.root.children[0].children[0],branch);assert.equal(s.tabs.find(t=>t.id===e.id).bookmarkId,null)
+})
+test('save rejects a stale sidebar branch instead of flattening or omitting descendants',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0],cid=f.identity.cookieStoreId
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://b.example/',openerTabId:a.id,active:false});await f.settle();const before=await f.state(id),expectedTree=bookmarkSaveIntent(before.tabs,before.root,{tabIds:[a.id]})
+  await f.cmd(id,'moveTab',{tabId:b.id,parentId:null});await f.settle()
+  await assert.rejects(f.cmd(id,'saveSelection',{tabIds:[a.id],expectedTree}),/tab tree changed/);f.errors.length=0
+  const s=await f.state(id);assert.equal(s.root.children.length,0);assert.ok(s.tabs.every(t=>!t.bookmarkId));assert.equal(s.transactions.length,0)
+})
+test('save keeps explicit parent metadata even if another session field cannot be read',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0],cid=f.identity.cookieStoreId
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://b.example/',active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://c.example/',active:false})
+  await f.settle();await f.cmd(id,'moveTab',{tabId:b.id,parentId:a.id});await f.cmd(id,'moveTab',{tabId:c.id,parentId:b.id});await f.settle()
+  // Firefox may omit openerTabId. Arcbery's own persisted tree is authoritative.
+  delete f.tabs.get(b.id).openerTabId;delete f.tabs.get(c.id).openerTabId
+  const get=f.api.sessions.getTabValue;f.api.sessions.getTabValue=async(tid,key)=>{if(key==='data')throw Error('Unavailable optional data');return get(tid,key)}
+  await f.cmd(id,'saveSelection',{tabIds:[a.id]});await f.settle();const s=await f.state(id)
+  assert.equal(s.root.children[0].children[1].children[1].url,c.url);assert.ok(s.tabs.every(t=>t.bookmarkId))
+})
+test('do not silently skip a descendant whose initial URL is still loading',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0],cid=f.identity.cookieStoreId
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'about:blank',status:'loading',openerTabId:a.id,active:false});await f.settle()
+  await assert.rejects(f.cmd(id,'saveSelection',{tabIds:[a.id]}),/still navigating/);f.errors.length=0;assert.equal((await f.state(id)).root.children.length,0)
+  await f.api.tabs.update(b.id,{url:'https://loaded.example/',status:'complete'});await f.settle();await f.cmd(id,'saveSelection',{tabIds:[a.id]});await f.settle();assert.equal((await f.state(id)).root.children[0].children[1].url,'https://loaded.example/')
 })

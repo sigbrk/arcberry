@@ -288,8 +288,8 @@ with sync_playwright() as p:
     assert page.locator('[aria-selected="true"]').count() == 3
     nested.locator('.ws-main').click(button='right')
     page.get_by_role('menuitem',name='Save to bookmarks (3 items)…').click()
-    page.get_by_placeholder('New folder name (optional)').fill('Mixed folder')
-    page.get_by_placeholder('New folder name (optional)').press('Enter')
+    page.get_by_placeholder('Folder name').fill('Mixed folder')
+    page.get_by_placeholder('Folder name').press('Enter')
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='saveSelection'&&c.arg.name==='Mixed folder')")
     args = page.evaluate("harness.calls.filter(c=>c.workspaceAction==='saveSelection').at(-1).arg")
     assert set(args['bookmarkIds']) == {'nested','root-b'} and args['tabIds'] == [1], args
@@ -302,8 +302,8 @@ with sync_playwright() as p:
     assert page.locator('.ws-selection-count').inner_text()=='3 selected'
     page.locator('[data-tab-id="1"] .ws-main').click(button='right')
     page.get_by_role('menuitem',name='Save to bookmarks (3 items)…').click()
-    page.get_by_placeholder('New folder name (optional)').fill('From ordinary tab')
-    page.get_by_placeholder('New folder name (optional)').press('Enter')
+    page.get_by_placeholder('Folder name').fill('From ordinary tab')
+    page.get_by_placeholder('Folder name').press('Enter')
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='saveSelection'&&c.arg.name==='From ordinary tab')")
     args=page.evaluate("harness.calls.filter(c=>c.workspaceAction==='saveSelection').at(-1).arg")
     assert args['bookmarkIds']==['nested'] and set(args['tabIds'])=={7,1},args
@@ -444,10 +444,36 @@ with sync_playwright() as p:
     assert page.evaluate("harness.calls.some(c=>c.workspaceAction==='bulkImport'&&c.arg.parentId==='folder')")
     page.locator('[data-bookmark-id="folder"] .ws-main').click(button='right');page.get_by_role('menuitem',name='Unload folder tabs').click();page.get_by_text('Unloaded 1 tabs',exact=False).wait_for()
     print('PASS: folder color, bulk import and recursive folder unloading controls')
-    page.locator('[data-tab-id="1"] .ws-main').click(button='right');page.get_by_role('menuitem',name='Save to bookmarks…',exact=True).click()
-    page.get_by_placeholder('New folder name (optional)').press('Enter')
-    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='saveSelection'&&c.arg.tabIds.includes(1)&&!c.arg.name)")
-    print('PASS: unified save action without outer folder')
+    # A selected parent is saved immediately as a tree, not as an outer wrapper.
+    for tid in (1,6):
+        page.locator(f'[data-tab-id="{tid}"] .ws-main').click(button='right')
+        page.get_by_role('menuitem',name='Save to bookmarks',exact=True).click()
+        page.wait_for_function("tid=>harness.calls.some(c=>c.workspaceAction==='saveSelection'&&c.arg.tabIds.length===1&&c.arg.tabIds[0]===tid&&!c.arg.name)",arg=tid)
+        assert page.locator('.ws-group-form').count()==0
+    # No save option on a single already-saved row, whether live or unopened.
+    for bid in ('b1','b2','root-b','root-live','folder'):
+        page.locator(f'[data-bookmark-id="{bid}"] .ws-main').click(button='right')
+        assert page.get_by_role('menuitem',name='Save to bookmarks',exact=False).count()==0
+        page.keyboard.press('Escape')
+    # Parent plus explicitly selected child is still a single tree.
+    page.locator('[data-tab-id="1"] .ws-main').focus();page.keyboard.press('Escape')
+    page.locator('[data-tab-id="1"] .ws-main').click(modifiers=['Meta'])
+    page.locator('[data-tab-id="5"] .ws-main').click(modifiers=['Meta'])
+    page.locator('[data-tab-id="1"] .ws-main').click(button='right')
+    page.get_by_role('menuitem',name='Save to bookmarks (2 items)',exact=True).click()
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='saveSelection'&&c.arg.tabIds.includes(1)&&c.arg.tabIds.includes(5)&&!c.arg.name)")
+    assert page.locator('.ws-group-form').count()==0
+    # Independent roots require a name. A Save button click must not lose the
+    # dialog as the input blurs and the asynchronous sidebar refresh runs.
+    page.locator('[data-tab-id="1"] .ws-main').focus();page.keyboard.press('Escape')
+    page.locator('[data-tab-id="1"] .ws-main').click(modifiers=['Meta'])
+    page.locator('[data-tab-id="6"] .ws-main').click(modifiers=['Meta'])
+    page.locator('[data-tab-id="6"] .ws-main').click(button='right')
+    page.get_by_role('menuitem',name='Save to bookmarks (2 items)…',exact=True).click()
+    page.get_by_placeholder('Folder name').fill('Two roots')
+    page.locator('.ws-group-form button[type=submit]').click()
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='saveSelection'&&c.arg.name==='Two roots')")
+    print('PASS: smart bookmarking prompts only for independent roots; no save on already-saved items')
     page.evaluate("()=>{for(let i=0;i<20000;i++)harness.state.root.children.push({id:'big'+i,title:'Large '+i,url:'https://big.example/'+i});harness.emit()}")
     page.wait_for_function("document.querySelector('#workspace-bookmarks')?.classList.contains('ws-virtual')")
     total=page.locator('#workspace-bookmarks').get_attribute('data-row-count')
