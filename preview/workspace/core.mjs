@@ -45,14 +45,16 @@ export function matchingTab(tabs, bookmark, containerId) {
 export function projectTabs(tabs, { shelfVisible = true } = {}) {
   const byId = new Map(tabs.map(t => [t.id, t]))
   const children = new Map(), roots = [], attached = new Map()
+  const hidden = new Set(tabs.filter(t=>!shelfVisible && t.bookmarkId && t.discarded && !t.active).map(t=>t.id))
   for (const tab of tabs) {
     // Protected pages can remain live after the shelf collapses. Keep them
     // reachable in the ordinary tab tree, while the active attachment stays on top.
     if (tab.bookmarkId && (shelfVisible || tab.active)) { attached.set(tab.bookmarkId, tab); continue }
+    if (hidden.has(tab.id)) continue
     let parent = byId.get(tab.parentId)
     const seen = new Set([tab.id])
     while (parent && !seen.has(parent.id)) { seen.add(parent.id); parent = byId.get(parent.parentId) }
-    if (parent || !byId.has(tab.parentId)) roots.push(tab)
+    if (parent || !byId.has(tab.parentId) || hidden.has(tab.parentId)) roots.push(tab)
     else {
       const list = children.get(tab.parentId) ?? []
       list.push(tab); children.set(tab.parentId, list)

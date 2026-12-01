@@ -65,16 +65,16 @@ test('saved bookmark attaches once, survives navigation, and reuses the same tab
   await f.cmd(id,'closeTab',{tabId:initial.id});await f.settle();s=await f.state(id);assert.equal(s.root.children.length,1)
   await f.cmd(id,'openBookmark',{bookmarkId:b.id});await f.settle();s=await f.state(id);assert.equal(s.tabs.length,2);assert.equal(s.tabs.find(t=>t.bookmarkId===b.id).url,b.url)
 })
-test('collapse closes inactive bookmark tabs, retains active and temporary child tabs; switching away closes the retained bookmark',async()=>{
+test('collapse discards inactive bookmark tabs and preserves history, active and child tabs',async()=>{
   const f=await fixture(), id=f.first.id;await f.cmd(id,'toggle');let s=await f.state(id)
   await f.cmd(id,'saveTab',{tabId:s.tabs[0].id});const first=s.tabs[0].id
   const next=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://second.example/',active:true});await f.settle()
   await f.cmd(id,'saveTab',{tabId:next.id});await f.cmd(id,'newTab',{parentId:next.id});await f.settle();s=await f.state(id)
   const child=s.tabs.find(t=>t.parentId===next.id);assert.ok(child)
   await f.cmd(id,'activate',{tabId:next.id});await f.cmd(id,'toggle');await f.settle();s=await f.state(id)
-  assert.equal(s.workspace.bookmarksVisible,false);assert.ok(!s.tabs.some(t=>t.id===first));assert.ok(s.tabs.some(t=>t.id===next.id));assert.ok(s.tabs.some(t=>t.id===child.id));assert.equal(s.root.children.length,2)
-  const p=projectTabs(s.tabs);assert.equal(p.attached.size,1);assert.equal(p.children.get(next.id)[0].id,child.id)
-  await f.cmd(id,'activate',{tabId:child.id});await f.settle();s=await f.state(id);assert.equal(s.tabs.length,1);assert.equal(s.tabs[0].id,child.id);assert.equal(s.root.children.length,2)
+  assert.equal(s.workspace.bookmarksVisible,false);assert.ok(s.tabs.find(t=>t.id===first).discarded);assert.ok(s.tabs.some(t=>t.id===next.id));assert.ok(s.tabs.some(t=>t.id===child.id));assert.equal(s.root.children.length,2)
+  const p=projectTabs(s.tabs,{shelfVisible:false});assert.equal(p.attached.size,1);assert.equal(p.children.get(next.id)[0].id,child.id)
+  await f.cmd(id,'activate',{tabId:child.id});await f.settle();s=await f.state(id);assert.equal(s.tabs.length,3);assert.ok(s.tabs.find(t=>t.id===next.id).discarded);assert.equal(s.tabs.find(t=>t.active).id,child.id);assert.ok(projectTabs(s.tabs,{shelfVisible:false}).roots.some(t=>t.id===child.id));assert.equal(s.root.children.length,2)
 })
 test('restore archived workspace in fresh window with session and bookmark IDs intact',async()=>{
   const f=await fixture(), id=f.first.id;await f.cmd(id,'rename',{name:'Project A'});await f.cmd(id,'toggle');let s=await f.state(id)
@@ -169,7 +169,7 @@ test('bookmark shortcut toggles nested live bookmarks without closing or navigat
   f.api.commands.onCommand.emit('workspace_save_active_tab',t);await f.settle();s=await f.state(id)
   assert.equal(opened,2);assert.equal(s.workspace.bookmarksVisible,false);assert.equal(s.root.children.length,1)
   assert.equal(s.root.children[0].title,'Nested');assert.equal(s.root.children[0].children.length,0)
-  assert.equal(f.nodes.has(bookmarkId),false);assert.equal(s.tabs[0].bookmarkId,null)
+  assert.equal(f.nodes.get(bookmarkId).parentId,f.storage[STORAGE_KEY].deletedFoldersId);assert.equal(s.tabs[0].bookmarkId,null)
   assert.equal(s.tabs[0].id,t.id);assert.equal(s.tabs[0].url,'https://example.org/navigated')
   assert.equal(s.tabs[0].active,true)
   f.api.commands.onCommand.emit('workspace_save_active_tab',t);await f.settle();s=await f.state(id)
@@ -315,7 +315,7 @@ test('collapse also preserves an HTTP bookmark whose live tab has navigated to a
   await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://ordinary.example/',active:true});await f.settle()
   await f.cmd(id,'toggle');await f.settle()
   const s=await f.state(id)
-  assert.ok(s.tabs.some(t=>t.id===a.id));assert.ok(!s.tabs.some(t=>t.id===web.id))
+  assert.ok(s.tabs.some(t=>t.id===a.id));assert.ok(s.tabs.find(t=>t.id===web.id).discarded)
   assert.equal(s.root.children.length,2)
 })
 
@@ -514,7 +514,7 @@ test('undo same-container transfer returns exact tab and bookmark to original fo
   const destId=[...f.wins.keys()].find(x=>x!==id);assert.ok((await f.state(destId)).undoAvailable)
   await f.cmd(destId,'undo');await f.settle()
   assert.equal((await f.api.tabs.get(tab.id)).windowId,id);assert.equal((await f.api.bookmarks.get(folder.children[0].id))[0].parentId,folder.id)
-  assert.equal((await f.state(id)).undoAvailable,false)
+  assert.equal((await f.state(id)).undoAvailable,true) // grouping remains undoable
 })
 test('undo folder promotion returns the original nested folder and attached live tab',async()=>{
   const f=await fixture(), id=f.first.id, tab=(await f.state(id)).tabs[0]
@@ -624,7 +624,7 @@ test('explicit remove-bookmark command preserves the live tab and refuses a stal
 test('failed bookmark deletion preserves the live binding and tab',async()=>{
   const f=await fixture(),id=f.first.id,t=(await f.state(id)).tabs[0]
   await f.cmd(id,'saveActiveTab');await f.settle();const before=await f.state(id)
-  const remove=f.api.bookmarks.remove;f.api.bookmarks.remove=async bid=>{if(bid===before.tabs[0].bookmarkId)throw Error('Write failed');return remove(bid)}
+  const move=f.api.bookmarks.move;f.api.bookmarks.move=async (bid,options)=>{if(bid===before.tabs[0].bookmarkId)throw Error('Write failed');return move(bid,options)}
   await assert.rejects(f.cmd(id,'saveActiveTab'),/Write failed/)
   const after=await f.state(id);assert.deepEqual(after.root,before.root);assert.deepEqual(after.tabs,before.tabs)
 })
@@ -786,7 +786,7 @@ test('folder delete is recoverable with native IDs; live tabs stay open and undo
   await f.cmd(id,'undo');await f.settle();s=await f.state(id)
   assert.equal(s.root.children[0].id,folder.id);assert.equal(s.root.children[0].children.length,2)
   assert.equal(s.tabs[0].bookmarkId,b.id);assert.equal(s.tabs[0].id,t.id);assert.equal(s.tabs[0].url,'https://example.org/changed')
-  assert.ok(s.workspace.expanded.includes(folder.id));assert.equal(s.undoAvailable,false)
+  assert.ok(s.workspace.expanded.includes(folder.id));assert.equal(s.undoAvailable,true) // original grouping remains undoable
 })
 test('undo folder deletion does not overwrite a new bookmark binding',async()=>{
   const f=await fixture(),id=f.first.id,t=(await f.state(id)).tabs[0]
@@ -803,15 +803,16 @@ test('deleted folder survives controller restart as native recovery data',async(
   const controller=createWorkspaceController(f.api,{uuid:()=> 'new-workspace',warn:()=>{}})
   await controller.start();await controller.idle()
   const s=await controller.command(id,'state'),trash=f.storage[STORAGE_KEY].deletedFoldersId
-  assert.equal(s.root.children.length,0);assert.equal(s.undoAvailable,false)
+  assert.equal(s.root.children.length,0);assert.equal(s.undoAvailable,true)
   assert.equal(f.nodes.get(folder.id).parentId,trash);assert.ok(f.nodes.has(folder.children[0].id))
+  await controller.command(id,'undo');assert.equal((await controller.command(id,'state')).root.children[0].id,folder.id)
 })
 test('failed folder deletion leaves original folder and no undo entry',async()=>{
   const f=await fixture(),id=f.first.id,t=(await f.state(id)).tabs[0]
   await f.cmd(id,'groupTabs',{tabIds:[t.id],name:'Keep'});const folder=(await f.state(id)).root.children[0]
   const move=f.api.bookmarks.move;f.api.bookmarks.move=async (bid,arg)=>bid===folder.id?f.api.bookmarks.get(bid).then(([n])=>n):move(bid,arg)
   await assert.rejects(f.cmd(id,'deleteFolder',{folderId:folder.id}),/did not remove/)
-  const s=await f.state(id);assert.equal(s.root.children[0].id,folder.id);assert.equal(s.tabs[0].bookmarkId,folder.children[0].id);assert.equal(s.undoAvailable,false)
+  const s=await f.state(id);assert.equal(s.root.children[0].id,folder.id);assert.equal(s.tabs[0].bookmarkId,folder.children[0].id);assert.equal(s.undoAvailable,true);assert.equal(f.storage[STORAGE_KEY].recoveryLog.at(-1).kind,'bookmarkGroup')
 })
 test('folder grouping rejects cycles and other-workspace IDs before mutation',async()=>{
   const f=await fixture(),id=f.first.id,t=(await f.state(id)).tabs[0]
@@ -830,4 +831,101 @@ test('Markdown mixed selection includes nested folder only once',async()=>{
   await f.cmd(id,'groupTabs',{tabIds:[t.id],name:'Docs'});const folder=(await f.state(id)).root.children[0]
   const text=(await f.cmd(id,'markdown',{bookmarkIds:[folder.id,folder.children[0].id],tabIds:[t.id]})).text
   assert.equal((text.match(/\(<https:\/\/example.org\/>\)/g)??[]).length,1);assert.match(text,/\*\*Docs\*\*/)
+})
+
+
+test('collapse leaves protected or unsaved tabs open and visible when Firefox refuses discard',async()=>{
+  const f=await fixture(),id=f.first.id,t=(await f.state(id)).tabs[0]
+  await f.cmd(id,'saveActiveTab');await f.cmd(id,'newTab');await f.settle()
+  f.api.tabs.discard=async()=>{throw Error('beforeunload')}
+  await f.cmd(id,'toggle');await f.settle();const s=await f.state(id)
+  assert.ok(s.tabs.some(x=>x.id===t.id&&!x.discarded));assert.ok(projectTabs(s.tabs,{shelfVisible:false}).roots.some(x=>x.id===t.id))
+})
+test('backup roundtrip remaps IDs and retains nested bookmarks, tab trees, shared identities and routes',async()=>{
+  const f=await fixture(),id=f.first.id,t=(await f.state(id)).tabs[0]
+  await f.cmd(id,'rename',{name:'Project'});await f.cmd(id,'groupTabs',{tabIds:[t.id],name:'Nested'});await f.cmd(id,'newTab',{parentId:t.id});await f.settle()
+  const child=(await f.state(id)).tabs.find(x=>x.parentId===t.id);await f.api.tabs.update(child.id,{url:'https://child.example/'})
+  await f.cmd(id,'routeDomain',{url:'https://example.org/'});const second=f.addWindow();await f.settle();await f.cmd(second.id,'initialize',{name:'Shared project'});await f.settle()
+  const original=await f.state(id),backup=await f.cmd(id,'exportBackup');const obj=JSON.parse(backup.text)
+  assert.equal(obj.format,'arcbery-workspaces');assert.equal(obj.workspaces.length,2)
+  const result=await f.cmd(id,'importBackup',{text:backup.text});await f.settle();assert.equal(result.count,2)
+  const registry=f.storage[STORAGE_KEY],imported=Object.values(registry.workspaces).filter(w=>!obj.workspaces.some(o=>o.id===w.id))
+  assert.equal(imported.length,2);assert.ok(imported.every(w=>w.status==='closed'))
+  assert.equal(imported[0].containerId,imported[1].containerId);assert.notEqual(imported[0].containerId,f.identity.cookieStoreId)
+  const w=imported.find(x=>x.name.startsWith('Project '));const newRoot=(await f.api.bookmarks.getSubTree(w.folderId))[0]
+  assert.equal(newRoot.children[0].title,'Nested');assert.equal(newRoot.children[0].children[0].url,t.url)
+  assert.notEqual(newRoot.children[0].children[0].id,original.root.children[0].children[0].id)
+  assert.equal(w.snapshot.find(x=>x.id===t.id).bookmarkId,newRoot.children[0].children[0].id)
+  assert.equal(w.snapshot.find(x=>x.id===child.id).parentId,t.id)
+  assert.ok(registry.domainRoutes.some(r=>r.workspaceId===w.id&&r.containerId===w.containerId))
+  assert.equal((await f.state(id)).root.children[0].id,original.root.children[0].id)
+})
+test('invalid backup is rejected before any writes; import failure rolls back native folders',async()=>{
+  const f=await fixture(),id=f.first.id,t=(await f.state(id)).tabs[0]
+  await f.cmd(id,'saveActiveTab');const backup=JSON.parse((await f.cmd(id,'exportBackup')).text),size=f.nodes.size
+  const bad=clone(backup);bad.workspaces[0].root.children.push(clone(bad.workspaces[0].root.children[0]))
+  await assert.rejects(f.cmd(id,'importBackup',{text:JSON.stringify(bad)}),/duplicate/);assert.equal(f.nodes.size,size)
+  const create=f.api.bookmarks.create;f.api.bookmarks.create=async opts=>{if(opts.url===t.url)throw Error('native failure');return create(opts)}
+  await assert.rejects(f.cmd(id,'importBackup',{text:JSON.stringify(backup)}),/native failure/)
+  assert.equal(f.nodes.size,size);assert.equal(Object.keys(f.storage[STORAGE_KEY].workspaces).length,1)
+})
+test('unbookmark, edit, reorder and group undo preserve native IDs; recovery persists after restart',async()=>{
+  const f=await fixture(),id=f.first.id,t=(await f.state(id)).tabs[0]
+  await f.cmd(id,'saveActiveTab');let s=await f.state(id),bid=s.root.children[0].id
+  await f.cmd(id,'removeLiveBookmark',{tabId:t.id});await f.cmd(id,'undo');s=await f.state(id)
+  assert.equal(s.tabs[0].bookmarkId,bid)
+  await f.cmd(id,'editBookmark',{bookmarkId:bid,title:'New title',url:'https://new.example/'});s=await f.state(id)
+  assert.equal(s.tabs[0].url,t.url);assert.equal(s.root.children[0].url,'https://new.example/')
+  await f.cmd(id,'undo');assert.equal((await f.state(id)).root.children[0].url,t.url)
+  await f.cmd(id,'folder',{name:'Target'});s=await f.state(id);const dest=s.root.children.find(x=>!x.url)
+  await f.cmd(id,'moveBookmark',{bookmarkId:bid,parentId:dest.id,index:0});await f.cmd(id,'undo');assert.equal((await f.api.bookmarks.get(bid))[0].parentId,s.root.id)
+  await f.cmd(id,'groupTabs',{tabIds:[t.id],name:'New group'});await f.settle()
+  const restarted=createWorkspaceController(f.api,{uuid:()=> 'unused',warn:()=>{}});await restarted.start();await restarted.command(id,'undo')
+  s=await restarted.command(id,'state');assert.equal(s.root.children.find(x=>x.id===bid).id,bid);assert.equal(s.tabs[0].bookmarkId,bid)
+})
+test('scoped search excludes other workspaces and deduplicates attached bookmark rows',async()=>{
+  const f=await fixture(),id=f.first.id;await f.cmd(id,'saveActiveTab');const second=f.addWindow();await f.settle();await f.cmd(second.id,'initialize',{name:'Other'});await f.settle()
+  await f.api.tabs.update((await f.state(second.id)).tabs[0].id,{url:'https://example.org/secret'});await f.settle()
+  const result=await f.cmd(id,'search',{text:'example.org'});assert.equal(result.length,1);assert.equal(result[0].kind,'tab');assert.equal(result[0].url,'https://example.org/')
+})
+
+test('state delta omits unchanged bookmark tree and reports identity mismatches',async()=>{
+  const f=await fixture(),id=f.first.id;const before=await f.state(id)
+  const unchanged=await f.cmd(id,'state',{knownTreeRevision:before.treeRevision})
+  assert.equal(unchanged.root,undefined);assert.equal(unchanged.treeRevision,before.treeRevision)
+  await f.api.tabs.create({windowId:id,cookieStoreId:'firefox-default',url:'https://other-identity.example/',active:true});await f.settle()
+  assert.equal((await f.state(id)).identityMismatchCount,1)
+  await f.cmd(id,'folder',{name:'Changed'});const updated=await f.cmd(id,'state',{knownTreeRevision:before.treeRevision})
+  assert.ok(updated.root);assert.notEqual(updated.treeRevision,before.treeRevision)
+})
+test('URL fallback preserves protected pages in recovery bookmarks instead of blocking workspace restore',async()=>{
+  const f=await fixture(),id=f.first.id,original=await f.state(id)
+  await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'about:debugging',active:true});await f.settle()
+  await f.cmd(id,'closeWorkspace');await f.settle();const fresh=f.addWindow();await f.settle()
+  await f.cmd(fresh.id,'restore',{workspaceId:original.workspace.id});await f.settle();const s=await f.state(fresh.id)
+  assert.ok(s.tabs.some(t=>t.url==='https://example.org/'));assert.ok(s.workspace.restoreNotice)
+  assert.equal(s.root.children.find(n=>n.title==='Recovered browser pages').children[0].url,'about:debugging')
+  await f.cmd(fresh.id,'dismissRestoreNotice');assert.equal((await f.state(fresh.id)).workspace.restoreNotice,undefined)
+})
+test('explicit workspace close prefers a recorded native window session and verifies the restored workspace marker',async()=>{
+  const f=await fixture(),id=f.first.id,original=await f.state(id),wsid=original.workspace.id
+  await f.cmd(id,'saveActiveTab');await f.cmd(id,'newTab',{parentId:original.tabs[0].id});await f.settle()
+  const before=await f.state(id),child=before.tabs.find(t=>t.parentId===original.tabs[0].id)
+  await f.api.tabs.update(child.id,{url:'https://child.example/'});await f.settle()
+  const nativeRemove=f.api.windows.remove,nativeRecent=f.api.sessions.getRecentlyClosed,nativeRestore=f.api.sessions.restore
+  let recorded=null,restoredId,restoredCalls=0,bindings
+  f.api.windows.remove=async wid=>{if(wid===id){const tabs=await f.api.tabs.query({windowId:wid});bindings=new Map(tabs.map(t=>[t.id,clone(f.sessionTabs.get(t.id)??{})]));recorded={window:{id:wid,type:'normal',incognito:false,sessionId:'native-window-session',tabs}}}return nativeRemove(wid)}
+  f.api.sessions.getRecentlyClosed=async()=>[...(recorded?[clone(recorded)]:[]),...await nativeRecent()]
+  f.api.sessions.restore=async sid=>{
+    if(sid!=='native-window-session')return nativeRestore(sid)
+    restoredCalls++;const tabs=recorded.window.tabs;recorded=null
+    const restored=f.addWindow({emit:false,storedId:wsid,cookieStoreId:tabs[0].cookieStoreId,url:tabs[0].url});restoredId=restored.id
+    const first=(await f.api.tabs.query({windowId:restored.id}))[0];f.sessionTabs.set(first.id,bindings.get(tabs[0].id));
+    for(const t of tabs.slice(1)){const next=await f.api.tabs.create({windowId:restored.id,cookieStoreId:t.cookieStoreId,url:t.url,active:t.active});f.sessionTabs.set(next.id,bindings.get(t.id))}
+    return {window:restored}
+  }
+  await f.cmd(id,'closeWorkspace');await f.settle();assert.equal(f.storage[STORAGE_KEY].workspaces[wsid].nativeSessionId,'native-window-session')
+  const fresh=f.addWindow();await f.settle();await f.cmd(fresh.id,'restore',{workspaceId:wsid});await f.settle()
+  assert.equal(restoredCalls,1);assert.ok(!f.wins.has(fresh.id));const s=await f.state(restoredId)
+  assert.equal(s.workspace.id,wsid);assert.equal(s.tabs.length,2);assert.equal(s.tabs.find(t=>t.url==='https://child.example/').parentId,s.tabs.find(t=>t.bookmarkId).id)
 })
