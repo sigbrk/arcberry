@@ -145,3 +145,8 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 /* Folder deletion uses the same reserved hover target as tab closure. */
 #workspace-shell .ws-folder-delete:hover { color: light-dark(#a62e19,#ffb6a6); }
 #workspace-shell .ws-undo-toast { margin-inline-start:auto; color:var(--ws-muted); font-size:12px; padding:3px 6px; }
+
+/* Avoid painting offscreen rows; bound initial large bookmark trees. */
+.ws-tree-row { content-visibility: auto; contain-intrinsic-size: auto 34px; }
+#workspace-shell .ws-inline-edit { min-width:0; flex:1; font:inherit; color:inherit; background:var(--ws-bg); border:1px solid #719be9; border-radius:4px; padding:4px; }
+#workspace-shell .ws-more { color:var(--ws-muted); padding:8px; width:100%; }

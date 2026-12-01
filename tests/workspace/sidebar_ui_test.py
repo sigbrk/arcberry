@@ -44,7 +44,7 @@ const listeners = [], calls = [];
 const emit = () => listeners.forEach(fn=>fn({workspaceChanged:true,windowId:1}));
 const toggle = () => {
   state.workspace.bookmarksVisible = !state.workspace.bookmarksVisible;
-  if (!state.workspace.bookmarksVisible) state.tabs=state.tabs.filter(t=>!t.bookmarkId||t.active||t.url.startsWith('about:'));
+  if (!state.workspace.bookmarksVisible) state.tabs.forEach(t=>{if(t.bookmarkId&&!t.active&&!t.url.startsWith('about:'))t.discarded=true});
 };
 window.harness = {calls, state, toggle:()=>{toggle();emit()}, emit, clipboard:''};
 Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{harness.clipboard=text}}});
@@ -55,10 +55,12 @@ const browser = {
     sendMessage:async m=>{
       if(m.workspaceAction==='state')return structuredClone(state);
       calls.push(structuredClone(m));
+      if(m.workspaceAction==='exportBackup')return {text:JSON.stringify({format:'arcbery-workspaces',version:1})};
+      if(m.workspaceAction==='importBackup')return {count:2};
       if(m.workspaceAction==='markdown')return {text:'- [Docs](<https://docs.example/>)'};
       if(m.workspaceAction==='unloadPolicy')state.workspace.unloadMinutes=m.arg.minutes;
       if(m.workspaceAction==='toggle')toggle();
-      if(m.workspaceAction==='activate')state.tabs.forEach(t=>t.active=t.id===m.arg.tabId);
+      if(m.workspaceAction==='activate')state.tabs.forEach(t=>{t.active=t.id===m.arg.tabId;if(t.active)t.discarded=false});
       if(m.workspaceAction==='expand'){const id=m.arg.bookmarkId, list=state.workspace.expanded;state.workspace.expanded=list.includes(id)?list.filter(x=>x!==id):[...list,id]}
       if(m.workspaceAction==='foldTab'){const t=state.tabs.find(t=>t.id===m.arg.tabId);t.folded=!t.folded}
       emit();return true;
@@ -163,7 +165,7 @@ with sync_playwright() as p:
     assert live.locator('.ws-tab-close').evaluate('(e)=>getComputedStyle(e).opacity') == '1'
     live.locator('.ws-tab-close').click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='closeTab'&&c.arg.tabId===3)")
-    assert page.locator('[data-bookmark-id="b3"] .ws-tab-close').count() == 0
+    assert page.locator('[data-bookmark-id="b3"] .ws-tab-close').count() == 1
     print('PASS: hover-only close buttons on ordinary and live bookmark tabs, no row reflow')
     page.locator('.ws-bookmark .ws-main').filter(has_text='Docs').click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='activate')")
@@ -210,7 +212,7 @@ with sync_playwright() as p:
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='transfer'&&c.arg.bookmarkId==='b3')")
     print('PASS: unopened bookmark transfer')
     # Synthetic data transfer mimics a drag starting on a draggable folder title.
-    page.evaluate("""()=>{const src=document.querySelector('[data-bookmark-id=\"nested\"] .ws-main'), target=document.querySelector('[data-bookmark-id=\"folder\"]');const dt=new DataTransfer();for(const [el,type] of [[src,'dragstart'],[target,'dragenter'],[target,'dragover'],[target,'drop'],[src,'dragend']])el.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer:dt}));}""")
+    page.evaluate("""()=>{const src=document.querySelector('[data-bookmark-id=\"nested\"] .ws-main'), target=document.querySelector('[data-bookmark-id=\"folder\"]');const dt=new DataTransfer();for(const [el,type] of [[src,'dragstart'],[target,'dragenter'],[target,'dragover'],[target,'drop'],[src,'dragend']])el.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer:dt,clientY:target.getBoundingClientRect().top+target.getBoundingClientRect().height/2}));}""")
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='moveBookmark'&&c.arg.bookmarkId==='nested'&&c.arg.parentId==='folder')")
     print('PASS: folder-to-folder drag target')
     page.locator('[data-bookmark-id="b2"] .ws-main').click(button='right')
@@ -323,5 +325,33 @@ with sync_playwright() as p:
     page.wait_for_function("document.querySelector('[data-tab-id=\"2\"] .ws-identity-mismatch')!==null")
     assert 'Work' in page.locator('[data-tab-id="2"] .ws-identity-mismatch').get_attribute('title')
     print('PASS: preserved management page displays its actual identity')
+    # File picker and explicit import confirmation, no overwrite-on-selection.
+    page.locator('.ws-identity').click(button='right')
+    page.get_by_role('menuitem',name='Backup / import…').click()
+    page.get_by_role('button',name='Export workspace backup').wait_for()
+    with page.expect_download() as download:
+        page.get_by_role('button',name='Export workspace backup').click()
+    assert download.value.suggested_filename.startswith('arcbery-backup-')
+    page.get_by_label('Choose Arcbery backup').set_input_files({'name':'test-backup.json','mimeType':'application/json','buffer':b'{"format":"arcbery-workspaces","version":1}'})
+    page.get_by_role('button',name='Confirm import').wait_for()
+    assert not page.evaluate("harness.calls.some(c=>c.workspaceAction==='importBackup')")
+    page.get_by_role('button',name='Confirm import').click()
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='importBackup')")
+    page.get_by_text('Imported 2 workspaces.',exact=False).wait_for()
+    print('PASS: backup download and confirmed import from a local file')
+    page.locator('[data-bookmark-id="b3"] .ws-main').click(button='right')
+    page.get_by_role('menuitem',name='Rename…',exact=True).click()
+    editor=page.get_by_label('Rename bookmark');editor.fill('Changed title');editor.press('Enter')
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='editBookmark'&&c.arg.title==='Changed title')")
+    page.locator('[data-bookmark-id="b3"] .ws-main').click(button='right')
+    page.get_by_role('menuitem',name='Edit saved URL…').click()
+    editor=page.get_by_label('Edit bookmark URL');editor.fill('https://changed.example/');editor.press('Enter')
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='editBookmark'&&c.arg.url==='https://changed.example/')")
+    print('PASS: inline bookmark title and saved-URL editing')
+    page.evaluate("()=>{for(let i=0;i<1200;i++)harness.state.root.children.push({id:'big'+i,title:'Large '+i,url:'https://big.example/'+i});harness.emit()}")
+    more=page.get_by_role('button',name='Render next 400 bookmark rows');more.wait_for()
+    assert page.locator('#workspace-bookmarks .ws-bookmark').count()==400
+    more.click();page.wait_for_function("document.querySelectorAll('#workspace-bookmarks .ws-bookmark').length===800")
+    print('PASS: large bookmark trees render in bounded 400-row batches')
     assert not errors,errors
     browser.close()
