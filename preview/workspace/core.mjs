@@ -89,3 +89,30 @@ export function markdownLinks(node) {
 
 // Scope local favicon caches to both site origin and container identity.
 export function faviconOrigin(url) {try{const u=new URL(url);return ['http:','https:'].includes(u.protocol)?u.origin:null}catch{return null}}
+
+// Profile-wide appearance preferences, shared by the renderer and persistence.
+export const appearanceDefaults = Object.freeze({fontSize:15,rowHeight:36,indent:17,folderColor:'default',treeLines:true})
+export function normalizeAppearance(value={}) {
+  const number=(key,min,max)=>Number.isInteger(value?.[key])&&value[key]>=min&&value[key]<=max?value[key]:appearanceDefaults[key]
+  const fontSize=number('fontSize',12,22)
+  return {fontSize,rowHeight:Math.max(fontSize+12,number('rowHeight',28,52)),indent:number('indent',10,30),
+    folderColor:/^#[0-9a-f]{6}$/i.test(value?.folderColor??'')?value.folderColor:'default',treeLines:value?.treeLines!==false}
+}
+// Paste one URL per line or Markdown links/bullets. Reject unexpected text
+// instead of silently dropping it. No network lookup or tab creation.
+export function parseLinkImport(text) {
+  if(typeof text!=='string'||text.length>2*1024*1024)throw Error('Paste at most 2 MB of links.')
+  const result=[], invalid=[]
+  for(const [i,raw] of text.split(/\r?\n/).entries()) {
+    const line=raw.trim().replace(/^(?:[-*+]\s+|\d+[.)]\s+)/,'').trim();if(!line)continue
+    const md=/^\[((?:\\.|[^\]\\])*)\]\((?:<([^>]+)>|(.+))\)$/.exec(line)
+    const url=(md?(md[2]??md[3]):line.replace(/^<(.+)>$/,'$1')).trim()
+    let parsed;try{parsed=new URL(url)}catch{}
+    if(!parsed||!['http:','https:'].includes(parsed.protocol)||/\s|[\u0000-\u001f]/.test(url)){invalid.push(i+1);continue}
+    result.push({url,title:md?md[1].replace(/\\(.)/g,'$1')||url:url})
+    if(result.length>20000)throw Error('Paste at most 20,000 links at once.')
+  }
+  if(invalid.length)throw Error(`Invalid HTTP(S) link on line(s) ${invalid.slice(0,10).join(', ')}${invalid.length>10?'…':''}. No bookmarks added.`)
+  if(!result.length)throw Error('Paste at least one link.')
+  return result
+}

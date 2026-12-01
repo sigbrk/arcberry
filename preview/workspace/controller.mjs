@@ -1,7 +1,7 @@
 import { backupPaths, dayNumber, weekNumber, writeBackup } from './auto-backup.mjs'
-import { BACKUP_FORMAT, portableTree, validateBackup } from './backup.mjs'
+import { BACKUP_FORMAT, portableTree, sealBackup, verifyBackup, verifyImportedTree } from './backup.mjs'
 import { DEFAULT_CONTAINER, WINDOW_KEY, TAB_KEY, TREE_KEY, STORAGE_KEY, isBlank, isManagedWindow,
-  flattenBookmarks, validBinding, collapsedClosures, matchingTab, canAutoReopen, untitledWorkspaceNumber, domainOf, markdownLinks, inSplitView, isManagementPage, matchesIdentity, faviconOrigin } from './core.mjs'
+  flattenBookmarks, validBinding, collapsedClosures, matchingTab, canAutoReopen, untitledWorkspaceNumber, domainOf, markdownLinks, inSplitView, isManagementPage, matchesIdentity, faviconOrigin, normalizeAppearance, parseLinkImport } from './core.mjs'
 
 // A single background writer serializes events and commands across all windows.
 export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(), warn = console.warn } = {}) {
@@ -76,6 +76,22 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     if(await bindingOf(live.id) || await api.sessions.getTabValue(live.id,TREE_KEY).catch(()=>null) || await api.sessions.getTabValue(live.id,'data').catch(()=>null)) return
     const index=await firstOrdinaryIndex(live.windowId)
     if(live.index!==index) await api.tabs.move(live.id,{windowId:live.windowId,index}).catch(warn)
+  }
+  // Write-ahead recovery records live independently of normal session metadata.
+  // An interrupted multi-API operation is never replayed using stale native IDs.
+  // Retain validated pre-operation data and import input for non-destructive recovery.
+  const journalKey='arcbery.transactions.v1';let transactions=[]
+  const persistTransactions=()=>api.storage.local.set({[journalKey]:transactions})
+  async function transaction(kind, operation, input=null, scope=null) {
+    if(transactions.length>=8)throw Error('Review interrupted operations in Backup / import before starting another bulk operation.')
+    const {text}=await exportBackup(scope), record={id:crypto.randomUUID(),kind,startedAt:Date.now(),phase:'prepared',backup:text,...(input?{input}:{})}
+    transactions.push(record)
+    try{await persistTransactions()}catch(err){transactions.pop();throw err}
+    try{
+      const result=await operation(record);await save()
+      // Persist committed before pruning, so a crash during pruning is harmless.
+      record.phase='committed';await persistTransactions();transactions=transactions.filter(t=>t!==record);await persistTransactions().catch(warn);notifyRegistry();return result
+    }catch(err){record.phase='interrupted';record.error=String(err.message??err).slice(0,500);if(!transactions.includes(record))transactions.push(record);await persistTransactions().catch(warn);notifyRegistry();throw err}
   }
   const setupUrl = api.runtime.getURL('workspace/setup.html')
   const emptyUrl = url => isBlank(url) || url === setupUrl
@@ -435,6 +451,33 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       for(const bid of additions){const n=await getNode(bid);if(n)added.push({id:bid,parentId:n.parentId,title:n.title,url:n.url})}
       pushUndo({kind:'bookmarkGroup',source:ws.id,moves,added})
     }
+  }
+  async function bulkImport(ws,parentId,links) {
+    const {nodes}=await treeFor(ws),parent=nodes.get(parentId??ws.folderId)
+    if(!parent||parent.url||parent.type==='separator')throw Error('Choose a bookmark folder.')
+    const seen=new Set((parent.children??[]).filter(n=>n.url).map(n=>n.url)),added=[];let skipped=0
+    try{for(const link of links){if(seen.has(link.url)){skipped++;continue}const n=await api.bookmarks.create({parentId:parent.id,...link});added.push({id:n.id,parentId:n.parentId,title:n.title,url:n.url});seen.add(link.url)}}
+    catch(err){for(const n of added.reverse())await api.bookmarks.remove(n.id).catch(warn);trees.delete(ws.id);throw err}
+    if(added.length)pushUndo({kind:'bookmarkGroup',source:ws.id,moves:[],added})
+    ws.bookmarksVisible=true;ws.fresh=false;ws.expanded=[...new Set([...ws.expanded,parent.id])];trees.delete(ws.id);return {added:added.length,skipped}
+  }
+  async function saveBranch(id,ws,arg) {
+    const tabs=await tabsFor(id,ws),byId=new Map(tabs.map(t=>[t.id,t])),children=new Map(),{nodes}=await treeFor(ws)
+    const start=byId.get(arg.tabId),parent=nodes.get(arg.parentId??ws.folderId)
+    if(!start||!parent||parent.url||parent.type==='separator')throw Error('Choose a tab branch and bookmark folder.')
+    for(const t of tabs){if(!children.has(t.parentId))children.set(t.parentId,[]);children.get(t.parentId).push(t)}
+    const seen=new Set();function plan(t){if(seen.has(t.id)||!matchesIdentity(t,ws.containerId)||emptyUrl(t.url))throw Error('Branch contains cyclic, blank, or mismatched-identity tabs.');seen.add(t.id);return {t,children:(children.get(t.id)??[]).map(plan)}}
+    const branch=plan(start),undo=[],moves=[],added=[]
+    const create=async options=>{const n=await api.bookmarks.create(options);undo.push(()=>api.bookmarks.remove(n.id));added.push({id:n.id,parentId:n.parentId,title:n.title,url:n.url});return n}
+    const attach=async (item,dest)=>{const {t,children}=item;let b=nodes.get(t.bookmarkId)
+      if(children.length){const folder=await create({parentId:dest,title:b?.title||t.title||t.url});dest=folder.id}
+      if(b){if(b.parentId!==dest){const previous={parentId:b.parentId,...(Number.isInteger(b.index)?{index:b.index}:{})};undo.push(()=>api.bookmarks.move(b.id,previous));await api.bookmarks.move(b.id,{parentId:dest});if((await api.bookmarks.get(b.id))[0]?.parentId!==dest)throw Error('Bookmark move failed.');moves.push({id:b.id,previous,afterParent:dest})}}
+      else b=await create({parentId:dest,title:t.title||t.url,url:t.url})
+      await setBinding(t.id,{workspaceId:ws.id,bookmarkId:b.id},undo)
+      for(const child of children)await attach(child,dest)
+    }
+    try{await attach(branch,parent.id)}catch(err){await rollbackChanges(undo);throw err}
+    if(moves.length||added.length)pushUndo({kind:'bookmarkGroup',source:ws.id,moves,added});ws.bookmarksVisible=true;ws.fresh=false;ws.expanded=[...new Set([...ws.expanded,parent.id,...added.filter(n=>!n.url).map(n=>n.id)])];trees.delete(ws.id)
   }
   async function recoveryFolder() {
     let trash = registry.deletedFoldersId ? await getNode(registry.deletedFoldersId) : null
@@ -1020,7 +1063,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   async function undoLast(id, ws) {
     const entry = lastUndo(ws)
     if(!entry) throw Error('No Arcbery action to undo. Firefox’s native Undo Close Tab also remains available.')
-    if(entry.kind==='transfer') await undoTransfer(entry)
+    if(entry.kind==='transfer') await transaction('undo transfer',()=>undoTransfer(entry),null,[entry.source,entry.dest])
     else {
       if(entry.kind==='deleteFolder'||entry.kind==='deleteBookmark') await undoFolderDeletion(ws,entry)
       else if(['bookmarkEdit','bookmarkMove','bookmarkGroup'].includes(entry.kind)) await undoBookmarkChange(ws,entry)
@@ -1084,20 +1127,22 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const target = rules[0]?.workspaceId
     if(target && target!==ws.id) await transfer(tab.windowId,ws,{workspaceId:target,tabIds:[tab.id]},null,true)
   }
-  async function exportBackup() {
-    for(const id of windows.keys()) await capture(id)
+  async function exportBackup(scope=null) {
+    for(const id of windows.keys()) if(!scope||scope.includes(current(id)?.id)) await capture(id)
     const identities = (await api.contextualIdentities.query({})).map(i=>({id:i.cookieStoreId,name:i.name,color:i.color,icon:i.icon}))
     const workspaces=[]
     for(const ws of Object.values(registry.workspaces)) {
+      if(scope&&!scope.includes(ws.id))continue
       const {root,nodes}=await treeFor(ws)
       const tabs=(ws.snapshot??[]).filter(t=>!emptyUrl(t.url)||t.pendingUrl&&!emptyUrl(t.pendingUrl)).map(t=>({...t,url:emptyUrl(t.url)&&t.pendingUrl?t.pendingUrl:t.url,bookmarkId:nodes.has(t.bookmarkId)?t.bookmarkId:null}))
       for(const cid of [ws.containerId,...tabs.map(t=>t.cookieStoreId)].filter(Boolean)) {
         if(cid!==DEFAULT_CONTAINER&&!identities.some(i=>i.id===cid))identities.push({id:cid,name:'Missing identity '+cid,color:'blue',icon:'fingerprint'})
       }
-      workspaces.push({id:ws.id,name:ws.name,containerId:ws.containerId,status:ws.status,bookmarksVisible:!!ws.bookmarksVisible,expanded:(ws.expanded??[]).filter(bid=>nodes.has(bid)),unloadMinutes:ws.unloadMinutes??0,tabs,root:portableTree(root)})
+      const ids=new Set(tabs.map(t=>t.id));for(const t of tabs)if(!ids.has(t.parentId))t.parentId=null
+      workspaces.push({id:ws.id,name:ws.name,containerId:ws.containerId,status:ws.status,bookmarksVisible:!!ws.bookmarksVisible,expanded:(ws.expanded??[]).filter(bid=>nodes.get(bid)&&!nodes.get(bid).url&&nodes.get(bid).type!=='separator'),unloadMinutes:ws.unloadMinutes??0,folderColors:Object.fromEntries(Object.entries(registry.folderColors??{}).filter(([id])=>nodes.get(id)&&!nodes.get(id).url&&nodes.get(id).type!=='separator')),tabs,root:portableTree(root)})
     }
     const trash=registry.deletedFoldersId&&await getNode(registry.deletedFoldersId)
-    return {text:JSON.stringify({format:BACKUP_FORMAT,version:1,createdAt:new Date().toISOString(),identities,workspaces,routes:registry.domainRoutes??[],...(trash?{trash:portableTree((await api.bookmarks.getSubTree(trash.id))[0])}:{})},null,2)}
+    return {text:await sealBackup({format:BACKUP_FORMAT,version:1,createdAt:new Date().toISOString(),identities,workspaces,routes:(registry.domainRoutes??[]).filter(r=>!scope||scope.includes(r.workspaceId)),...(!scope&&trash?{trash:portableTree((await api.bookmarks.getSubTree(trash.id))[0])}:{})})}
   }
   let scheduledBackupRunning=false
   async function prepareBackup(kind,force,now) {
@@ -1107,7 +1152,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     if(!force&&kind==='scheduled'&&settings.lastDaily&&dayNumber(settings.lastDaily)===dayNumber(now))return null
     const {text}=await exportBackup(), data=JSON.parse(text)
     if(!data.workspaces.length)return null
-    delete data.createdAt
+    delete data.createdAt;delete data.integrity
     const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(data))))).map(x=>x.toString(16).padStart(2,'0')).join('')
     if(!force&&kind==='scheduled'&&settings.digest===digest&&settings.lastWeekly&&weekNumber(settings.lastWeekly)===weekNumber(now))return null
     const namespace=registry.backupNamespace??=crypto.randomUUID()
@@ -1146,16 +1191,16 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     }catch(err){await enqueue(()=>finishBackup(null,err)).catch(warn)}
     finally{scheduledBackupRunning=false}
   }
-  async function importBackup(input) {
+  async function importBackup(input,record=null) {
     // Fully validate before mutation. Always merge as new closed workspaces,
     // never overwrite existing folders, tabs, identities or cookies.
-    const backup=validateBackup(input), createdRoots=[], createdIds=[], idMap=new Map([[DEFAULT_CONTAINER,DEFAULT_CONTAINER]]), workspaceMap=new Map()
+    const backup=await verifyBackup(input), createdRoots=[], createdIds=[], idMap=new Map([[DEFAULT_CONTAINER,DEFAULT_CONTAINER]]), workspaceMap=new Map()
     const rootId=await rootFolder()
     const names=new Set(Object.values(registry.workspaces).map(w=>w.name))
     const used=new Set(backup.workspaces.flatMap(w=>[w.containerId,...w.tabs.map(t=>t.cookieStoreId)]))
     const previousRoutes=registry.domainRoutes??[]
     const previousTrash=registry.deletedFoldersId
-    const createdIdentities=[]
+    const createdIdentities=[];const previousFolderColors={...registry.folderColors}
     const colors=new Set(['blue','turquoise','green','yellow','orange','red','pink','purple','toolbar']), icons=new Set(['fingerprint','briefcase','dollar','cart','circle','gift','vacation','food','fruit','pet','tree','chill','fence'])
     const copyChildren=async (node,parent,map)=>{
       for(const child of node.children??[]) {
@@ -1167,17 +1212,23 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       for(const i of backup.identities.filter(i=>used.has(i.id))) {
         const identity=await api.contextualIdentities.create({name:i.name+' (imported)',color:colors.has(i.color)?i.color:'blue',icon:icons.has(i.icon)?i.icon:'fingerprint'})
         idMap.set(i.id,identity.cookieStoreId);createdIdentities.push(identity.cookieStoreId)
+        if(record){record.createdIdentities=[...createdIdentities];await persistTransactions()}
       }
       for(const w of backup.workspaces) {
         let name=w.name,n=1;while(names.has(name))name=`${w.name} (imported ${n++})`;names.add(name)
         const id=uuid(),folder=await api.bookmarks.create({parentId:rootId,title:name});createdRoots.push(folder.id)
+        if(record){record.createdRoots=[...createdRoots];await persistTransactions()}
         const map=new Map([[w.root.id,folder.id]]);await copyChildren(w.root,folder.id,map)
+        verifyImportedTree(w.root,(await api.bookmarks.getSubTree(folder.id))[0],map)
         const ws={id,name,containerId:idMap.get(w.containerId),folderId:folder.id,status:w.status==='archived'?'archived':'closed',fresh:false,bookmarksVisible:!!w.bookmarksVisible,expanded:(w.expanded??[]).map(x=>map.get(x)).filter(Boolean),unloadMinutes:[0,15,30,60,120].includes(w.unloadMinutes)?w.unloadMinutes:0,snapshot:w.tabs.map(t=>({id:t.id,index:Number.isInteger(t.index)?t.index:0,title:t.title??'',url:t.url,active:!!t.active,pinned:!!t.pinned,protected:!!t.protected,muted:!!t.muted,discarded:!!t.discarded,folded:!!t.folded,parentId:Number.isInteger(t.parentId)?t.parentId:null,cookieStoreId:idMap.get(t.cookieStoreId??w.containerId),bookmarkId:map.get(t.bookmarkId)??null})),updated:Date.now()}
         registry.workspaces[id]=ws;createdIds.push(id);workspaceMap.set(w.id,id)
+        for(const [oldId,color] of Object.entries(w.folderColors??{})){if(map.has(oldId))(registry.folderColors??={})[map.get(oldId)]=color}
+        // Publish only fully verified workspaces; a crash cannot expose a partial tree as complete.
+        await save();if(record){record.completedWorkspaces=createdIds.length;await persistTransactions()}
       }
       if(backup.trash?.children?.length) {
         const trash=await recoveryFolder();const imported=await api.bookmarks.create({parentId:trash.id,title:'Imported recovery items'});createdRoots.push(imported.id)
-        await copyChildren(backup.trash,imported.id,new Map())
+        const map=new Map([[backup.trash.id,imported.id]]);await copyChildren(backup.trash,imported.id,map);verifyImportedTree(backup.trash,(await api.bookmarks.getSubTree(imported.id))[0],map)
       }
       // Do not override existing domain routing rules.
       registry.domainRoutes=[...previousRoutes]
@@ -1189,7 +1240,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       await save();notifyRegistry();return {count:createdIds.length}
     } catch(err) {
       for(const id of createdIds)forgetWorkspace(registry.workspaces[id])
-      registry.domainRoutes=previousRoutes
+      registry.domainRoutes=previousRoutes;registry.folderColors=previousFolderColors
       for(const id of createdRoots.reverse())await api.bookmarks.removeTree(id).catch(warn)
       // Remove only identities created by this import, never existing ones.
       if(api.contextualIdentities.remove)for(const cid of createdIdentities)await api.contextualIdentities.remove(cid).catch(warn)
@@ -1200,10 +1251,11 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   async function scopedSearch(id,ws,text) {
     const query=String(text??'').trim().toLowerCase();if(!query)return []
     const {nodes}=await treeFor(ws),tabs=await tabsFor(id,ws),results=[]
-    const match=(title,url)=>query.split(/\s+/).every(q=>`${title??''} ${url??''}`.toLowerCase().includes(q))
-    for(const t of tabs)if(!emptyUrl(t.url)&&match(t.title,t.url))results.push({kind:'tab',id:t.id,title:t.title,url:t.url})
-    const attached=new Set(tabs.map(t=>t.bookmarkId)),openUrls=new Set(tabs.filter(t=>matchesIdentity(t,ws.containerId)).map(t=>t.url))
-    for(const b of nodes.values())if(b.url&&!attached.has(b.id)&&!openUrls.has(b.url)&&match(b.title,b.url))results.push({kind:'bookmark',id:b.id,title:b.title,url:b.url})
+    const paths=new Map(), visit=(n,path)=>{paths.set(n.id,path);for(const c of n.children??[])visit(c,n.id===ws.folderId?path:[...path,n.title??''])};visit(nodes.get(ws.folderId),[])
+    const terms=query.split(/\s+/),match=(title,url,path)=>terms.every(q=>`${title??''} ${url??''} ${(path??[]).join(' / ')}`.toLowerCase().includes(q))
+    for(const t of tabs){const path=paths.get(t.bookmarkId);if(!emptyUrl(t.url)&&match(t.title,t.url,path))results.push({kind:'tab',id:t.id,title:t.title,url:t.url,path:path?.join(' / ')})}
+    const attached=new Set(tabs.map(t=>t.bookmarkId)),openUrls=new Set(results.filter(r=>r.kind==='tab'&&tabs.some(t=>t.id===r.id&&matchesIdentity(t,ws.containerId))).map(t=>t.url))
+    for(const b of nodes.values()){const path=paths.get(b.id);if(b.url&&!attached.has(b.id)&&!openUrls.has(b.url)&&match(b.title,b.url,path))results.push({kind:'bookmark',id:b.id,title:b.title,url:b.url,path:path?.join(' / ')})}
     return results.slice(0,12)
   }
   async function state(id, knownTreeRevision, knownFaviconRevision) {
@@ -1212,7 +1264,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const [{ root, nodes, revision }, tabs, identities] = await Promise.all([treeFor(ws), tabsFor(id, ws), api.contextualIdentities.query({})])
     const {snapshot,...workspace}=ws
     const iconRevision=`${ws.containerId}:${faviconRevision}`
-    return { workspace, ...(knownTreeRevision===revision?{}:{root}), treeRevision:revision, tabs, identities, identityMismatchCount:tabs.filter(t=>!matchesIdentity(t,ws.containerId)).length, loadedBudget:loadedBudget(), automaticUnloadingPaused:!!registry.automaticUnloadingPaused, autoBackup:{enabled:true,...registry.autoBackup}, faviconRevision:iconRevision, ...(knownTreeRevision===revision&&knownFaviconRevision===iconRevision?{}:{favicons:bookmarkIcons(ws,nodes)}), undoAvailable: !!lastUndo(ws), domainRoutes: registry.domainRoutes ?? [],
+    return { workspace, ...(knownTreeRevision===revision?{}:{root}), treeRevision:revision, tabs, identities, identityMismatchCount:tabs.filter(t=>!matchesIdentity(t,ws.containerId)).length, loadedBudget:loadedBudget(), automaticUnloadingPaused:!!registry.automaticUnloadingPaused, autoBackup:{enabled:true,...registry.autoBackup}, appearance:normalizeAppearance(registry.appearance), folderColors:Object.fromEntries(Object.entries(registry.folderColors??{}).filter(([id])=>nodes.has(id))), transactions:transactions.filter(t=>t.phase!=='committed').map(({id,kind,startedAt,phase,error,input,createdRoots,completedWorkspaces})=>({id,kind,startedAt,phase,error,hasInput:!!input,createdRoots,completedWorkspaces})), faviconRevision:iconRevision, ...(knownTreeRevision===revision&&knownFaviconRevision===iconRevision?{}:{favicons:bookmarkIcons(ws,nodes)}), undoAvailable: !!lastUndo(ws), domainRoutes: registry.domainRoutes ?? [],
       workspaces: Object.values(registry.workspaces).filter(w => w.id !== ws.id).map(w => ({
         id: w.id, name: w.name, status: [...windows.values()].includes(w.id) ? 'open' : (w.status === 'archived' ? 'archived' : 'closed'), containerId: w.containerId, updated: w.updated })) }
   }
@@ -1232,7 +1284,15 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       case 'exportBackup': return exportBackup()
       case 'autoBackupPolicy': registry.autoBackup={...(registry.autoBackup??{}),enabled:arg.enabled===true};await save();notifyRegistry();return true
       case 'autoBackupNow': return automaticBackup('scheduled',true)
-      case 'importBackup': return importBackup(arg.text)
+      case 'importBackup': {await verifyBackup(arg.text);return transaction('import',record=>importBackup(arg.text,record),arg.text)}
+      case 'verifyBackup': {const b=await verifyBackup(arg.text);return {count:b.workspaces.length,checksummed:!!b.integrity}}
+      case 'transactionBackup': {const t=transactions.find(t=>t.id===arg.id);if(!t)throw Error('Recovery record not found.');return {text:arg.input?t.input:t.backup}}
+      case 'dismissTransaction': {if(arg.confirmed!==true)throw Error('Confirm recovery record removal.');transactions=transactions.filter(t=>t.id!==arg.id);await persistTransactions();notifyRegistry();return true}
+      case 'appearance': registry.appearance=normalizeAppearance(arg);await save();notifyRegistry();return true
+      case 'folderColor': {const node=(await treeFor(ws)).nodes.get(arg.folderId);if(!node||node.url||node.type==='separator')throw Error('Choose a workspace folder.');const colors=registry.folderColors??={};if(arg.color==='default')delete colors[node.id];else{if(!/^#[0-9a-f]{6}$/i.test(arg.color??''))throw Error('Invalid folder color.');colors[node.id]=arg.color}await save();notifyRegistry();return true}
+      case 'unloadFolder': {const {nodes}=await treeFor(ws),folder=nodes.get(arg.folderId);if(!folder||folder.url||folder.type==='separator')throw Error('Choose a workspace folder.');const branch=flattenBookmarks(folder),tabs=await tabsFor(id,ws),selected=new Set(tabs.filter(t=>branch.has(t.bookmarkId)).map(t=>t.id));let changed=true;while(changed){changed=false;for(const t of tabs)if(!t.bookmarkId&&selected.has(t.parentId)&&!selected.has(t.id)){selected.add(t.id);changed=true}}let unloaded=0;const already=tabs.filter(t=>selected.has(t.id)&&t.discarded).length;for(const tid of selected)if(await discardIfEligible(id,tid))unloaded++;await capture(id);notify(id);return {unloaded,alreadyUnloaded:already,remaining:selected.size-unloaded-already}}
+      case 'saveBranch': return transaction('save branch',async()=>{await saveBranch(id,ws,arg);await save();await capture(id);notify(id);return true},null,[ws.id])
+      case 'bulkImport': {const links=parseLinkImport(arg.text);return transaction('link import',async()=>{const result=await bulkImport(ws,arg.parentId,links);await save();notify(id);return result},null,[ws.id])}
       case 'search': return scopedSearch(id,ws,arg.text)
       case 'dismissRestoreNotice': delete ws.restoreNotice;break
       case 'rename': {
@@ -1298,8 +1358,8 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         if(t.url!==b.url) await api.tabs.update(t.id,{url:b.url})
         await api.tabs.update(t.id,{active:true});break
       }
-      case 'changeIdentity': { const before=ws.containerId; await replaceIdentity(id, ws, arg); if(before!==ws.containerId) registry.domainRoutes=(registry.domainRoutes??[]).filter(r=>r.workspaceId!==ws.id); break }
-      case 'transfer': await transfer(id, ws, arg); break
+      case 'changeIdentity': return transaction('identity change',async()=>{const before=ws.containerId;await replaceIdentity(id,ws,arg);if(before!==ws.containerId)registry.domainRoutes=(registry.domainRoutes??[]).filter(r=>r.workspaceId!==ws.id);await save();await capture(id);notifyRegistry();return true},null,[ws.id])
+      case 'transfer': return transaction('workspace transfer',()=>transfer(id,ws,arg),null,[ws.id,arg.workspaceId])
       case 'initialize': await startBrowsing(id, ws, arg); notifyRegistry(); break
       case 'start': { if (ws.fresh) await startBrowsing(id, ws); break }
       case 'toggle': ws.bookmarksVisible = !ws.bookmarksVisible; await save(); await closeHidden(id, ws); break
@@ -1411,6 +1471,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   function start() {
     const ready = enqueue(async () => {
       registry = (await api.storage.local.get(STORAGE_KEY))[STORAGE_KEY] ?? registry
+      const journal=(await api.storage.local.get(journalKey))[journalKey];if(Array.isArray(journal)){transactions=journal.filter(t=>t.phase!=='committed').map(t=>({...t,phase:'interrupted'}));await persistTransactions()}
       // Absent values use the new 150-tab default; keep explicit user limits.
       const cache=(await api.storage.local.get(faviconStorageKey))[faviconStorageKey]
       if(Array.isArray(cache))for(const [key,value] of cache.slice(-1000))if(typeof key==='string'&&inlineIcon(value))faviconCache.set(key,value)
@@ -1492,7 +1553,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       api.omnibox.onInputChanged.addListener((text,suggest)=>{void enqueue(async()=>{
         const id=await focused();if(id===null){suggest([]);return}
         const ws=current(id),results=await scopedSearch(id,ws,text)
-        suggest(results.map(r=>({content:token(ws,r),description:esc(r.title||r.url)+' — '+esc(r.url)})))
+        suggest(results.map(r=>({content:token(ws,r),description:esc(r.title||r.url)+' — '+esc(r.path?r.path+' / '+r.url:r.url)})))
       }).catch(warn)})
       api.omnibox.onInputEntered.addListener(text=>{void enqueue(async()=>{
         const id=await focused();if(id===null)return

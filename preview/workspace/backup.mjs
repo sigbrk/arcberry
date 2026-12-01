@@ -29,14 +29,49 @@ export function validateBackup(input) {
   for(const w of b.workspaces) {
     check(object(w)&&text(w.id,128)&&!wsIds.has(w.id)&&text(w.name,256)&&w.name.trim()&&ids.has(w.containerId),'invalid workspace')
     wsIds.add(w.id);const seen=new Set();tree(w.root,seen);check(Array.isArray(w.root.children),'workspace root must be a folder')
-    check(Array.isArray(w.tabs)&&w.tabs.length<=10000,'invalid tabs'); const tabs=new Set()
+    check(Array.isArray(w.tabs)&&w.tabs.length<=10000,'invalid tabs'); const tabs=new Set(), attached=new Set(), byTab=new Map(), leafIds=new Set(), folderIds=new Set();const visit=n=>{if(n.url)leafIds.add(n.id);else if(n.children){folderIds.add(n.id);n.children.forEach(visit)}};visit(w.root)
     for(const t of w.tabs) {
       check(object(t)&&Number.isSafeInteger(t.id)&&!tabs.has(t.id)&&text(t.title??'')&&(t.url===''||url(t.url))&&ids.has(t.cookieStoreId??w.containerId),'invalid tab')
-      tabs.add(t.id);check(t.bookmarkId==null||seen.has(t.bookmarkId),'invalid bookmark attachment')
+      tabs.add(t.id);byTab.set(t.id,t);check(t.bookmarkId==null||(leafIds.has(t.bookmarkId)&&!attached.has(t.bookmarkId)),'invalid or duplicate bookmark attachment');if(t.bookmarkId!=null)attached.add(t.bookmarkId)
     }
-    check(w.expanded===undefined||Array.isArray(w.expanded)&&w.expanded.every(x=>seen.has(x)),'invalid expanded folder')
+    // Detect cycles in linear time, and reject dangling parents before writes.
+    const done=new Set();for(const t of w.tabs){let x=t;const path=new Set();while(x&&!done.has(x.id)){check(!path.has(x.id),'cyclic tab tree');path.add(x.id);check(x.parentId==null||tabs.has(x.parentId),'missing tab parent');x=byTab.get(x.parentId)}for(const id of path)done.add(id)}
+    check(w.folderColors===undefined||object(w.folderColors)&&Object.entries(w.folderColors).every(([id,color])=>folderIds.has(id)&&/^#[0-9a-f]{6}$/i.test(color)),'invalid folder color')
+    check(w.expanded===undefined||Array.isArray(w.expanded)&&w.expanded.every(x=>folderIds.has(x)),'invalid expanded folder')
   }
   check(b.routes===undefined||Array.isArray(b.routes)&&b.routes.length<=10000&&b.routes.every(r=>object(r)&&text(r.domain,253)&&/^[a-z0-9.-]+$/i.test(r.domain)&&wsIds.has(r.workspaceId)&&ids.has(r.containerId)),'invalid routing rules')
   if(b.trash) {tree(b.trash,new Set());check(Array.isArray(b.trash.children),'invalid trash root')}
   return b
+}
+
+// Deterministic content checksum; not a signature or encryption. Legacy v1
+// backups (including the offline Zen converter) are still accepted.
+const canonical = x => Array.isArray(x)?'['+x.map(canonical).join(',')+']':object(x)?'{'+Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+canonical(x[k])).join(',')+'}':JSON.stringify(x)
+async function checksum(data) {
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(canonical(data)))
+  return Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('')
+}
+export async function sealBackup(data) {
+  const payload=JSON.parse(JSON.stringify(data));delete payload.integrity
+  const text=JSON.stringify({...payload,integrity:{algorithm:'SHA-256',digest:await checksum(payload)}},null,2)
+  await verifyBackup(text);return text
+}
+export async function verifyBackup(text) {
+  const data=validateBackup(text)
+  if(data.integrity!==undefined) {
+    const {integrity,...payload}=data
+    check(object(integrity)&&integrity.algorithm==='SHA-256'&&/^[a-f0-9]{64}$/.test(integrity.digest),'invalid checksum')
+    check(await checksum(payload)===integrity.digest,'checksum mismatch (file changed or damaged)')
+  }
+  return data
+}
+// Verify the native bookmark store after import, ignoring newly allocated IDs
+// but checking every mapped ID, item type, URL, title and sibling order.
+export function verifyImportedTree(expected, actual, map, root=true) {
+  check(actual&&map.get(expected.id)===actual.id,'imported bookmark ID mismatch')
+  check(root||expected.title===(actual.title??''),'imported title mismatch')
+  check(expected.url===actual.url&&(expected.type==='separator')===(actual.type==='separator'),'imported bookmark type or URL mismatch')
+  const children=expected.children??[], stored=actual.children??[]
+  check(children.length===stored.length,'imported child count mismatch')
+  for(let i=0;i<children.length;i++)verifyImportedTree(children[i],stored[i],map,false)
 }
