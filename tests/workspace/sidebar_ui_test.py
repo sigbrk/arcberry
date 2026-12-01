@@ -57,6 +57,11 @@ const browser = {
       calls.push(structuredClone(m));
       if(m.workspaceAction==='exportBackup')return {text:JSON.stringify({format:'arcbery-workspaces',version:1})};
       if(m.workspaceAction==='importBackup')return {count:2};
+      if(m.workspaceAction==='verifyBackup')return {count:2,checksummed:true};
+      if(m.workspaceAction==='appearance')state.appearance=m.arg;
+      if(m.workspaceAction==='folderColor'){state.folderColors??={};state.folderColors[m.arg.folderId]=m.arg.color}
+      if(m.workspaceAction==='bulkImport')return {added:2,skipped:1};
+      if(m.workspaceAction==='unloadFolder')return {unloaded:1,remaining:2};
       if(m.workspaceAction==='markdown')return {text:'- [Docs](<https://docs.example/>)'};
       if(m.workspaceAction==='protectTab')state.tabs.find(t=>t.id===m.arg.tabId).protected=m.arg.protected;
       if(m.workspaceAction==='unloadPolicy')state.workspace.unloadMinutes=m.arg.minutes;
@@ -117,24 +122,45 @@ with sync_playwright() as p:
     page.locator('[data-bookmark-id="nested"]').wait_for(state='detached')
     assert parent.locator('.ws-folder-toggle').get_attribute('aria-expanded') == 'false'
     assert 'ws-active-branch' in parent.get_attribute('class')
-    assert page.locator('[data-tab-id="3"],[data-tab-id="4"]').count() == 0
+    assert page.locator('[data-tab-id="3"]').count() == 0
+    assert page.locator('[data-tab-id="4"].ws-active').count() == 1
+    assert page.locator('[data-tab-id="4"]').evaluate('(e)=>e.style.getPropertyValue("--ws-depth")') == '1'
     assert page.evaluate("harness.state.tabs.some(t=>t.id===3)&&harness.state.tabs.some(t=>t.id===4&&t.active)")
     page.evaluate('harness.emit()')
     page.wait_for_timeout(150)
     assert parent.locator('.ws-folder-toggle').get_attribute('aria-expanded') == 'false'
     assert not page.evaluate("harness.calls.some(c=>c.workspaceAction==='closeTab')")
+    page.evaluate("()=>{harness.state.tabs.forEach(t=>t.active=t.id===1);harness.emit()}")
+    page.locator('[data-tab-id="1"].ws-active').wait_for()
+    assert page.locator('[data-tab-id="4"]').count() == 1
+    parent.locator('.ws-main').click()
+    page.locator('[data-tab-id="4"]').wait_for(state='detached')
+    assert parent.locator('.ws-folder-toggle').get_attribute('aria-expanded') == 'false'
     parent.locator('.ws-main').click()
     page.locator('[data-bookmark-id="nested"] .ws-folder-toggle[aria-expanded="true"]').wait_for()
+    page.evaluate("()=>{harness.state.tabs.forEach(t=>t.active=t.id===4);harness.emit()}")
     page.locator('[data-tab-id="4"].ws-active').wait_for()
     nested = page.locator('[data-bookmark-id="nested"]')
     nested.locator('.ws-main').click()
     page.locator('[data-bookmark-id="b2"]').wait_for(state='detached')
     assert 'ws-active-branch' in nested.get_attribute('class')
+    assert page.locator('[data-tab-id="4"].ws-active').count() == 1
     nested.locator('.ws-folder-toggle').click()
     page.locator('[data-bookmark-id="b2"]').wait_for()
     page.evaluate("()=>{harness.state.tabs.forEach(t=>t.active=t.id===1);harness.emit()}")
     page.locator('[data-tab-id="1"].ws-active').wait_for()
-    print('PASS: parent and nested folder collapse respects saved disclosure and keeps active/live tabs open')
+    print('PASS: active descendant peeks through collapsed ancestors, switch-away click collapses peek, next click expands')
+    page.evaluate("()=>{harness.state.tabs.forEach(t=>t.active=t.id===3);harness.emit()}")
+    page.locator('[data-tab-id="3"].ws-active').wait_for()
+    parent.locator('.ws-folder-toggle').click()
+    page.locator('[data-bookmark-id="nested"]').wait_for(state='detached')
+    assert page.locator('[data-tab-id="3"].ws-active').count()==1
+    assert page.locator('[data-tab-id="4"]').count()==0
+    parent.locator('.ws-folder-toggle').click()
+    page.locator('[data-bookmark-id="nested"]').wait_for()
+    page.evaluate("()=>{harness.state.tabs.forEach(t=>t.active=t.id===1);harness.emit()}")
+    page.locator('[data-tab-id="1"].ws-active').wait_for()
+    print('PASS: direct live bookmark remains visible without its siblings or children')
     # Manage workspaces has an explicit nondestructive exit, plus Escape.
     for use_escape in (False, True):
         page.locator('.ws-identity').click(button='right')
@@ -349,6 +375,35 @@ with sync_playwright() as p:
     editor=page.get_by_label('Edit bookmark URL');editor.fill('https://changed.example/');editor.press('Enter')
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='editBookmark'&&c.arg.url==='https://changed.example/')")
     print('PASS: inline bookmark title and saved-URL editing')
+    page.locator('.ws-identity').click(button='right')
+    page.get_by_role('menuitem',name='Appearance…').click()
+    page.get_by_label('Font size',exact=True).select_option('19')
+    page.get_by_label('Row height',exact=True).select_option('44')
+    page.get_by_label('Indentation',exact=True).select_option('24')
+    page.get_by_label('Folder color',exact=True).select_option('#d8ab62')
+    page.get_by_label('Show tree lines').uncheck()
+    page.get_by_role('button',name='Save appearance').click()
+    page.wait_for_function("harness.state.appearance?.fontSize===19")
+    assert page.locator('.ws-tree-row').first.evaluate('(e)=>e.getBoundingClientRect().height')==44
+    assert page.locator('.ws-tree-row .ws-main').first.evaluate('(e)=>getComputedStyle(e).fontSize')=='19px'
+    assert page.locator('#workspace-shell').evaluate("e=>e.classList.contains('ws-no-tree-lines')")
+    page.locator('.ws-identity').click(button='right');page.get_by_role('menuitem',name='Appearance…').click()
+    page.get_by_role('button',name='Reset appearance defaults').click();page.get_by_role('button',name='Save appearance').click()
+    page.wait_for_function("harness.state.appearance.fontSize===15")
+    print('PASS: appearance preferences apply exact row geometry and reset to defaults')
+    page.locator('[data-bookmark-id="folder"] .ws-main').click(button='right')
+    page.get_by_role('menuitem',name='Folder color…').click();page.get_by_role('menuitem',name='Purple',exact=True).click()
+    page.wait_for_function("harness.state.folderColors?.folder==='#b99be0'")
+    page.locator('[data-bookmark-id="folder"] .ws-main').click(button='right');page.get_by_role('menuitem',name='Import links…').click()
+    page.get_by_label('Links to import').fill('https://a.example/\n[Link](https://b.example/)')
+    page.get_by_role('button',name='Confirm link import').click();page.get_by_text('Added 2 bookmarks',exact=False).wait_for()
+    assert page.evaluate("harness.calls.some(c=>c.workspaceAction==='bulkImport'&&c.arg.parentId==='folder')")
+    page.locator('[data-bookmark-id="folder"] .ws-main').click(button='right');page.get_by_role('menuitem',name='Unload folder tabs').click();page.get_by_text('Unloaded 1 tabs',exact=False).wait_for()
+    print('PASS: folder color, bulk import and recursive folder unloading controls')
+    page.once('dialog',lambda dialog:dialog.accept())
+    page.locator('[data-tab-id="1"] .ws-main').click(button='right');page.get_by_role('menuitem',name='Save entire tab branch…').click()
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='saveBranch'&&c.arg.tabId===1)")
+    print('PASS: save entire branch action')
     page.evaluate("()=>{for(let i=0;i<20000;i++)harness.state.root.children.push({id:'big'+i,title:'Large '+i,url:'https://big.example/'+i});harness.emit()}")
     page.wait_for_function("document.querySelector('#workspace-bookmarks')?.classList.contains('ws-virtual')")
     total=page.locator('#workspace-bookmarks').get_attribute('data-row-count')
@@ -362,7 +417,9 @@ with sync_playwright() as p:
     page.get_by_role('menuitem',name='Copy links as Markdown').click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='markdown'&&c.arg.bookmarkIds?.length===1001)")
     assert page.locator('#workspace-bookmarks .ws-bookmark').count()<90
-    pane.evaluate('(el)=>el.scrollTop=el.scrollHeight')
+    page.get_by_text('Markdown links copied.',exact=True).wait_for()
+    page.get_by_text('Markdown links copied.',exact=True).wait_for(state='detached')
+    pane.evaluate('(el)=>el.scrollTop=el.querySelector("#workspace-bookmarks").offsetTop+el.querySelector("#workspace-bookmarks").offsetHeight-el.clientHeight+36')
     page.locator('[data-bookmark-id="big19999"]').wait_for()
     assert page.locator('#workspace-bookmarks .ws-bookmark').count()<90
     pane.evaluate('(el)=>el.scrollTop=0')

@@ -173,3 +173,17 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 #workspace-shell .ws-protection.ws-protected { color:light-dark(#916400,#e8c780); opacity:1; pointer-events:auto; }
 #workspace-shell .ws-protection:hover, #workspace-shell .ws-protection:focus-visible { opacity:1; background:var(--ws-hover); }
 .ws-protection svg { width:17px;height:17px;display:block; }
+
+/* Configurable density. The same exact height drives virtual and ordinary rows. */
+#workspace-shell{font-size:var(--ws-font-size,15px)}
+#workspace-shell .ws-tree-row,#workspace-shell .ws-virtual>.ws-tree-row{height:var(--ws-row-height,36px);min-height:var(--ws-row-height,36px);max-height:var(--ws-row-height,36px);contain-intrinsic-size:auto var(--ws-row-height,36px)}
+#workspace-shell .ws-tree-row .ws-main{line-height:1.2;padding-block:2px}
+#workspace-shell .ws-folder-toggle{color:var(--ws-folder-color,light-dark(#5373a3,#9db9df))}
+#workspace-shell.ws-no-tree-lines .ws-tree-guide{display:none}
+.ws-peek-folder .ws-folder-icon{opacity:.8}
+.ws-appearance-fields{display:grid;gap:5px;margin-block:8px}
+.ws-appearance-field{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px}
+#workspace-shell textarea{box-sizing:border-box;width:100%;min-height:125px;resize:vertical;color:inherit;background:transparent;border:1px solid var(--ws-border);border-radius:5px;padding:6px;font:inherit;line-height:1.4}
+#workspace-shell .ws-recovery{margin-inline-start:auto;color:light-dark(#935400,#ffc395);font-size:12px}
+/* Virtual row mounts/unmounts must not trigger native scroll anchoring. */
+.ws-content { overflow-anchor: none; }

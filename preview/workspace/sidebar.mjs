@@ -1,4 +1,4 @@
-import { DEFAULT_CONTAINER, projectTabs, isBlank, domainOf, isManagementPage, flattenBookmarks, faviconOrigin } from './core.mjs'
+import { DEFAULT_CONTAINER, projectTabs, isBlank, domainOf, isManagementPage, flattenBookmarks, faviconOrigin, normalizeAppearance, appearanceDefaults } from './core.mjs'
 const shell = document.getElementById('workspace-shell')
 const classic = document.getElementById('root_container')
 const win = await browser.windows.getCurrent()
@@ -10,7 +10,9 @@ function init() {
   let pendingTransfer = null, pendingIdentity = null, renameOpen = false, routingOpen = false
   let selected = new Set(), anchor = null, visibleOrder = []
   let backupOpen=false, backupText=null, backupName='', backupBusy=false
-  let renderedTabIds=null
+  let previousActive=null, previousWorkspace=null
+  let appearanceOpen=false, appearanceDraft=null, bulkTarget=null, bulkText='', bulkBusy=false, backupValidation=null
+  const peekFolders=new Map()
   const setupUrl = browser.runtime.getURL('workspace/setup.html')
   const emptyUrl = url => isBlank(url) || url === setupUrl
   const dragType = 'application/x-workspace-item'
@@ -50,7 +52,7 @@ function init() {
       if (!classicMode) { shell.hidden = false; document.body.classList.add('workspace-mode') }
       // Do not destroy controls on irrelevant session writes.
       const { snapshot, updated, ...workspace } = next.workspace
-      const key = JSON.stringify([workspace, next.tabs, next.treeRevision??next.root, next.identities, next.workspaces.map(({updated,...w})=>w), next.undoAvailable, next.domainRoutes, next.loadedBudget, next.automaticUnloadingPaused, next.autoBackup, next.faviconRevision, error, status])
+      const key = JSON.stringify([workspace, next.tabs, next.treeRevision??next.root, next.identities, next.workspaces.map(({updated,...w})=>w), next.undoAvailable, next.domainRoutes, next.loadedBudget, next.automaticUnloadingPaused, next.autoBackup, next.appearance, next.folderColors, next.transactions, next.faviconRevision, error, status])
       if (key !== lastKey && !editing && !drag && !menu) { lastKey = key; render() }
     } catch (err) {
       console.error('Workspace sidebar:', err)
@@ -156,19 +158,19 @@ function init() {
     } catch(err) {error=String(err.message??err)}
     lastKey='';schedule()
   }
-  async function exportBackup() {
+  async function exportBackup(action='exportBackup',arg={},filename=null) {
     error='';status=''
     try {
-      const result=await msg('exportBackup');if(result?.error)throw Error(result.error)
+      const result=await msg(action,arg);if(result?.error)throw Error(result.error)
       const url=URL.createObjectURL(new Blob([result.text],{type:'application/json'}))
-      const link=h('a');link.href=url;link.download=`arcbery-backup-${new Date().toISOString().slice(0,10)}.json`;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)
+      const link=h('a');link.href=url;link.download=filename??`arcbery-backup-${new Date().toISOString().slice(0,10)}.json`;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)
       status='Backup exported. Keep it private: it contains browsing URLs and titles.'
     }catch(err){error=String(err.message??err)}lastKey='';schedule()
   }
   function chooseBackup(file) {
     if(!file)return
     if(file.size>32*1024*1024){error='Backup exceeds 32 MB.';lastKey='';schedule();return}
-    void file.text().then(text=>{backupText=text;backupName=file.name;render()}).catch(err=>{error=String(err.message??err);render()})
+    backupText=null;backupValidation=null;backupBusy=true;error='';void file.text().then(async text=>{const result=await msg('verifyBackup',{text});if(result?.error)throw Error(result.error);backupText=text;backupName=file.name;backupValidation=result}).catch(err=>{error=String(err.message??err)}).finally(()=>{backupBusy=false;render()})
   }
   async function importBackup() {
     if(!backupText||backupBusy)return
@@ -201,7 +203,7 @@ function init() {
     selectForContext(tabKey(tab.id))
     const n = selected.size, args = selectionArgs(), items = selectionMenu()
     if (n === 1) {
-      items.push(['New child tab',()=>run('newTab',{parentId:tab.id})],
+      items.push(['New child tab',()=>run('newTab',{parentId:tab.id})],['Save entire tab branch…',()=>{if(window.confirm('Save this tab and all descendants as nested bookmarks? Live tabs stay open.'))run('saveBranch',{tabId:tab.id})}],
         [tab.protected?'Remove tab protection':'Protect tab from unloading',()=>run('protectTab',{tabId:tab.id,protected:!tab.protected})],
         [tab.muted?'Unmute tab':'Mute tab',()=>run('muteTab',{tabId:tab.id})])
       if(tab.bookmarkId){const b=flattenBookmarks(state.root).get(tab.bookmarkId);if(b)items.push(...bookmarkActions(b));}
@@ -222,7 +224,7 @@ function init() {
     if(selected.size>1){contextMenu(e,selectionMenu());return}
     const items=selectionMenu().filter(([label])=>!['Move to workspace…','Save to bookmarks','Copy links as Markdown'].includes(label))
     items.push(...bookmarkActions(b))
-    if(!b.url)items.push(['Create nested folder…',()=>folderForm(b.id)],['Turn into new workspace',()=>offerTransfer({folderId:b.id,newOnly:true})],['Move folder to workspace…',()=>offerTransfer({folderId:b.id})],['Copy folder links as Markdown',()=>copyMarkdown({bookmarkId:b.id})],['Delete folder',()=>deleteFolder(b.id)])
+    if(!b.url)items.push(['Folder color…',()=>contextMenu(e,[['Default','default'],['Blue','#8da7d1'],['Amber','#d8ab62'],['Green','#79bd98'],['Purple','#b99be0'],['Rose','#cf8c9a'],['Gray','#a0a0a0']].map(([label,color])=>[label,()=>run('folderColor',{folderId:b.id,color})]))],['Create nested folder…',()=>folderForm(b.id)],['Import links…',()=>openBulk(b.id)],['Unload folder tabs',async()=>{try{const r=await msg('unloadFolder',{folderId:b.id});if(r?.error)throw Error(r.error);status=`Unloaded ${r.unloaded} tabs · ${r.remaining} retained.`;lastKey='';schedule()}catch(err){error=String(err.message??err);lastKey='';schedule()}}],['Turn into new workspace',()=>offerTransfer({folderId:b.id,newOnly:true})],['Move folder to workspace…',()=>offerTransfer({folderId:b.id})],['Copy folder links as Markdown',()=>copyMarkdown({bookmarkId:b.id})],['Delete folder',()=>deleteFolder(b.id)])
     else items.push(['Move bookmark to workspace…',()=>offerTransfer({bookmarkId:b.id})],['Copy link as Markdown',()=>copyMarkdown({bookmarkId:b.id})],['Delete bookmark',()=>run('deleteBookmark',{bookmarkId:b.id})])
     contextMenu(e,items)
   }
@@ -283,17 +285,24 @@ function init() {
       if (await run('saveTabs',{...args,parentId})) clearSelection()
     } else if (item.kind === 'bookmark') await run('moveBookmark',{bookmarkId:item.id,parentId})
   }
+  function openBulk(parentId) {bulkTarget=parentId;bulkText='';render();shell.querySelector('.ws-bulk textarea')?.focus()}
   function render() {
     if (!state) return
     const { workspace: ws, root, tabs, identities, workspaces } = state
     const visibleTabs = tabs.filter(t => t.url !== setupUrl)
     const projection = projectTabs(visibleTabs, { shelfVisible: ws.bookmarksVisible })
     const active = visibleTabs.find(t => t.active)
+    if(previousWorkspace!==ws.id){peekFolders.clear();previousActive=null;previousWorkspace=ws.id}
+    const appearance=normalizeAppearance(appearanceDraft??state.appearance)
+    shell.style.setProperty('--ws-font-size',`${appearance.fontSize}px`);shell.style.setProperty('--ws-row-height',`${appearance.rowHeight}px`);shell.style.setProperty('--ws-tree-step',`${appearance.indent}px`)
+    if(appearance.folderColor==='default')shell.style.removeProperty('--ws-folder-color');else shell.style.setProperty('--ws-folder-color',appearance.folderColor)
+    shell.classList.toggle('ws-no-tree-lines',!appearance.treeLines)
     const validIds = new Set([...visibleTabs.map(t=>tabKey(t.id)), ...[...flattenBookmarks(root).keys()].map(bookmarkKey)])
     selected = new Set([...selected].filter(id=>validIds.has(id)))
     visibleOrder = []
     const identityName = id => identities.find(i => i.cookieStoreId === id)?.name ?? (id === DEFAULT_CONTAINER ? 'Default identity' : 'Missing identity')
-    const scrollTop = shell.querySelector('.ws-content')?.scrollTop ?? 0
+    const previousPane=shell.querySelector('.ws-content'),oldActive=previousPane?.querySelector('.ws-active');const oldView=previousPane?.getBoundingClientRect(),oldRect=oldActive?.getBoundingClientRect();const wasVisible=!!(oldView&&oldRect&&oldRect.top>=oldView.top&&oldRect.bottom<=oldView.bottom)
+    const scrollTop = previousPane?.scrollTop ?? 0
     shell.classList.toggle('ws-shelf-collapsed', !ws.bookmarksVisible)
     const contents = []
     const identityChoices = [{cookieStoreId:DEFAULT_CONTAINER,name:'Default identity'},...identities]
@@ -308,7 +317,7 @@ function init() {
     const color = identities.find(i=>i.cookieStoreId===ws.containerId)?.colorCode
     if(color && /^#[0-9a-f]{6}$/i.test(color)) identity.style.setProperty('--ws-identity-color',color)
     const actions = () => [[ws.bookmarksVisible?'Hide bookmarks':'Show bookmarks',()=>run('toggle')],
-      ['New tab',()=>run('newTab')],['New bookmark folder…',()=>folderForm(root.id)],
+      ['New tab',()=>run('newTab')],['New bookmark folder…',()=>folderForm(root.id)],['Import links…',()=>openBulk(root.id)],['Appearance…',()=>{appearanceOpen=true;appearanceDraft=normalizeAppearance(state.appearance);render()}],
       ['Rename workspace…',()=>{renameOpen=true;render();shell.querySelector('.ws-rename-form input')?.focus()}],
       ['Manage workspaces…',()=>{launcher=!launcher;render()}],
       ['Backup / import…',()=>{backupOpen=!backupOpen;render()}],
@@ -325,6 +334,7 @@ function init() {
     const savedCount=[...flattenBookmarks(root).values()].filter(n=>n.url).length
     identity.title = `Change identity · Right-click for workspace actions\n${tabs.filter(t=>!t.discarded).length} loaded / ${tabs.length} tabs · ${savedCount} bookmarks · ${tabs.filter(t=>t.protected).length} protected`;
      identity.addEventListener('contextmenu',manage); footer.append(identity)
+    if(state.transactions?.length)footer.append(btn('Recovery',`${state.transactions.length} interrupted operation(s) — review recovery checkpoints`,()=>{backupOpen=true;render()},'ws-recovery'))
     if(state.identityMismatchCount) footer.append(btn(`⚠ ${state.identityMismatchCount}`, 'Tabs using a different identity — repair',()=>{pendingIdentity={containerId:ws.containerId,nameLabel:identityName(ws.containerId)};render()},'ws-identity-mismatch'))
     if(status.startsWith('Folder deleted.') && state.undoAvailable) footer.append(btn('Undo','Undo folder deletion',()=>run('undo'),'ws-undo-toast'))
     // Leave workspace operations reachable without any fixed top chrome.
@@ -334,11 +344,28 @@ function init() {
       shell.prepend(form);form.querySelector('input').focus()
     }
     if(backupOpen) {
-      const panel=h('section','ws-confirm-delete');panel.append(h('p','','Export all Arcbery workspaces, bookmark folders and recoverable items as a JSON file. Cookies, passwords, history and page state are not included.'),btn('Export backup','Export workspace backup',exportBackup))
+      const panel=h('section','ws-confirm-delete');panel.append(h('p','','Export all Arcbery workspaces, bookmark folders and recoverable items as a JSON file. Cookies, passwords, history and page state are not included.'),btn('Export backup','Export workspace backup',()=>exportBackup()))
       if(state.autoBackup){const a=state.autoBackup;panel.append(h('p','ws-note',a.enabled===false?'Automatic backups are off.':`Automatic backups · ${a.lastDaily?'Last daily: '+new Date(a.lastDaily).toLocaleString():'No backup yet'}${a.error?' · '+a.error:''}`),btn(a.enabled===false?'Enable automatic backups':'Disable automatic backups','Toggle automatic backups',()=>run('autoBackupPolicy',{enabled:a.enabled===false})),btn('Back up now','Save automatic backup now',()=>run('autoBackupNow')))}
       const file=h('input');file.type='file';file.accept='.json,application/json';file.setAttribute('aria-label','Choose Arcbery backup');file.addEventListener('change',()=>chooseBackup(file.files?.[0]));panel.append(file)
-      if(backupText){panel.append(h('p','ws-note',`${backupName} — import as new closed workspaces with fresh containers; existing data is kept.`));const go=btn(backupBusy?'Importing…':'Import as new workspaces','Confirm import',importBackup,'ws-primary');go.disabled=backupBusy;panel.append(go)}
+      if(backupText){panel.append(h('p','ws-note',`${backupName} — ${backupValidation?.checksummed?'Checksum verified':'Legacy backup: structure verified'} · ${backupValidation?.count??'?'} workspaces. Import as new closed workspaces; existing data is kept.`));const go=btn(backupBusy?'Importing…':'Import as new workspaces','Confirm import',importBackup,'ws-primary');go.disabled=backupBusy;panel.append(go)}
+      for(const tx of state.transactions??[]){const row=h('section','ws-confirm-delete');row.append(h('p','ws-warning',`Interrupted ${tx.kind} · ${new Date(tx.startedAt).toLocaleString()}. Existing browser data is retained; export the checkpoint and import separately if needed. ${tx.completedWorkspaces??0?`Verified imported workspaces: ${tx.completedWorkspaces}. `:''}${tx.createdRoots?.length?`Created bookmark roots: ${tx.createdRoots.length}. Incomplete folders may remain in Firefox bookmarks.`:''}`),btn('Download pre-operation checkpoint','Download recovery checkpoint',()=>exportBackup('transactionBackup',{id:tx.id},`arcbery-recovery-${tx.id}.json`)));if(tx.hasInput)row.append(btn('Download original import','Download original import',()=>exportBackup('transactionBackup',{id:tx.id,input:true},`arcbery-import-${tx.id}.json`)));row.append(btn('Dismiss recovery record…','Dismiss recovery record',()=>{if(window.confirm('Remove this recovery checkpoint? Download it first if you need it.'))run('dismissTransaction',{id:tx.id,confirmed:true})}));panel.append(row)}
       const done=btn('Done','Close backup settings',()=>{backupOpen=false;backupText=null;backupName='';render()});done.disabled=backupBusy;panel.append(done);contents.push(panel)
+    }
+    if(appearanceOpen){
+      const panel=h('section','ws-confirm-delete ws-appearance');panel.append(h('p','','Appearance · all workspaces'))
+      const form=h('div','ws-appearance-fields')
+      const select=(label,key,values)=>{const wrap=h('label','ws-appearance-field',label),input=h('select');input.setAttribute('aria-label',label);for(const [v,title] of values){const option=h('option','',title);option.value=String(v);input.append(option)}input.value=String(appearanceDraft[key]);input.addEventListener('change',()=>{appearanceDraft[key]=typeof appearanceDraft[key]==='number'?Number(input.value):input.value;appearanceDraft=normalizeAppearance(appearanceDraft);render()});wrap.append(input);form.append(wrap)}
+      select('Font size','fontSize',Array.from({length:11},(_,i)=>[12+i,`${12+i} px`]))
+      select('Row height','rowHeight',Array.from({length:25},(_,i)=>[28+i,`${28+i} px`]).filter(([v])=>v>=appearanceDraft.fontSize+12))
+      select('Indentation','indent',Array.from({length:21},(_,i)=>[10+i,`${10+i} px`]))
+      select('Folder color','folderColor',[['default','Default'],['#8da7d1','Blue'],['#d8ab62','Amber'],['#79bd98','Green'],['#b99be0','Purple'],['#cf8c9a','Rose'],['#a0a0a0','Gray']])
+      const wrap=h('label','ws-appearance-field','Tree lines'),check=h('input');check.type='checkbox';check.checked=appearanceDraft.treeLines;check.setAttribute('aria-label','Show tree lines');check.addEventListener('change',()=>{appearanceDraft.treeLines=check.checked;render()});wrap.append(check);form.append(wrap)
+      panel.append(form,btn('Reset defaults','Reset appearance defaults',()=>{appearanceDraft={...appearanceDefaults};render()}),btn('Cancel','Cancel appearance',()=>{appearanceOpen=false;appearanceDraft=null;render()}),btn('Save','Save appearance',async()=>{const prefs=appearanceDraft;appearanceOpen=false;appearanceDraft=null;await run('appearance',prefs)},'ws-primary'));contents.push(panel)
+    }
+    if(bulkTarget!==null){
+      const panel=h('section','ws-confirm-delete ws-bulk'),area=h('textarea');area.placeholder='https://example.com/\n[Page title](https://example.org/)';area.setAttribute('aria-label','Links to import');area.value=bulkText;area.addEventListener('input',()=>{bulkText=area.value});area.addEventListener('focus',()=>{editing=true});area.addEventListener('blur',()=>{editing=false;schedule()});area.disabled=bulkBusy
+      panel.append(h('p','','Import links into '+(flattenBookmarks(root).get(bulkTarget)?.title??'workspace')+'. One URL or Markdown link per line. Existing exact URLs in this folder are skipped.'),area,btn('Cancel','Cancel link import',()=>{bulkTarget=null;bulkText='';editing=false;render()}))
+      const go=btn(bulkBusy?'Importing…':'Import links','Confirm link import',async()=>{if(bulkBusy)return;bulkBusy=true;editing=false;error='';render();try{const r=await msg('bulkImport',{parentId:bulkTarget,text:bulkText});if(r?.error)throw Error(r.error);status=`Added ${r.added} bookmarks · ${r.skipped} duplicates skipped.`;bulkTarget=null;bulkText=''}catch(err){error=String(err.message??err)}finally{bulkBusy=false;lastKey='';schedule()}},'ws-primary');go.disabled=bulkBusy;panel.append(go);contents.push(panel)
     }
     if(routingOpen) {
       const panel=h('section','ws-confirm-delete')
@@ -506,9 +533,9 @@ function init() {
       if(t.audible||t.muted){const audio=btn('',t.muted?'Unmute tab':'Mute playing tab',e=>{e.stopPropagation();run('muteTab',{tabId:t.id})},'ws-audio');const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('fill','none');svg.setAttribute('stroke','currentColor');svg.setAttribute('stroke-width','1.8');const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',t.muted?'M3 9h4l5-4v14l-5-4H3z M16 9l5 6m0-6-5 6':'M3 9h4l5-4v14l-5-4H3z M16 9a5 5 0 0 1 0 6m3-9a9 9 0 0 1 0 12');svg.append(path);audio.append(svg);row.append(audio)}
       else if(t.loading){const mark=h('span','ws-loading','');mark.title='Loading';row.append(mark)}
     }
-    const makeTabRow = (t, path, children) => {
+    const makeTabRow = (t, path, children, peek = false) => {
       const row = h('div', `ws-line ws-tab${t.active ? ' ws-active' : ''}`)
-      decorateTreeRow(row, path, !t.folded && children.length > 0)
+      decorateTreeRow(row, path, peek || !t.folded && children.length > 0)
       registerTab(row,t)
       row.draggable = true; row.addEventListener('dragstart', e => startDrag(e, { kind:'tab', id:t.id }))
       row.append(tabControl(t, children))
@@ -523,34 +550,22 @@ function init() {
       if(seen.has(t.id))return
       seen.add(t.id)
       const children=(projection.children.get(t.id)??[]).filter(child=>!seen.has(child.id))
-      rows.push({key:tabKey(t.id),make:()=>makeTabRow(t,path,children)})
+      const reveal=t.folded&&active&&active.id!==t.id&&activeTabAncestors.has(t.id)&&!active.bookmarkId
+      rows.push({key:tabKey(t.id),make:()=>makeTabRow(t,path,children,reveal)})
       if(!t.folded)children.forEach((child,i)=>collectTab(child,[...path,i<children.length-1],rows,seen))
+      else if(reveal&&!seen.has(active.id)){seen.add(active.id);rows.push({key:tabKey(active.id),make:()=>makeTabRow(active,[...path,false],[])})}
     }
-    // Folder disclosure is user-controlled, even if descendants are live.
-    // If the active tab is hidden by a folder (including an ordinary child of
-    // a live bookmark), mark that collapsed folder rather than forcing it open.
-    const activeFolderIds = new Set()
-    const tabById = new Map(visibleTabs.map(t => [t.id,t]))
-    const seenActive = new Set()
-    let activeBookmarkId, activeAncestor = active
-    while (activeAncestor && !seenActive.has(activeAncestor.id)) {
-      seenActive.add(activeAncestor.id)
-      if (projection.attached.get(activeAncestor.bookmarkId)?.id === activeAncestor.id) {
-        activeBookmarkId = activeAncestor.bookmarkId; break
-      }
-      activeAncestor = tabById.get(activeAncestor.parentId)
-    }
-    function collectActiveFolders(node) {
-      if (node.url) return node.id === activeBookmarkId
-      let contains = false
-      for (const child of node.children ?? []) if (collectActiveFolders(child)) contains = true
-      if (contains) activeFolderIds.add(node.id)
-      return contains
-    }
-    if (activeBookmarkId) collectActiveFolders(root)
+    // A collapsed folder peeks only the active descendant, not the whole
+    // ancestry. Keep the last peek until clicked after switching away.
+    const nodeIndex=flattenBookmarks(root), expandedSet=new Set(ws.expanded), tabById=new Map(visibleTabs.map(t=>[t.id,t]))
+    const bookmarkParents=new Map();for(const n of nodeIndex.values())for(const c of n.children??[])bookmarkParents.set(c.id,n.id)
+    const ancestry=t=>{const seen=new Set();while(t&&!seen.has(t.id)){seen.add(t.id);if(projection.attached.get(t.bookmarkId)?.id===t.id){const folders=new Set();let p=bookmarkParents.get(t.bookmarkId);while(p&&!folders.has(p)){folders.add(p);p=bookmarkParents.get(p)}return folders}t=tabById.get(t.parentId)}return new Set()}
+    const activeFolderIds=ancestry(active),activeTabAncestors=new Set();let ancestor=active
+    while(ancestor&&!activeTabAncestors.has(ancestor.id)){activeTabAncestors.add(ancestor.id);if(ancestor.bookmarkId&&projection.attached.has(ancestor.bookmarkId))break;ancestor=tabById.get(ancestor.parentId)}
+    for(const [fid,tid] of peekFolders)if(expandedSet.has(fid)||!ancestry(tabById.get(tid)).has(fid))peekFolders.delete(fid)
+    const peekFor=b=>{if(expandedSet.has(b.id))return null;if(active&&activeFolderIds.has(b.id))peekFolders.set(b.id,active.id);return tabById.get(peekFolders.get(b.id))??null}
+    function toggleFolder(b){if(peekFolders.has(b.id)&&!activeFolderIds.has(b.id)&&!expandedSet.has(b.id)){peekFolders.delete(b.id);render();return}peekFolders.delete(b.id);run('expand',{bookmarkId:b.id})}
     const visibleBookmark = b => b.type !== 'separator'
-    const nodeIndex=flattenBookmarks(root)
-    const expandedSet=new Set(ws.expanded)
     const dropBookmarkRow=(row,b,item,e)=>{
       const rect=row.getBoundingClientRect(),fraction=(e.clientY-rect.top)/Math.max(1,rect.height)
       if(item.kind==='bookmark'&&(b.url||fraction<0.25||fraction>0.75)) {
@@ -562,7 +577,7 @@ function init() {
       }
       if(!b.url)void saveDrop(item,b.id)
     }
-    const makeBookmarkRow = (b, path) => {
+    const makeBookmarkRow = (b, path, leafOnly = false, peek = null) => {
       const folder = !b.url, t = projection.attached.get(b.id)
       const row = h('div', `ws-line ws-bookmark${t?.active?' ws-active':''}`)
       if(t)registerTab(row,t);else registerItem(row,bookmarkKey(b.id))
@@ -573,19 +588,19 @@ function init() {
         const containsActive = !expanded && activeFolderIds.has(b.id)
         row.classList.toggle('ws-active-branch', containsActive)
         const children = expanded ? (b.children ?? []).filter(visibleBookmark) : []
-        decorateTreeRow(row, path, children.length > 0)
-        const folderTitle = btn(b.title || 'Folder', (b.title || 'Folder') + (containsActive ? ' · Contains active tab' : ''), e => selectItem(e,bookmarkKey(b.id),()=>run('expand',{bookmarkId:b.id})), 'ws-main')
+        decorateTreeRow(row, path, children.length > 0 || !!peek);row.classList.toggle('ws-peek-folder',!!peek)
+        const folderTitle = btn(b.title || 'Folder', (b.title || 'Folder') + (containsActive ? ' · Contains active tab' : ''), e => selectItem(e,bookmarkKey(b.id),()=>toggleFolder(b)), 'ws-main')
         // Explicitly draggable title avoids native text/selection drag taking
         // precedence when the drag starts on a button in Firefox.
         folderTitle.draggable = true
-        const folderToggle = btn('', 'Toggle folder', e => selectItem(e,bookmarkKey(b.id),()=>run('expand',{bookmarkId:b.id})), 'ws-tree-control ws-folder-toggle')
-        folderToggle.setAttribute('aria-expanded', String(expanded)); folderToggle.append(folderIcon(expanded))
+        const folderToggle = btn('', 'Toggle folder', e => selectItem(e,bookmarkKey(b.id),()=>toggleFolder(b)), 'ws-tree-control ws-folder-toggle')
+        folderToggle.setAttribute('aria-expanded', String(expanded));if(/^#[0-9a-f]{6}$/i.test(state.folderColors?.[b.id]??''))folderToggle.style.setProperty('--ws-folder-color',state.folderColors[b.id]); folderToggle.append(folderIcon(expanded||!!peek))
         row.append(folderToggle, folderTitle, btn('×','Delete folder',e=>{e.stopPropagation();deleteFolder(b.id)},'ws-tab-close ws-folder-delete'))
         row.addEventListener('contextmenu',e=>bookmarkContext(e,b,folderForm))
         dropOn(row, (item,e) => dropBookmarkRow(row,b,item,e))
       } else {
-        const children = t ? projection.children.get(t.id) ?? [] : []
-        decorateTreeRow(row, path, !!t && !t.folded && children.length > 0)
+        const children = t&&!leafOnly ? projection.children.get(t.id) ?? [] : []
+        decorateTreeRow(row, path, !!t && (!t.folded && children.length > 0 || t.folded&&active&&active.id!==t.id&&activeTabAncestors.has(t.id)))
         row.append(tabControl(t, children, true, {favIconUrl: state.favicons?.[faviconOrigin(b.url)]}))
         // Live rows activate the existing tab ID. Only unopened bookmarks use
         // the open-bookmark command (which may need to navigate a new tab).
@@ -600,20 +615,26 @@ function init() {
       return row
     }
     function collectBookmark(b,path,rows){
-      const t=projection.attached.get(b.id)
-      rows.push({key:t?tabKey(t.id):bookmarkKey(b.id),make:()=>makeBookmarkRow(b,path)})
+      const t=projection.attached.get(b.id),peek=!b.url?peekFor(b):null
+      rows.push({key:t?tabKey(t.id):bookmarkKey(b.id),make:()=>makeBookmarkRow(b,path,false,peek)})
       if(!b.url&&expandedSet.has(b.id)){
         const children=(b.children??[]).filter(visibleBookmark)
         children.forEach((child,i)=>collectBookmark(child,[...path,i<children.length-1],rows))
+      }else if(peek){
+        // The bookmark may be buried several levels down, or be an ordinary
+        // child of an attached tab. Render only that single live row here.
+        const saved=peek.bookmarkId&&nodeIndex.get(peek.bookmarkId),p=[...path,false]
+        rows.push({key:tabKey(peek.id),make:()=>saved?makeBookmarkRow(saved,p,true):makeTabRow(peek,p,[])})
       }else if(t&&!t.folded){const children=projection.children.get(t.id)??[];children.forEach((child,i)=>collectTab(child,[...path,i<children.length-1],rows))}
+      else if(t?.folded&&active&&active.id!==t.id&&activeTabAncestors.has(t.id)&&!active.bookmarkId)rows.push({key:tabKey(active.id),make:()=>makeTabRow(active,[...path,false],[])})
     }
     // Use one scroll surface, but mount only visible rows in large sections.
     // Keep logical selection order independent of which rows are in the DOM.
     // Never detach the focused/editing row or the drag source mid-gesture.
-    const virtualSections=[]
-    const rowHeight=36,overscan=12
+    const virtualSections=[], rowSections=[]
+    const rowHeight=appearance.rowHeight,overscan=12
     function mountSection(host,rows){
-      visibleOrder.push(...rows.map(r=>r.key))
+      visibleOrder.push(...rows.map(r=>r.key));rowSections.push({host,rows})
       if(rows.length<=200){for(const row of rows)host.append(row.make());return}
       host.classList.add('ws-virtual');host.style.height=`${rows.length*rowHeight}px`;host.dataset.rowCount=String(rows.length)
       virtualSections.push({host,rows,mounted:new Map()})
@@ -640,7 +661,7 @@ function init() {
     if (ws.bookmarksVisible) {
       const list = h('div','ws-bookmarks'); list.id='workspace-bookmarks'
       dropOn(list, item=>saveDrop(item,root.id))
-      list.addEventListener('contextmenu', e=>{if(!e.target.closest('.ws-line'))contextMenu(e,[['New bookmark folder…',()=>folderForm(root.id)],['Hide bookmarks',()=>run('toggle')]])})
+      list.addEventListener('contextmenu', e=>{if(!e.target.closest('.ws-line'))contextMenu(e,[['New bookmark folder…',()=>folderForm(root.id)],['Import links…',()=>openBulk(root.id)],['Hide bookmarks',()=>run('toggle')]])})
       const rows=[];for(const b of (root.children??[]).filter(visibleBookmark))collectBookmark(b,[],rows)
       mountSection(list,rows)
       if (!rows.length) list.append(h('p','ws-note','Drag tabs here to save them.'))
@@ -662,18 +683,12 @@ function init() {
     const pane = h('div','ws-content ws-scroll'); pane.id = 'workspace-content'
     pane.append(...contents); shell.replaceChildren(pane,footer)
     pane.scrollTop = scrollTop
-    // New active ordinary tabs are inserted at the start of the tab section.
-    // Reveal them even if that section is offscreen below a huge bookmark tree.
-    // Do not jump the scroll position on passive updates or initial mounting.
-    const revealIndex=active && renderedTabIds && !renderedTabIds.has(active.id) && !active.bookmarkId
-      ? tabRows.findIndex(r=>r.key===tabKey(active.id)) : -1
-    if(revealIndex>=0){
-      const view=pane.getBoundingClientRect(), host=tabList.getBoundingClientRect()
-      const row=tabList.classList.contains('ws-virtual')?null:tabList.children[revealIndex]?.getBoundingClientRect()
-      const top=row?.top??host.top+revealIndex*rowHeight, bottom=row?.bottom??top+rowHeight
-      if(top<view.top || bottom>view.bottom) pane.scrollTop+=top-view.top
-    }
-    renderedTabIds=new Set(visibleTabs.map(t=>t.id))
+    // Reveal a newly activated tab in either section, including virtual rows.
+    // Do not fight intentional scrolling during unrelated refreshes.
+    if(active&&(previousActive!==active.id||wasVisible)){for(const {host,rows} of rowSections){const i=rows.findIndex(r=>r.key===tabKey(active.id));if(i<0)continue
+      const view=pane.getBoundingClientRect(),row=host.classList.contains('ws-virtual')?null:host.children[i]?.getBoundingClientRect(),top=row?.top??host.getBoundingClientRect().top+i*rowHeight,bottom=row?.bottom??top+rowHeight
+      if(top<view.top||bottom>view.bottom)pane.scrollTop+=top-view.top;break}}
+    previousActive=active?.id??null
     if(virtualSections.length){let queued=false;const scheduleVirtual=()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;if(pane.isConnected)updateVirtual(pane)})};pane.addEventListener('scroll',scheduleVirtual,{passive:true});pane.addEventListener('focusout',scheduleVirtual);pane.addEventListener('dragend',scheduleVirtual);updateVirtual(pane)}
     const shown = new Set(visibleOrder)
     selected = new Set([...selected].filter(key=>shown.has(key)))
