@@ -65,6 +65,7 @@ const browser = {
       if(m.workspaceAction==='markdown')return {text:'- [Docs](<https://docs.example/>)'};
       if(m.workspaceAction==='protectTab')state.tabs.find(t=>t.id===m.arg.tabId).protected=m.arg.protected;
       if(m.workspaceAction==='unloadPolicy')state.workspace.unloadMinutes=m.arg.minutes;
+      if(m.workspaceAction==='dismissRestoreNotice')delete state.workspace.restoreNotice;
       if(m.workspaceAction==='toggle')toggle();
       if(m.workspaceAction==='activate')state.tabs.forEach(t=>{t.active=t.id===m.arg.tabId;if(t.active)t.discarded=false});
       if(m.workspaceAction==='expand'){const id=m.arg.bookmarkId, list=state.workspace.expanded;state.workspace.expanded=list.includes(id)?list.filter(x=>x!==id):[...list,id]}
@@ -256,7 +257,12 @@ with sync_playwright() as p:
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='undo')")
     print('PASS: undo action menu')
     page.locator('.ws-identity').click(button='right')
-    page.get_by_role('menuitem',name='Unload inactive tabs…').click()
+    labels=page.get_by_role('menuitem').all_text_contents()
+    assert labels[0]=='Delete workspace permanently…' and labels[-1]=='Hide bookmarks'
+    assert labels.index('Appearance…') < labels.index('Manage workspaces…')
+    assert page.evaluate('document.activeElement.textContent')==labels[-1]
+    assert 'Unload workspace now' in labels
+    page.get_by_role('menuitem',name='Automatic unloading…').click()
     page.get_by_role('menuitem',name='After 30 minutes').click()
     page.wait_for_function("harness.state.workspace.unloadMinutes===30")
     print('PASS: per-workspace unloading settings')
@@ -368,6 +374,9 @@ with sync_playwright() as p:
     print('PASS: preserved management page displays its actual identity')
     page.locator('.ws-identity').click(button='right');page.get_by_role('menuitem',name='Move workspace into folder…').click()
     page.get_by_label('Merge destination workspace').select_option('other')
+    assert page.get_by_label('Merge destination workspace').locator('option').all_text_contents()==['Research']
+    assert 'All bookmarks and ordinary tabs become saved items' not in page.locator('.ws-confirm-delete').first.inner_text()
+    assert page.locator('.ws-confirm-delete .ws-warning').first.is_hidden()
     page.get_by_role('button',name='Confirm workspace merge').click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='mergeWorkspace'&&c.arg.sourceId==='test'&&c.arg.workspaceId==='other'&&c.arg.confirmed)")
     page.locator('.ws-identity').click(button='right');page.get_by_role('menuitem',name='Manage workspaces…').click()
@@ -376,6 +385,17 @@ with sync_playwright() as p:
     page.get_by_role('button',name='Confirm workspace merge').click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='mergeWorkspace'&&c.arg.sourceId==='other'&&c.arg.workspaceId==='test')")
     print('PASS: workspace merge from current identity and saved workspace manager')
+    page.evaluate("harness.state.workspace.restoreNotice='A restricted page was saved without reopening.';harness.state.workspaces[0].containerId='firefox-container-1';harness.emit()")
+    notice=page.locator('.ws-restore-notice');notice.wait_for()
+    assert 'A restricted page was saved' in notice.get_attribute('title')
+    assert 'A restricted page was saved' not in page.locator('.ws-content').inner_text()
+    notice.click();notice.wait_for(state='detached')
+    page.locator('.ws-identity').click(button='right');page.get_by_role('menuitem',name='Move workspace into folder…').click()
+    page.get_by_label('Merge destination workspace').select_option('other')
+    page.get_by_text('Different identity: tabs reopen unloaded or reload.',exact=True).wait_for()
+    page.get_by_role('button',name='Cancel workspace merge').click()
+    page.evaluate("harness.state.workspaces[0].containerId='firefox-default';harness.emit()")
+    print('PASS: compact footer restore warning and conditional cross-identity notice')
     # File picker and explicit import confirmation, no overwrite-on-selection.
     page.locator('.ws-identity').click(button='right')
     page.get_by_role('menuitem',name='Backup / import…').click()

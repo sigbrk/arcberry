@@ -38,6 +38,8 @@ function init() {
     catch (err) { error = String(err.message ?? err) }
     lastKey = ''; schedule(); return ok
   }
+  let statusTimer
+  function report(text) {clearTimeout(statusTimer);status=text;statusTimer=setTimeout(()=>{if(status===text){status='';lastKey='';schedule()}},4500)}
   function schedule() { clearTimeout(timer); timer = setTimeout(refresh, 60) }
   async function refresh() {
     if (loading) { refreshAgain = true; return }
@@ -94,7 +96,7 @@ function init() {
   function closeMenu() {
     menu?.remove(); menu = null; schedule()
   }
-  function contextMenu(e, items) {
+  function contextMenu(e, items, {bottom=false} = {}) {
     e.preventDefault(); e.stopPropagation(); closeMenu()
     menu = h('div', 'ws-menu'); menu.setAttribute('role', 'menu')
     for (const [label, action] of items) {
@@ -104,7 +106,8 @@ function init() {
     document.body.append(menu)
     menu.style.left = `${Math.max(4, Math.min(e.clientX, innerWidth - menu.offsetWidth - 4))}px`
     menu.style.top = `${Math.max(4, Math.min(e.clientY, innerHeight - menu.offsetHeight - 4))}px`
-    menu.firstElementChild?.focus()
+    if(bottom){menu.lastElementChild?.focus();menu.scrollTop=menu.scrollHeight}
+    else menu.firstElementChild?.focus()
   }
   const tabKey = id => `t:${id}`
   const bookmarkKey = id => `b:${id}`
@@ -160,7 +163,7 @@ function init() {
       if(result?.error)throw Error(result.error)
       if(!result?.text)throw Error('No links to copy.')
       await navigator.clipboard.writeText(result.text)
-      status='Markdown links copied.';setTimeout(()=>{if(status==='Markdown links copied.'){status='';lastKey='';schedule()}},2000)
+      report('Markdown links copied.')
     } catch(err) {error=String(err.message??err)}
     lastKey='';schedule()
   }
@@ -170,7 +173,7 @@ function init() {
       const result=await msg(action,arg);if(result?.error)throw Error(result.error)
       const url=URL.createObjectURL(new Blob([result.text],{type:'application/json'}))
       const link=h('a');link.href=url;link.download=filename??`arcbery-backup-${new Date().toISOString().slice(0,10)}.json`;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)
-      status='Backup exported. Keep it private: it contains browsing URLs and titles.'
+      report('Backup exported.')
     }catch(err){error=String(err.message??err)}lastKey='';schedule()
   }
   function chooseBackup(file) {
@@ -181,7 +184,7 @@ function init() {
   async function importBackup() {
     if(!backupText||backupBusy)return
     backupBusy=true;render()
-    try {const result=await msg('importBackup',{text:backupText});if(result?.error)throw Error(result.error);status=`Imported ${result.count} workspaces. Open them via Manage workspaces.`;backupText=null;backupName='';backupOpen=false}
+    try {const result=await msg('importBackup',{text:backupText});if(result?.error)throw Error(result.error);report(`Imported ${result.count} workspaces.`);backupText=null;backupName='';backupOpen=false}
     catch(err){error=String(err.message??err)}finally{backupBusy=false;lastKey='';schedule()}
   }
   function editBookmark(b,key) {
@@ -209,7 +212,7 @@ function init() {
     selectForContext(tabKey(tab.id))
     const n = selected.size, args = selectionArgs(), items = selectionMenu()
     if (n === 1) {
-      items.push(['New child tab',()=>run('newTab',{parentId:tab.id})],['Save entire tab branch…',()=>{if(window.confirm('Save this tab and all descendants as nested bookmarks? Live tabs stay open.'))run('saveBranch',{tabId:tab.id})}],
+      items.push(['New child tab',()=>run('newTab',{parentId:tab.id})],['Save entire tab branch…',()=>{if(window.confirm('Save this entire tab branch?'))run('saveBranch',{tabId:tab.id})}],
         [tab.protected?'Remove tab protection':'Protect tab from unloading',()=>run('protectTab',{tabId:tab.id,protected:!tab.protected})],
         [tab.muted?'Unmute tab':'Mute tab',()=>run('muteTab',{tabId:tab.id})])
       if(tab.bookmarkId){const b=flattenBookmarks(state.root).get(tab.bookmarkId);if(b)items.push(...bookmarkActions(b));}
@@ -230,12 +233,12 @@ function init() {
     if(selected.size>1){contextMenu(e,selectionMenu());return}
     const items=selectionMenu().filter(([label])=>!['Move to workspace…','Save to bookmarks','Copy links as Markdown'].includes(label))
     items.push(...bookmarkActions(b))
-    if(!b.url)items.push(['Folder color…',()=>contextMenu(e,folderColors.map(([label,color])=>[label,()=>run('folderColor',{folderId:b.id,color})]))],['Create nested folder…',()=>folderForm(b.id)],['Import links…',()=>openBulk(b.id)],['Unload folder tabs',async()=>{try{const r=await msg('unloadFolder',{folderId:b.id});if(r?.error)throw Error(r.error);status=`Unloaded ${r.unloaded} tabs · ${r.remaining} retained${Object.keys(r.reasons??{}).length?' ('+Object.entries(r.reasons).map(([reason,n])=>`${n} ${reason}`).join(', ')+')':''}${r.alreadyUnloaded?` · ${r.alreadyUnloaded} already unloaded`:''}.`;lastKey='';schedule()}catch(err){error=String(err.message??err);lastKey='';schedule()}}],['Turn into new workspace',()=>offerTransfer({folderId:b.id,newOnly:true})],['Move folder to workspace…',()=>offerTransfer({folderId:b.id})],['Copy folder links as Markdown',()=>copyMarkdown({bookmarkId:b.id})],['Delete folder',()=>deleteFolder(b.id)])
+    if(!b.url)items.push(['Folder color…',()=>contextMenu(e,folderColors.map(([label,color])=>[label,()=>run('folderColor',{folderId:b.id,color})]))],['Create nested folder…',()=>folderForm(b.id)],['Import links…',()=>openBulk(b.id)],['Unload folder tabs',async()=>{try{const r=await msg('unloadFolder',{folderId:b.id});if(r?.error)throw Error(r.error);report(`Unloaded ${r.unloaded} tabs · ${r.remaining} retained${Object.keys(r.reasons??{}).length?' ('+Object.entries(r.reasons).map(([reason,n])=>`${n} ${reason}`).join(', ')+')':''}.`);lastKey='';schedule()}catch(err){error=String(err.message??err);lastKey='';schedule()}}],['Turn into new workspace',()=>offerTransfer({folderId:b.id,newOnly:true})],['Move folder to workspace…',()=>offerTransfer({folderId:b.id})],['Copy folder links as Markdown',()=>copyMarkdown({bookmarkId:b.id})],['Delete folder',()=>deleteFolder(b.id)])
     else items.push(['Move bookmark to workspace…',()=>offerTransfer({bookmarkId:b.id})],['Copy link as Markdown',()=>copyMarkdown({bookmarkId:b.id})],['Delete bookmark',()=>run('deleteBookmark',{bookmarkId:b.id})])
     contextMenu(e,items)
   }
   async function deleteFolder(folderId) {
-    if(await run('deleteFolder',{folderId})) { clearSelection(); status='Folder deleted. Undo with ⌘Z / Ctrl+Z.'; lastKey='';schedule() }
+    if(await run('deleteFolder',{folderId})) { clearSelection(); status='Folder deleted.'; lastKey='';schedule() }
   }
   function registerItem(row,key) {
     row.dataset.selectionKey=key
@@ -322,22 +325,31 @@ function init() {
     },'ws-identity')
     const color = identities.find(i=>i.cookieStoreId===ws.containerId)?.colorCode
     if(color && /^#[0-9a-f]{6}$/i.test(color)) identity.style.setProperty('--ws-identity-color',color)
-    const actions = () => [[ws.bookmarksVisible?'Hide bookmarks':'Show bookmarks',()=>run('toggle')],
-      ['New tab',()=>run('newTab')],['New bookmark folder…',()=>folderForm(root.id)],['Import links…',()=>openBulk(root.id)],['Appearance…',()=>{appearanceOpen=true;appearanceDraft=normalizeAppearance(state.appearance);appearanceDraft.folderColor=displayFolderColor(appearanceDraft.folderColor);render()}],
-      ['Rename workspace…',()=>{renameOpen=true;render();shell.querySelector('.ws-rename-form input')?.focus()}],
-      ['Manage workspaces…',()=>{launcher=!launcher;render()}],
-      ...(workspaces.length?[['Move workspace into folder…',()=>{pendingMerge=ws.id;render()}]]:[]),
+    // Footer menu opens upward. Rare/destructive controls are farthest
+    // from the pointer; focus and scroll start at the safe, common end.
+    const footerSubmenu = items=>contextMenu({preventDefault(){},stopPropagation(){},clientX:10,clientY:innerHeight-50},items)
+    const actions = () => [
+      ['Delete workspace permanently…',()=>{deleteTarget=ws.id;render()}],
+      ...(state.undoAvailable?[['Forget last undo action',()=>run('dismissUndo')]]:[]),
+      ...(classic?[['Switch to classic Sidebery',switchClassic]]:[]),
+      ['Appearance…',()=>{appearanceOpen=true;appearanceDraft=normalizeAppearance(state.appearance);appearanceDraft.folderColor=displayFolderColor(appearanceDraft.folderColor);render()}],
       ['Backup / import…',()=>{backupOpen=!backupOpen;render()}],
-      ...(state.undoAvailable?[['Undo last Arcbery action',()=>run('undo')],['Forget last undo action',()=>run('dismissUndo')]]:[]),
-      ['Domain routing…',()=>{routingOpen=!routingOpen;render()}],
-      ['Unload inactive tabs…',()=>{contextMenu({preventDefault(){},stopPropagation(){},clientX:10,clientY:innerHeight-50},[0,15,30,60,120].map(minutes=>[`${(ws.unloadMinutes??0)===minutes?'✓ ':''}${minutes?`After ${minutes} minutes`:'Off'}`,()=>run('unloadPolicy',{minutes})]))}],
-      ['Suspend workspace',()=>run('suspend')],
-      ['Loaded-tab budget…',()=>contextMenu({preventDefault(){},stopPropagation(){},clientX:10,clientY:innerHeight-50},[0,30,50,100,150,200,300,500].map(cap=>[`${(state.loadedBudget??150)===cap?'✓ ':''}${cap?`${cap} loaded tabs across workspaces`:'Unlimited'}`,()=>run('loadedBudget',{cap})]))],
+      ['Loaded-tab budget…',()=>footerSubmenu([0,30,50,100,150,200,300,500].map(cap=>[`${(state.loadedBudget??150)===cap?'✓ ':''}${cap?`${cap} loaded tabs`:'Unlimited'}`,()=>run('loadedBudget',{cap})]))],
       [state.automaticUnloadingPaused?'Resume automatic unloading':'Pause automatic unloading',()=>run('pauseAutomaticUnloading',{paused:!state.automaticUnloadingPaused})],
+      ['Automatic unloading…',()=>footerSubmenu([0,15,30,60,120].map(minutes=>[`${(ws.unloadMinutes??0)===minutes?'✓ ':''}${minutes?`After ${minutes} minutes`:'Off'}`,()=>run('unloadPolicy',{minutes})]))],
+      ['Domain routing…',()=>{routingOpen=!routingOpen;render()}],
+      ...(workspaces.length?[['Move workspace into folder…',()=>{pendingMerge=ws.id;render()}]]:[]),
+      ['Rename workspace…',()=>{renameOpen=true;render();shell.querySelector('.ws-rename-form input')?.focus()}],
+      ['Close workspace',()=>run('closeWorkspace')],
+      ['Unload workspace now',()=>run('suspend')],
       ['Previous tab',()=>run('mru')],
-      ['Close workspace',()=>run('closeWorkspace')],['Delete workspace permanently…',()=>{deleteTarget=ws.id;render()}],
-      ...(classic?[['Switch to classic Sidebery',switchClassic]]:[])]
-    const manage = e=>contextMenu(e,actions())
+      ['Import links…',()=>openBulk(root.id)],
+      ...(state.undoAvailable?[['Undo last Arcbery action',()=>run('undo')]]:[]),
+      ['Manage workspaces…',()=>{launcher=!launcher;render()}],
+      ['New bookmark folder…',()=>folderForm(root.id)],
+      ['New tab',()=>run('newTab')],
+      [ws.bookmarksVisible?'Hide bookmarks':'Show bookmarks',()=>run('toggle')]]
+    const manage = e=>contextMenu(e,actions(),{bottom:true})
     const savedCount=[...flattenBookmarks(root).values()].filter(n=>n.url).length
     identity.title = `Change identity · Right-click for workspace actions\n${tabs.filter(t=>!t.discarded).length} loaded / ${tabs.length} tabs · ${savedCount} bookmarks · ${tabs.filter(t=>t.protected).length} protected`;
      identity.addEventListener('contextmenu',manage); footer.append(identity)
@@ -352,11 +364,11 @@ function init() {
       shell.prepend(form);form.querySelector('input').focus()
     }
     if(backupOpen) {
-      const panel=h('section','ws-confirm-delete');panel.append(h('p','','Export all Arcbery workspaces, bookmark folders and recoverable items as a JSON file. Cookies, passwords, history and page state are not included.'),btn('Export backup','Export workspace backup',()=>exportBackup()))
+      const panel=h('section','ws-confirm-delete'),exportButton=btn('Export backup','Export workspace backup',()=>exportBackup());exportButton.title='Export workspace backup (contains private URLs and titles; no cookies or passwords)';panel.append(h('p','','Backup / import'),exportButton)
       if(state.autoBackup){const a=state.autoBackup;panel.append(h('p','ws-note',a.enabled===false?'Automatic backups are off.':`Automatic backups · ${a.lastDaily?'Last daily: '+new Date(a.lastDaily).toLocaleString():'No backup yet'}${a.error?' · '+a.error:''}`),btn(a.enabled===false?'Enable automatic backups':'Disable automatic backups','Toggle automatic backups',()=>run('autoBackupPolicy',{enabled:a.enabled===false})),btn('Back up now','Save automatic backup now',()=>run('autoBackupNow')))}
       const file=h('input');file.type='file';file.accept='.json,application/json';file.setAttribute('aria-label','Choose Arcbery backup');file.addEventListener('change',()=>chooseBackup(file.files?.[0]));panel.append(file)
-      if(backupText){panel.append(h('p','ws-note',`${backupName} — ${backupValidation?.checksummed?'Checksum verified':'Legacy backup: structure verified'} · ${backupValidation?.count??'?'} workspaces. Import as new closed workspaces; existing data is kept.`));const go=btn(backupBusy?'Importing…':'Import as new workspaces','Confirm import',importBackup,'ws-primary');go.disabled=backupBusy;panel.append(go)}
-      for(const tx of state.transactions??[]){const row=h('section','ws-confirm-delete');row.append(h('p','ws-warning',`Interrupted ${tx.kind} · ${new Date(tx.startedAt).toLocaleString()}. Existing browser data is retained; export the checkpoint and import separately if needed. ${tx.completedWorkspaces??0?`Verified imported workspaces: ${tx.completedWorkspaces}. `:''}${tx.createdRoots?.length?`Created bookmark roots: ${tx.createdRoots.length}. Incomplete folders may remain in Firefox bookmarks.`:''}`),btn('Download pre-operation checkpoint','Download recovery checkpoint',()=>exportBackup('transactionBackup',{id:tx.id},`arcbery-recovery-${tx.id}.json`)));if(tx.hasInput)row.append(btn('Download original import','Download original import',()=>exportBackup('transactionBackup',{id:tx.id,input:true},`arcbery-import-${tx.id}.json`)));row.append(btn('Dismiss recovery record…','Dismiss recovery record',()=>{if(window.confirm('Remove this recovery checkpoint? Download it first if you need it.'))run('dismissTransaction',{id:tx.id,confirmed:true})}));panel.append(row)}
+      if(backupText){panel.append(h('p','ws-note',`${backupName} · ${backupValidation?.count??'?'} workspaces · ${backupValidation?.checksummed?'Checksum verified':'Structure verified'}`));const go=btn(backupBusy?'Importing…':'Import as new workspaces','Confirm import',importBackup,'ws-primary');go.disabled=backupBusy;panel.append(go)}
+      for(const tx of state.transactions??[]){const row=h('section','ws-confirm-delete');row.append(h('p','ws-warning',`Interrupted: ${tx.kind} · ${new Date(tx.startedAt).toLocaleString()}`),btn('Download pre-operation checkpoint','Download recovery checkpoint',()=>exportBackup('transactionBackup',{id:tx.id},`arcbery-recovery-${tx.id}.json`)));if(tx.hasInput)row.append(btn('Download original import','Download original import',()=>exportBackup('transactionBackup',{id:tx.id,input:true},`arcbery-import-${tx.id}.json`)));row.append(btn('Dismiss recovery record…','Dismiss recovery record',()=>{if(window.confirm('Remove this recovery checkpoint? Download it first if you need it.'))run('dismissTransaction',{id:tx.id,confirmed:true})}));panel.append(row)}
       const done=btn('Done','Close backup settings',()=>{backupOpen=false;backupText=null;backupName='';render()});done.disabled=backupBusy;panel.append(done);contents.push(panel)
     }
     if(appearanceOpen){
@@ -372,12 +384,12 @@ function init() {
     }
     if(bulkTarget!==null){
       const panel=h('section','ws-confirm-delete ws-bulk'),area=h('textarea');area.placeholder='https://example.com/\n[Page title](https://example.org/)';area.setAttribute('aria-label','Links to import');area.value=bulkText;area.addEventListener('input',()=>{bulkText=area.value});area.addEventListener('focus',()=>{editing=true});area.addEventListener('blur',()=>{editing=false;schedule()});area.disabled=bulkBusy
-      panel.append(h('p','','Import links into '+(flattenBookmarks(root).get(bulkTarget)?.title??'workspace')+'. One URL or Markdown link per line. Existing exact URLs in this folder are skipped.'),area,btn('Cancel','Cancel link import',()=>{bulkTarget=null;bulkText='';editing=false;render()}))
-      const go=btn(bulkBusy?'Importing…':'Import links','Confirm link import',async()=>{if(bulkBusy)return;bulkBusy=true;editing=false;error='';render();try{const r=await msg('bulkImport',{parentId:bulkTarget,text:bulkText});if(r?.error)throw Error(r.error);status=`Added ${r.added} bookmarks · ${r.skipped} duplicates skipped.`;bulkTarget=null;bulkText=''}catch(err){error=String(err.message??err)}finally{bulkBusy=false;lastKey='';schedule()}},'ws-primary');go.disabled=bulkBusy;panel.append(go);contents.push(panel)
+      panel.append(h('p','','Import into '+(flattenBookmarks(root).get(bulkTarget)?.title??'workspace')),area,btn('Cancel','Cancel link import',()=>{bulkTarget=null;bulkText='';editing=false;render()}))
+      const go=btn(bulkBusy?'Importing…':'Import links','Confirm link import',async()=>{if(bulkBusy)return;bulkBusy=true;editing=false;error='';render();try{const r=await msg('bulkImport',{parentId:bulkTarget,text:bulkText});if(r?.error)throw Error(r.error);report(`Added ${r.added} bookmarks · ${r.skipped} skipped.`);bulkTarget=null;bulkText=''}catch(err){error=String(err.message??err)}finally{bulkBusy=false;lastKey='';schedule()}},'ws-primary');go.disabled=bulkBusy;panel.append(go);contents.push(panel)
     }
     if(routingOpen) {
       const panel=h('section','ws-confirm-delete')
-      panel.append(h('p','','Route new tabs to this workspace (same identity only). Subdomains are included.'),
+      panel.append(h('p','','Domain routing'),
         field('Add domain','',value=>run('routeDomain',{url:/^https?:\/\//i.test(value)?value:'https://'+value}),'example.com'))
       for(const r of (state.domainRoutes??[]).filter(r=>r.workspaceId===ws.id)) {
         const row=h('div','ws-line');row.append(h('span','ws-main',r.domain),btn('×','Remove '+r.domain,()=>run('routeDomain',{url:'https://'+r.domain,remove:true})));panel.append(row)
@@ -391,19 +403,30 @@ function init() {
     }
     if(pendingIdentity) {
       const panel=h('section','ws-confirm-delete')
-      panel.append(h('p','', 'Change identity? Web tabs in another container will reopen and may lose page state and history. Firefox management pages stay in their original identity.'))
+      panel.append(h('p','', 'Change identity? Tabs will reload; page state may be lost.'))
       const actions=h('div','ws-line')
       if(pendingIdentity.create) panel.append(field('Create and switch','',name=>{pendingIdentity=null;run('changeIdentity',{name})},'Identity name'))
       else actions.append(btn('Switch to '+pendingIdentity.nameLabel,'Confirm identity change',()=>{const {containerId}=pendingIdentity;pendingIdentity=null;run('changeIdentity',{containerId})},'ws-primary'))
       actions.append(btn('Cancel','Cancel identity change',()=>{pendingIdentity=null;render()}));panel.append(actions);contents.push(panel)
     }
+    function addDestinationOptions(select,choices){
+      for(const w of choices){
+        const ambiguous=choices.filter(other=>other.name===w.name).length>1
+        const opt=h('option','',ambiguous?`${w.name} · ${identityName(w.containerId)} · ${w.status}`:w.name)
+        opt.value=w.id;opt.title=`${identityName(w.containerId)} · ${w.status}`;select.append(opt)
+      }
+    }
+    function identityChangeWarning(panel,select,choices,sourceContainer){
+      const note=h('small','ws-warning','Different identity: tabs reopen unloaded or reload.');note.hidden=true
+      const update=()=>{const dest=choices.find(w=>w.id===select.value);note.hidden=!dest||dest.containerId===sourceContainer}
+      select.addEventListener('change',update);panel.append(note);update()
+    }
     if(pendingTransfer) {
       const panel=h('section','ws-confirm-delete');panel.append(h('p','',pendingTransfer.folderId?'Move bookmark folder to workspace':pendingTransfer.bookmarkId?'Move bookmark to workspace':'Move selected items to workspace'))
       const select=h('select','ws-destination');select.setAttribute('aria-label','Destination workspace')
       const first=h('option','','New workspace (new window)');first.value='';select.append(first);select.disabled=!!pendingTransfer.newOnly
-      for(const w of [...workspaces].sort((a,b)=>b.updated-a.updated)) { const opt=h('option','',`${w.name} · ${w.status} · ${identityName(w.containerId)}`); opt.value=w.id;select.append(opt) }
-      const notice=h('p','ws-note','New workspaces inherit the current identity. Moving to another identity reopens affected tabs.')
-      panel.append(select,notice)
+      addDestinationOptions(select,[...workspaces].sort((a,b)=>b.updated-a.updated))
+      panel.append(select);identityChangeWarning(panel,select,workspaces,ws.containerId)
       const actions=h('div','ws-line')
       actions.append(btn('Move','Confirm workspace transfer',async()=>{const arg={...pendingTransfer,...(select.value?{workspaceId:select.value}:{})};pendingTransfer=null;if(await run('transfer',arg)){selected.clear();anchor=null}schedule()},'ws-primary'),btn('Cancel','Cancel transfer',()=>{pendingTransfer=null;render()}))
       panel.append(actions);contents.push(panel)
@@ -411,27 +434,25 @@ function init() {
     if(pendingMerge){
       const all=[ws,...workspaces],source=all.find(w=>w.id===pendingMerge)
       if(source){
-        const panel=h('section','ws-confirm-delete');panel.append(h('p','',`Move “${source.name}” into a folder in another workspace?`))
+        const panel=h('section','ws-confirm-delete');panel.append(h('p','',`Move “${source.name}” into…`))
         const select=h('select','ws-destination');select.setAttribute('aria-label','Merge destination workspace')
-        for(const w of all.filter(w=>w.id!==source.id)){const opt=h('option','',`${w.name} · ${w.status} · ${identityName(w.containerId)}`);opt.value=w.id;select.append(opt)}
-        panel.append(select,h('p','ws-note','All bookmarks and ordinary tabs become saved items inside one folder. Live tabs in the same identity move intact; changed identities reopen unloaded. A live source window closes only after the move is verified. Closed sources can be merged without opening them.'))
+        const choices=all.filter(w=>w.id!==source.id);addDestinationOptions(select,choices)
+        panel.append(select);identityChangeWarning(panel,select,choices,source.containerId)
         const actions=h('div','ws-line');const move=btn('Move workspace','Confirm workspace merge',async()=>{const workspaceId=select.value;if(!workspaceId)return;move.disabled=true;const sourceId=pendingMerge;const ok=await run('mergeWorkspace',{sourceId,workspaceId,confirmed:true});if(ok){pendingMerge=null;launcher=false;clearSelection()}else move.disabled=false;lastKey='';schedule()},'ws-primary')
         move.disabled=!select.options.length;actions.append(move,btn('Cancel','Cancel workspace merge',()=>{pendingMerge=null;render()}));panel.append(actions);contents.push(panel)
       }
     }
-    if(ws.restoreNotice){const notice=h('section','ws-note');notice.append(h('span','',ws.restoreNotice),btn('Dismiss','Dismiss restore notice',()=>run('dismissRestoreNotice')));contents.push(notice)}
+    if(ws.restoreNotice){footer.append(btn('⚠',`Some pages were not reopened. ${ws.restoreNotice} Click to dismiss.`,()=>run('dismissRestoreNotice'),'ws-identity-mismatch ws-restore-notice'))}
     if (error) contents.push(h('p', 'ws-error', error))
-    if(status) contents.push(h('p','ws-note',status))
+    if(status&&!status.startsWith('Folder deleted.')) contents.push(h('p','ws-note',status))
     const doomed = deleteTarget === ws.id ? ws : workspaces.find(w=>w.id===deleteTarget)
     if (doomed) {
       const panel=h('section','ws-confirm-delete'); panel.setAttribute('role','group');panel.setAttribute('aria-label','Confirm permanent deletion')
-      panel.append(h('p','','Permanently delete “'+doomed.name+'”, all its bookmarks and saved tabs? '+(doomed.id===ws.id?'This window will close. ':'')+'The container will be kept.'))
+      panel.append(h('p','','Delete “'+doomed.name+'” and all its saved items permanently?'))
       const actions=h('div','ws-line')
       actions.append(btn('Cancel','Cancel deletion',()=>{deleteTarget=null;render()}),btn('Delete permanently','Confirm permanent workspace deletion',async()=>{const target=deleteTarget;deleteTarget=null;render();await run('deleteWorkspace',{workspaceId:target,confirmed:true})},'ws-danger'))
       panel.append(actions);contents.push(panel)
     }
-    const wrong = tabs.filter(t => t.cookieStoreId !== ws.containerId && !isManagementPage(t.url))
-    if (wrong.length) contents.push(h('p', 'ws-warning', `${wrong.length} tab(s) use another identity. Change identity again to migrate them.`))
     // Only mismatched rows get an indicator. Do not imply that the container
     // default is the actual identity of a preserved native management page.
     const markIdentity = (row, tab) => {
@@ -684,7 +705,7 @@ function init() {
       list.addEventListener('contextmenu', e=>{if(!e.target.closest('.ws-line'))contextMenu(e,[['New bookmark folder…',()=>folderForm(root.id)],['Import links…',()=>openBulk(root.id)],['Hide bookmarks',()=>run('toggle')]])})
       const rows=[];for(const b of (root.children??[]).filter(visibleBookmark))collectBookmark(b,[],rows)
       mountSection(list,rows)
-      if (!rows.length) list.append(h('p','ws-note','Drag tabs here to save them.'))
+      if (!rows.length) list.append(h('p','ws-note','Drop tabs here'))
       contents.push(list)
       const divider = h('div','ws-divider'); divider.setAttribute('role','separator'); divider.setAttribute('aria-label','Bookmarks and tabs'); divider.setAttribute('aria-orientation','horizontal')
       contents.push(divider)

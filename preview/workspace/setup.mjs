@@ -18,7 +18,6 @@ function updateIdentity() {
   const creating = identity.value === 'new'
   $('new-identity').hidden = !creating
   $('identity-name').required = creating
-  $('identity-hint').textContent = creating ? 'Create a new isolated login identity.' : identity.value===state.workspace.containerId ? 'Inherited from your previous window.' : 'Use this existing login identity.'
 }
 async function perform(action,arg) {
   if(busy)return
@@ -54,7 +53,7 @@ function showWorkspaces() {
       list.append(row)
       if(pendingDelete===w.id&&w.status!=='open'){
         const panel=document.createElement('div');panel.className='ws-confirm';panel.setAttribute('role','group');panel.setAttribute('aria-label','Confirm permanent deletion')
-        const warning=document.createElement('p');warning.textContent=`Permanently delete “${w.name}”, all its bookmarks and saved tabs? Its container will be kept.`
+        const warning=document.createElement('p');warning.textContent=`Delete “${w.name}” and all its saved items permanently?`
         panel.append(warning,makeButton('Cancel','Cancel deletion',()=>{pendingDelete=null;showWorkspaces()}),makeButton('Delete permanently',`Permanently delete ${w.name}`,()=>perform('deleteWorkspace',{workspaceId:w.id,confirmed:true}),'ws-danger'));list.append(panel)
       }
     }
