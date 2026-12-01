@@ -27,6 +27,7 @@ with ZipFile(output) as archive:
     assert not any('.git' in Path(name).parts for name in archive.namelist())
     for file in (manifest['background']['page'], manifest['sidebar_action']['default_panel'],
                  manifest['sidebar_action']['default_icon'], manifest['browser_action']['default_icon'],
+                 manifest['browser_action']['default_popup'],
                  *manifest['icons'].values()):
         assert file in archive.namelist(), f'Missing {file}'
 print(output)

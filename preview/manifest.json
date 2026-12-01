@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Arcbery",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "description": "Arcbery development preview: window-based workspaces, tree tabs and live bookmarks. Based on Sidebery.",
   "browser_specific_settings": {
     "gecko": {
@@ -23,7 +23,9 @@
     "unlimitedStorage",
     "sessions",
     "alarms",
-    "clipboardWrite"
+    "clipboardWrite",
+    "search",
+    "downloads"
   ],
   "icons": {
     "48": "icon.svg"
@@ -37,8 +39,9 @@
     "default_panel": "sidebar.html"
   },
   "browser_action": {
-    "default_title": "Toggle workspace sidebar",
-    "default_icon": "icon.svg"
+    "default_title": "Arcbery command palette",
+    "default_icon": "icon.svg",
+    "default_popup": "workspace/palette.html"
   },
   "commands": {
     "workspace_save_active_tab": {
@@ -64,6 +67,23 @@
     },
     "workspace_undo": {
       "description": "Undo last Arcbery action"
+    },
+    "workspace_palette_current": {
+      "suggested_key": {
+        "default": "Alt+Shift+L",
+        "mac": "MacCtrl+Shift+L"
+      },
+      "description": "Open Arcbery palette (current tab)"
+    },
+    "workspace_palette_new": {
+      "suggested_key": {
+        "default": "Alt+Shift+N",
+        "mac": "MacCtrl+Shift+N"
+      },
+      "description": "Open Arcbery palette (new tab)"
+    },
+    "workspace_mru": {
+      "description": "Switch to previous workspace tab"
     }
   },
   "omnibox": {
