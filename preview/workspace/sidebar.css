@@ -188,3 +188,7 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 #workspace-shell .ws-recovery{margin-inline-start:auto;color:light-dark(#935400,#ffc395);font-size:12px}
 /* Virtual row mounts/unmounts must not trigger native scroll anchoring. */
 .ws-content { overflow-anchor: none; }
+
+/* Uncolored folders match the ordinary text, including collapsed folders. */
+#workspace-shell .ws-folder-toggle{color:var(--ws-folder-color,currentColor)}
+#workspace-shell .ws-content:focus{outline:none}

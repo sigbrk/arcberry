@@ -47,7 +47,7 @@ async function fixture() {
   const cmd=(id,action,arg)=>controller.command(id,action,arg)
   const state=id=>cmd(id,'state')
   const settle=async()=>{for(let i=0;i<12;i++)await controller.idle();assert.deepEqual(errors,[])}
-  return {...mock,identity,first,controller,cmd,state,settle}
+  return {...mock,identity,first,controller,cmd,state,settle,errors}
 }
 test('new normal windows inherit the focused workspace container; private windows do not',async()=>{
   const f=await fixture();const second=f.addWindow();await f.settle();const s=await f.state(second.id)
@@ -145,13 +145,13 @@ test('saving a tab to the collapsed shelf reveals it rather than closing it',asy
   await f.cmd(id,'saveTabs',{tabIds:[a.id]});await f.settle();const s=await f.state(id)
   assert.equal(s.workspace.bookmarksVisible,true);assert.equal(s.tabs.length,2);assert.ok(s.tabs.find(t=>t.id===a.id).bookmarkId)
 })
-test('bulk group rejects wrong-container and duplicate URL selections before creating a folder',async()=>{
+test('bulk group rejects wrong-container selections but preserves duplicate pages',async()=>{
   const f=await fixture(), id=f.first.id;const a=(await f.state(id)).tabs[0]
   const b=await f.api.tabs.create({windowId:id,cookieStoreId:'firefox-default',url:'https://b.example/',active:false})
   const dup=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:a.url,active:false});await f.settle()
-  await assert.rejects(f.cmd(id,'groupTabs',{tabIds:[a.id,b.id],name:'Bad'}),/workspace identity/)
-  await assert.rejects(f.cmd(id,'groupTabs',{tabIds:[a.id,dup.id],name:'Bad'}),/duplicate bookmark URLs/)
-  const s=await f.state(id);assert.equal(s.root.children.length,0);assert.equal(s.tabs.length,3);assert.ok(s.tabs.every(t=>!t.bookmarkId))
+  await assert.rejects(f.cmd(id,'groupTabs',{tabIds:[a.id,b.id],name:'Bad'}),/workspace identity/);assert.match(String(f.errors.pop()),/workspace identity/)
+  assert.equal((await f.state(id)).root.children.length,0)
+  await f.cmd(id,'saveSelection',{tabIds:[a.id,dup.id],name:'Duplicate pages'});await f.settle();const s=await f.state(id);assert.equal(s.root.children[0].children.length,2);assert.ok(s.tabs.find(t=>t.id===a.id).bookmarkId!==s.tabs.find(t=>t.id===dup.id).bookmarkId);assert.equal(s.tabs.length,3);assert.equal(s.tabs.find(t=>t.id===b.id).bookmarkId,null)
 })
 test('bulk group rolls back partial bookmark writes and leaves original live tabs intact',async()=>{
   const f=await fixture(), id=f.first.id;const a=(await f.state(id)).tabs[0]
@@ -190,7 +190,7 @@ test('bookmark shortcut uses keypress window and tab even if a different window 
 test('save shortcut leaves blank tabs and private windows unchanged',async()=>{
   const f=await fixture(), id=f.first.id;await f.cmd(id,'newTab');await f.settle()
   const a=(await f.state(id)).tabs.find(t=>t.active)
-  await assert.rejects(f.cmd(id,'saveActiveTab',{tabId:a.id}),/nonblank tabs/)
+  await assert.rejects(f.cmd(id,'saveActiveTab',{tabId:a.id}),/No pages to save/)
   const before=await f.state(id);assert.equal(before.root.children.length,0)
   const privateWin=f.addWindow({incognito:true,url:'https://private.example/'});await f.controller.idle()
   let opened=0;f.api.sidebarAction.open=async()=>{opened++}
@@ -508,7 +508,7 @@ test('undo explicit tab closure restores native session and bookmark attachment'
   await f.cmd(id,'saveTab',{tabId:tab.id});const bookmarkId=(await f.state(id)).tabs[0].bookmarkId
   await f.cmd(id,'newTab');await f.cmd(id,'closeTab',{tabId:tab.id});await f.settle();assert.equal((await f.state(id)).undoAvailable,true)
   await f.cmd(id,'undo');await f.settle();const s=await f.state(id)
-  assert.equal(s.tabs.length,2);assert.equal(s.tabs.find(t=>t.bookmarkId===bookmarkId).url,tab.url);assert.equal(s.undoAvailable,false)
+  assert.equal(s.tabs.length,2);assert.equal(s.tabs.find(t=>t.bookmarkId===bookmarkId).url,tab.url);assert.equal(s.undoAvailable,true) // previous new-tab and bookmark-save edits remain undoable
 })
 test('undo same-container transfer returns exact tab and bookmark to original folder',async()=>{
   const f=await fixture(), id=f.first.id, tab=(await f.state(id)).tabs[0]
@@ -540,7 +540,7 @@ test('undo refuses to move a promoted folder whose contents changed',async()=>{
   const f=await fixture(), id=f.first.id, t=(await f.state(id)).tabs[0]
   await f.cmd(id,'groupTabs',{tabIds:[t.id],name:'Original'});const folder=(await f.state(id)).root.children[0]
   await f.cmd(id,'transfer',{folderId:folder.id});await f.settle();const destId=[...f.wins.keys()].find(x=>x!==id)
-  await f.cmd(destId,'folder',{name:'New work'});await assert.rejects(f.cmd(destId,'undo'),/folder contents changed/)
+  await f.api.bookmarks.create({parentId:folder.id,title:'New work'});await f.settle();await assert.rejects(f.cmd(destId,'undo'),/folder contents changed/)
   assert.equal((await f.api.tabs.get(t.id)).windowId,destId);assert.equal((await f.state(destId)).root.children.length,2)
 })
 test('idle unloading is opt-in and protects active, audible, pinned, shared, loading, split and recent tabs',async()=>{
@@ -709,17 +709,17 @@ test('failed second bookmark move rolls back the first move, all tabs and bookma
 })
 
 
-test('explicit last-tab closure deletes the empty workspace if Firefox closes its window',async()=>{
+test('explicit last-tab closure keeps a blank tab for undo, empty window closure still cleans up',async()=>{
   const f=await fixture(),id=f.first.id,s=await f.state(id),remove=f.api.tabs.remove
   f.api.tabs.remove=async ids=>{await remove(ids);if(f.wins.has(id)&&!(await f.api.tabs.query({windowId:id})).length)await f.api.windows.remove(id)}
   await f.cmd(id,'closeTab',{tabId:s.tabs[0].id});await f.settle()
-  assert.equal(f.storage[STORAGE_KEY].workspaces[s.workspace.id],undefined);assert.ok(f.identities.has(f.identity.cookieStoreId))
+  assert.ok(f.wins.has(id));assert.equal((await f.state(id)).tabs.length,1);assert.ok((await f.state(id)).undoAvailable);await f.cmd(id,'closeWorkspace');await f.settle();assert.equal(f.storage[STORAGE_KEY].workspaces[s.workspace.id],undefined);assert.ok(f.identities.has(f.identity.cookieStoreId))
 })
-test('explicit last live bookmark closure preserves saved bookmark and clears the session if Firefox closes its window',async()=>{
+test('explicit last live bookmark closure preserves saved bookmark and keeps a blank tab for undo',async()=>{
   const f=await fixture(),id=f.first.id;await f.cmd(id,'saveActiveTab');await f.settle();const s=await f.state(id),remove=f.api.tabs.remove
   f.api.tabs.remove=async ids=>{await remove(ids);if(f.wins.has(id)&&!(await f.api.tabs.query({windowId:id})).length)await f.api.windows.remove(id)}
   await f.cmd(id,'closeTab',{tabId:s.tabs[0].id});await f.settle()
-  const saved=f.storage[STORAGE_KEY].workspaces[s.workspace.id];assert.equal(saved.status,'closed');assert.deepEqual(saved.snapshot,[]);assert.ok(f.nodes.has(s.root.children[0].id))
+  const saved=f.storage[STORAGE_KEY].workspaces[s.workspace.id];assert.equal(saved.status,'open');assert.equal(saved.snapshot.length,1);assert.equal(saved.snapshot[0].bookmarkId,null);assert.ok(f.nodes.has(s.root.children[0].id));await f.cmd(id,'undo');await f.settle();assert.equal((await f.state(id)).tabs[0].bookmarkId,s.root.children[0].id)
 })
 
 
@@ -796,7 +796,9 @@ test('undo folder deletion does not overwrite a new bookmark binding',async()=>{
   await f.cmd(id,'groupTabs',{tabIds:[t.id],name:'Original'});const folder=(await f.state(id)).root.children[0]
   await f.cmd(id,'deleteFolder',{folderId:folder.id});await f.cmd(id,'saveTab',{tabId:t.id});await f.settle()
   const newBinding=(await f.state(id)).tabs[0].bookmarkId
-  await f.cmd(id,'undo');await f.settle();const s=await f.state(id)
+  // An external modification is not an Arcbery edit. Dismiss the new save's
+  // undo record to specifically test the older deletion recovery.
+  await f.cmd(id,'dismissUndo');await f.cmd(id,'undo');await f.settle();const s=await f.state(id)
   assert.equal(s.tabs[0].bookmarkId,newBinding);assert.ok(s.root.children.some(n=>n.id===folder.id))
 })
 test('deleted folder survives controller restart as native recovery data',async()=>{
@@ -955,7 +957,7 @@ test('protected tab closure requires confirmation; suspension does not close or 
   const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://c.example/'})
   await f.settle();await f.cmd(id,'protectTab',{tabId:a.id,protected:true});await f.cmd(id,'suspend');await f.settle()
   assert.equal((await f.api.tabs.get(c.id)).discarded,true);assert.ok(!(await f.api.tabs.get(a.id)).discarded);assert.ok(!(await f.api.tabs.get(b.id)).discarded)
-  await assert.rejects(f.cmd(id,'closeTab',{tabId:a.id}),/Confirm closure/);assert.ok(f.tabs.has(a.id))
+  await assert.rejects(f.cmd(id,'closeTab',{tabId:a.id}),/Confirm closure/);assert.match(String(f.errors.pop()),/Confirm closure/);assert.ok(f.tabs.has(a.id))
   await f.cmd(id,'closeTab',{tabId:a.id,confirmed:true});assert.ok(!f.tabs.has(a.id))
 })
 test('URL fallback creates inactive tabs discarded and preserves tab protection',async()=>{
@@ -1179,4 +1181,31 @@ test('grouped native subtree rejects a misplaced descendant and rolls back all a
   f.api.bookmarks.create=async info=>create(info.url===b.url?{...info,parentId:root.id}:info)
   await assert.rejects(f.cmd(id,'groupTabs',{tabIds:[a.id],name:'Failed nested group'}),/Not all selected tabs|hierarchy could not be verified/)
   f.api.bookmarks.create=create;await f.controller.idle();const s=await f.state(id);assert.equal(s.root.children.length,0);assert.equal(s.tabs.length,2);assert.ok(s.tabs.every(t=>!t.bookmarkId))
+})
+
+
+// v0.23 regressions: test the single public action used by the sidebar.
+test('saveSelection accepts nested duplicate URLs and blank descendants without dropping research',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0];const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:a.url,openerTabId:a.id,active:false});const blank=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'about:blank',openerTabId:b.id,active:false});const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://grandchild.example/',openerTabId:blank.id,active:false});await f.settle();const r=await f.cmd(id,'saveSelection',{tabIds:[a.id],name:'Research'});await f.settle();const s=await f.state(id),outer=s.root.children[0],branch=outer.children[0],nested=branch.children[1],underBlank=nested.children[1];assert.equal(r.saved,3);assert.equal(r.skippedBlank,1);assert.equal(branch.children[0].url,a.url);assert.equal(nested.children[0].url,b.url);assert.equal(underBlank.children[0].url,c.url);assert.equal(s.tabs.find(t=>t.id===blank.id).bookmarkId,null);await f.cmd(id,'undo');await f.settle();assert.equal((await f.state(id)).root.children.length,0);assert.ok((await f.state(id)).tabs.every(t=>!t.bookmarkId))
+})
+test('unpinning an attached child places it at top of ordinary tabs and undo restores original location',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0];const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://child.example/',openerTabId:a.id,active:true});await f.settle();await f.cmd(id,'saveSelection',{tabIds:[a.id]});await f.cmd(id,'newTab');await f.settle();const before=(await f.state(id)).tabs.find(t=>t.id===b.id);await f.cmd(id,'saveActiveTab',{tabId:b.id});await f.settle();let s=await f.state(id),t=s.tabs.find(t=>t.id===b.id);assert.equal(t.parentId,null);assert.equal(t.bookmarkId,null);assert.equal(t.index,0);await f.cmd(id,'undo');await f.settle();t=(await f.state(id)).tabs.find(t=>t.id===b.id);assert.equal(t.bookmarkId,before.bookmarkId);assert.equal(t.parentId,a.id);assert.equal(t.index,before.index)
+})
+test('closing a parent closes every descendant and one undo restores the full tree and original order',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0];const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://child.example/',openerTabId:a.id,active:false});const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://grandchild.example/',openerTabId:b.id,active:true});await f.settle();await f.cmd(id,'renameTab',{tabId:b.id,title:'Custom child'});await f.cmd(id,'saveSelection',{tabIds:[a.id]});const before=await f.state(id);await f.cmd(id,'closeTab',{tabId:a.id});await f.settle();assert.ok(!f.tabs.has(a.id)&&!f.tabs.has(b.id)&&!f.tabs.has(c.id));assert.equal((await f.state(id)).tabs.length,1);await f.cmd(id,'undo');await f.settle();const after=await f.state(id);assert.equal(after.tabs.length,3);const byUrl=new Map(after.tabs.map(t=>[t.url,t]));assert.equal(byUrl.get(b.url).parentId,byUrl.get(a.url).id);assert.equal(byUrl.get(c.url).parentId,byUrl.get(b.url).id);assert.equal(byUrl.get(b.url).title,'Custom child');assert.ok(byUrl.get(c.url).active);assert.deepEqual(after.tabs.map(t=>t.url),before.tabs.map(t=>t.url));assert.deepEqual(after.tabs.map(t=>t.bookmarkId),before.tabs.map(t=>t.bookmarkId));await f.cmd(id,'undo');await f.settle();assert.ok((await f.state(id)).tabs.every(t=>!t.bookmarkId));await f.cmd(id,'undo');await f.settle();assert.notEqual((await f.state(id)).tabs.find(t=>t.url===b.url).title,'Custom child')
+})
+test('native reopen of a parent reconnects surviving children to its new tab ID',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0];const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://child.example/',openerTabId:a.id,active:true});await f.settle();await f.api.tabs.remove(a.id);await f.settle();assert.equal((await f.state(id)).tabs.find(t=>t.id===b.id).parentId,null);const session=(await f.api.sessions.getRecentlyClosed())[0];const {tab:p}=await f.api.sessions.restore(session.tab.sessionId);await f.settle();assert.notEqual(p.id,a.id);assert.equal((await f.state(id)).tabs.find(t=>t.id===b.id).parentId,p.id)
+})
+test('native reopen of part of a closed branch followed by Arcbery undo does not duplicate tabs',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0];const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://child.example/',openerTabId:a.id,active:false});const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://grandchild.example/',openerTabId:b.id,active:false});await f.settle();await f.cmd(id,'closeTabs',{tabIds:[a.id,b.id]});await f.settle();const closed=await f.api.sessions.getRecentlyClosed();const restored=await f.api.sessions.restore(closed.find(r=>r.tab.url===b.url).tab.sessionId);await f.settle();await f.cmd(id,'undo');await f.settle();const tabs=(await f.state(id)).tabs,byUrl=new Map(tabs.map(t=>[t.url,t]));assert.equal(tabs.length,3);assert.equal(byUrl.get(b.url).id,restored.tab.id);assert.equal(byUrl.get(b.url).parentId,byUrl.get(a.url).id);assert.equal(byUrl.get(c.url).parentId,byUrl.get(b.url).id)
+})
+test('branch close falls back to URLs when native closed-session metadata is missing',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0];const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://child.example/',openerTabId:a.id,active:false});await f.settle();f.api.sessions.getRecentlyClosed=async()=>[];await f.cmd(id,'closeTab',{tabId:a.id});const r=await f.cmd(id,'undo');await f.settle();const tabs=(await f.state(id)).tabs,byUrl=new Map(tabs.map(t=>[t.url,t]));assert.equal(r.fallback,2);assert.equal(byUrl.get(b.url).parentId,byUrl.get(a.url).id);assert.equal(tabs.length,2)
+})
+test('protected descendants require confirmation before any branch tab is closed',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0];const b=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://protected.example/',openerTabId:a.id,autoDiscardable:false});await f.settle();await assert.rejects(f.cmd(id,'closeTab',{tabId:a.id}),/Confirm closure/);assert.match(String(f.errors.pop()),/Confirm closure/);assert.ok(f.tabs.has(a.id)&&f.tabs.has(b.id));await f.cmd(id,'closeTab',{tabId:a.id,confirmed:true});await f.cmd(id,'undo');await f.settle();assert.ok((await f.state(id)).tabs.find(t=>t.url===b.url).protected)
+})
+test('rename ordinary tabs, new folders, settings and bookmark save have individual undo records',async()=>{
+  const f=await fixture(),id=f.first.id,t=(await f.state(id)).tabs[0];await f.cmd(id,'renameTab',{tabId:t.id,title:'Renamed'});await f.api.tabs.update(t.id,{title:'Browser changed'});await f.settle();assert.equal((await f.state(id)).tabs[0].title,'Renamed');await f.cmd(id,'undo');assert.equal((await f.state(id)).tabs[0].title,'Browser changed');await f.cmd(id,'saveSelection',{tabIds:[t.id]});await f.cmd(id,'folder',{name:'Folder'});await f.cmd(id,'folderColor',{folderId:(await f.state(id)).root.children.find(n=>!n.url).id,color:'#f04d4d'});await f.cmd(id,'undo');assert.deepEqual((await f.state(id)).folderColors,{});await f.cmd(id,'undo');assert.equal((await f.state(id)).root.children.length,1);await f.cmd(id,'undo');assert.equal((await f.state(id)).root.children.length,0)
 })

@@ -287,11 +287,11 @@ with sync_playwright() as p:
     page.locator('[data-tab-id="1"] .ws-main').click(modifiers=['Meta'])
     assert page.locator('[aria-selected="true"]').count() == 3
     nested.locator('.ws-main').click(button='right')
-    page.get_by_role('menuitem',name='Create new folder (3 items)…').click()
-    page.get_by_placeholder('New bookmark folder name').fill('Mixed folder')
-    page.get_by_placeholder('New bookmark folder name').press('Enter')
-    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='groupTabs'&&c.arg.name==='Mixed folder')")
-    args = page.evaluate("harness.calls.filter(c=>c.workspaceAction==='groupTabs').at(-1).arg")
+    page.get_by_role('menuitem',name='Save to bookmarks (3 items)…').click()
+    page.get_by_placeholder('New folder name (optional)').fill('Mixed folder')
+    page.get_by_placeholder('New folder name (optional)').press('Enter')
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='saveSelection'&&c.arg.name==='Mixed folder')")
+    args = page.evaluate("harness.calls.filter(c=>c.workspaceAction==='saveSelection').at(-1).arg")
     assert set(args['bookmarkIds']) == {'nested','root-b'} and args['tabIds'] == [1], args
     print('PASS: first Shift-click selects folder without opening, mixed selection groups folders/bookmarks/tabs')
     # Group the same mixed selection from either section's context menu.
@@ -301,11 +301,11 @@ with sync_playwright() as p:
     page.locator('[data-tab-id="1"] .ws-main').click(modifiers=['Meta'])
     assert page.locator('.ws-selection-count').inner_text()=='3 selected'
     page.locator('[data-tab-id="1"] .ws-main').click(button='right')
-    page.get_by_role('menuitem',name='Create new folder (3 items)…').click()
-    page.get_by_placeholder('New bookmark folder name').fill('From ordinary tab')
-    page.get_by_placeholder('New bookmark folder name').press('Enter')
-    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='groupTabs'&&c.arg.name==='From ordinary tab')")
-    args=page.evaluate("harness.calls.filter(c=>c.workspaceAction==='groupTabs').at(-1).arg")
+    page.get_by_role('menuitem',name='Save to bookmarks (3 items)…').click()
+    page.get_by_placeholder('New folder name (optional)').fill('From ordinary tab')
+    page.get_by_placeholder('New folder name (optional)').press('Enter')
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='saveSelection'&&c.arg.name==='From ordinary tab')")
+    args=page.evaluate("harness.calls.filter(c=>c.workspaceAction==='saveSelection').at(-1).arg")
     assert args['bookmarkIds']==['nested'] and set(args['tabIds'])=={7,1},args
     print('PASS: group all selected ordinary tabs, live bookmarks and folders from ordinary-tab context menu')
     # Range selection across different row types must not navigate.
@@ -444,10 +444,10 @@ with sync_playwright() as p:
     assert page.evaluate("harness.calls.some(c=>c.workspaceAction==='bulkImport'&&c.arg.parentId==='folder')")
     page.locator('[data-bookmark-id="folder"] .ws-main').click(button='right');page.get_by_role('menuitem',name='Unload folder tabs').click();page.get_by_text('Unloaded 1 tabs',exact=False).wait_for()
     print('PASS: folder color, bulk import and recursive folder unloading controls')
-    page.once('dialog',lambda dialog:dialog.accept())
-    page.locator('[data-tab-id="1"] .ws-main').click(button='right');page.get_by_role('menuitem',name='Save entire tab branch…').click()
-    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='saveBranch'&&c.arg.tabId===1)")
-    print('PASS: save entire branch action')
+    page.locator('[data-tab-id="1"] .ws-main').click(button='right');page.get_by_role('menuitem',name='Save to bookmarks…',exact=True).click()
+    page.get_by_placeholder('New folder name (optional)').press('Enter')
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='saveSelection'&&c.arg.tabIds.includes(1)&&!c.arg.name)")
+    print('PASS: unified save action without outer folder')
     page.evaluate("()=>{for(let i=0;i<20000;i++)harness.state.root.children.push({id:'big'+i,title:'Large '+i,url:'https://big.example/'+i});harness.emit()}")
     page.wait_for_function("document.querySelector('#workspace-bookmarks')?.classList.contains('ws-virtual')")
     total=page.locator('#workspace-bookmarks').get_attribute('data-row-count')
@@ -499,5 +499,30 @@ with sync_playwright() as p:
         row.locator('.ws-protection').click();page.wait_for_function(f"document.querySelector('[data-tab-id=\"{tid}\"] .ws-protection')?.getAttribute('aria-pressed')==='false'")
     assert page.evaluate("harness.calls.filter(c=>c.workspaceAction==='protectTab').map(c=>c.arg.protected)")==[True,False,True,False]
     print('PASS: hover-only unprotected lock and click-to-protect/unprotect ordinary and live bookmark rows')
+    # Double-click edits labels without opening a bookmark or toggling a folder.
+    pane.evaluate('(el)=>el.scrollTop=0')
+    for selector, label, action, key, value in [
+        ('[data-bookmark-id="folder"]','Rename bookmark','editBookmark','bookmarkId','folder'),
+        ('[data-bookmark-id="root-b"]','Rename bookmark','editBookmark','bookmarkId','root-b'),
+        ('[data-bookmark-id="root-live"]','Rename bookmark','editBookmark','bookmarkId','root-live'),
+        ('[data-tab-id="1"]','Rename tab','renameTab','tabId',1),
+    ]:
+        row=page.locator(selector);row.scroll_into_view_if_needed()
+        before=page.evaluate("harness.calls.filter(c=>['openBookmark','expand','activate'].includes(c.workspaceAction)).length")
+        row.locator('.ws-main').dblclick()
+        editor=page.get_by_label(label,exact=True);editor.wait_for();editor.fill('Inline renamed '+str(value));editor.press('Enter')
+        page.wait_for_function("([action,key,value])=>harness.calls.some(c=>c.workspaceAction===action&&c.arg[key]===value&&c.arg.title==='Inline renamed '+value)",arg=[action,key,value])
+        assert page.evaluate("harness.calls.filter(c=>['openBookmark','expand','activate'].includes(c.workspaceAction)).length")==before
+    print('PASS: double-click inline rename for folders, unopened and attached bookmarks, and ordinary tabs')
+    pane.evaluate('(el)=>el.scrollTop=el.scrollHeight')
+    page.locator('.ws-identity').click(button='right');page.get_by_role('menuitem',name='Appearance…').click()
+    page.locator('.ws-appearance').wait_for()
+    assert pane.evaluate('(e)=>e.scrollTop')<5
+    assert page.locator('.ws-appearance').evaluate('(e)=>e.contains(document.activeElement)')
+    page.get_by_role('button',name='Cancel appearance').click()
+    pane.evaluate('(el)=>el.scrollTop=0')
+    page.locator('[data-bookmark-id="nested"]').wait_for()
+    assert page.locator('[data-bookmark-id="nested"]').evaluate("e=>getComputedStyle(e.querySelector('.ws-folder-toggle')).color===getComputedStyle(e.querySelector('.ws-main')).color")
+    print('PASS: top-panel auto-scroll and focus; default folder matches text color')
     assert not errors,errors
     browser.close()

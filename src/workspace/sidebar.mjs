@@ -1,4 +1,4 @@
-import { DEFAULT_CONTAINER, projectTabs, isBlank, domainOf, isManagementPage, flattenBookmarks, faviconOrigin, normalizeAppearance, appearanceDefaults, folderColors, displayFolderColor } from './core.mjs'
+import { DEFAULT_CONTAINER, projectTabs, isBlank, domainOf, isManagementPage, flattenBookmarks, faviconOrigin, normalizeAppearance, appearanceDefaults, folderColors, displayFolderColor, tabDescendants } from './core.mjs'
 const shell = document.getElementById('workspace-shell')
 const classic = document.getElementById('root_container')
 const win = await browser.windows.getCurrent()
@@ -10,7 +10,7 @@ function init() {
   let pendingTransfer = null, pendingMerge = null, pendingIdentity = null, renameOpen = false, routingOpen = false
   let selected = new Set(), anchor = null, visibleOrder = []
   let backupOpen=false, backupText=null, backupName='', backupBusy=false
-  let previousActive=null, previousWorkspace=null
+  let previousActive=null, previousWorkspace=null, previousPanelKey='', pendingTitleClicks=0
   let appearanceOpen=false, appearanceDraft=null, bulkTarget=null, bulkText='', bulkBusy=false, backupValidation=null
   const peekFolders=new Map()
   const setupUrl = browser.runtime.getURL('workspace/setup.html')
@@ -30,11 +30,11 @@ function init() {
   async function run(action, arg) {
     error = ''; status = ''
     let ok = false
-    if(['closeTab','closeTabs'].includes(action)&&state?.tabs.some(t=>t.protected&&(arg?.tabIds??[arg?.tabId]).includes(t.id))) {
+    if(['closeTab','closeTabs'].includes(action)&&state?.tabs.some(t=>t.protected&&tabDescendants(state.tabs,arg?.tabIds??[arg?.tabId]).has(t.id))) {
       if(!window.confirm('Close protected tab(s)?'))return false
       arg={...arg,confirmed:true}
     }
-    try { const result = await msg(action, arg); if (result?.error) throw Error(result.error); ok = true }
+    try { const result = await msg(action, arg); if (result?.error) throw Error(result.error); if(result?.skippedBlank)report(`${result.skippedBlank} blank tab(s) left open.`); if(result?.fallback)report(`${result.fallback} tab(s) restored from URL only.`); ok = true }
     catch (err) { error = String(err.message ?? err) }
     lastKey = ''; schedule(); return ok
   }
@@ -62,7 +62,7 @@ function init() {
       // Do not destroy controls on irrelevant session writes.
       const { snapshot, updated, ...workspace } = next.workspace
       const key = JSON.stringify([workspace, next.tabs, next.treeRevision??next.root, next.identities, next.workspaces.map(({updated,...w})=>w), next.undoAvailable, next.domainRoutes, next.loadedBudget, next.automaticUnloadingPaused, next.autoBackup, next.appearance, next.folderColors, next.transactions, next.faviconRevision, error, status])
-      if (key !== lastKey && !editing && !drag && !menu) { lastKey = key; render() }
+      if (key !== lastKey && !editing && !drag && !menu && !pendingTitleClicks) { lastKey = key; render() }
     } catch (err) {
       console.error('Workspace sidebar:', err)
       if (!state || !shell.childElementCount) {
@@ -146,15 +146,13 @@ function init() {
   function clearSelection() { selected.clear(); anchor=null; updateSelection() }
   function groupSelected(args=selectionArgs()) {
     if (!args.tabIds.length&&!args.bookmarkIds.length) return
-    const existing = shell.querySelector('.ws-group-form'); if (existing) { existing.querySelector('input').focus(); return }
-    const form = field('Create', '', async name => {
-      if (await run('groupTabs', {...args, name})) clearSelection()
-      form.remove(); schedule()
-    }, 'New bookmark folder name')
-    form.classList.add('ws-group-form')
-    const input = form.querySelector('input')
-    input.addEventListener('keydown', e => { if(e.key === 'Escape'){e.preventDefault(); editing=false; form.remove(); schedule()} })
-    shell.prepend(form); input.focus()
+    const existing=shell.querySelector('.ws-group-form');if(existing){existing.querySelector('input').focus();return}
+    const form=h('form','ws-form ws-group-form'),input=h('input'),submit=h('button','','Save')
+    input.placeholder='New folder name (optional)';input.setAttribute('aria-label','New bookmark folder name');submit.type='submit'
+    form.append(input,submit);shell.prepend(form);editing=true;input.focus()
+    input.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();editing=false;form.remove();schedule()}e.stopPropagation()})
+    input.addEventListener('blur',()=>{editing=false;schedule()})
+    form.addEventListener('submit',async e=>{e.preventDefault();submit.disabled=true;editing=false;const name=input.value.trim();if(await run('saveSelection',{...args,...(name?{name}:{})})){clearSelection();form.remove()}else{submit.disabled=false;form.remove()}schedule()})
   }
   async function copyMarkdown(arg) {
     error='';status=''
@@ -187,13 +185,29 @@ function init() {
     try {const result=await msg('importBackup',{text:backupText});if(result?.error)throw Error(result.error);report(`Imported ${result.count} workspaces.`);backupText=null;backupName='';backupOpen=false}
     catch(err){error=String(err.message??err)}finally{backupBusy=false;lastKey='';schedule()}
   }
-  function editBookmark(b,key) {
-    const row=[...shell.querySelectorAll('[data-bookmark-id]')].find(r=>r.dataset.bookmarkId===b.id)
-    const main=row?.querySelector('.ws-main');if(!main)return
-    const input=h('input','ws-inline-edit');input.value=b[key]??'';input.setAttribute('aria-label',key==='title'?'Rename bookmark':'Edit bookmark URL')
+  function inlineEdit(row,value,label,commit) {
+    const main=row?.querySelector('.ws-main');if(!main||row.querySelector('.ws-inline-edit'))return
+    const input=h('input','ws-inline-edit');input.value=value??'';input.setAttribute('aria-label',label)
     main.replaceWith(input);editing=true;input.focus();input.select();let finished=false
-    const finish=async save=>{if(finished)return;finished=true;editing=false;const val=input.value.trim();if(save&&val&&val!==b[key])await run('editBookmark',{bookmarkId:b.id,[key]:val});lastKey='';schedule()}
+    const finish=async save=>{if(finished)return;finished=true;editing=false;const val=input.value.trim();if(save&&val!==value)await commit(val);lastKey='';schedule()}
     input.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();void finish(true)}else if(e.key==='Escape'){e.preventDefault();void finish(false)}e.stopPropagation()});input.addEventListener('blur',()=>void finish(true))
+  }
+  function editBookmark(b,key,row) {
+    row??=[...shell.querySelectorAll('[data-bookmark-id]')].find(r=>r.dataset.bookmarkId===b.id)
+    inlineEdit(row,b[key],key==='title'?'Rename bookmark':'Edit bookmark URL',val=>val&&run('editBookmark',{bookmarkId:b.id,[key]:val}))
+  }
+  function editTab(t,row) {
+    row??=[...shell.querySelectorAll('[data-tab-id]')].find(r=>Number(r.dataset.tabId)===t.id)
+    inlineEdit(row,t.title,'Rename tab',title=>run('renameTab',{tabId:t.id,title}))
+  }
+  // Delay only title clicks, not disclosure or keyboard activation. A double
+  // click must not navigate an unopened bookmark or toggle a folder twice.
+  function titleClick(main,activate,rename) {
+    let clickTimer
+    const cancel=()=>{if(clickTimer!==undefined){clearTimeout(clickTimer);clickTimer=undefined;pendingTitleClicks--;schedule()}}
+    main.addEventListener('click',e=>{cancel();if(e.detail===0||e.shiftKey||e.ctrlKey||e.metaKey||e.altKey){activate(e);return}if(e.detail===1){pendingTitleClicks++;clickTimer=setTimeout(()=>{cancel();if(main.isConnected)activate(e)},260)}})
+    main.addEventListener('dblclick',e=>{cancel();e.preventDefault();e.stopPropagation();rename()})
+    main.addEventListener('dragstart',cancel)
   }
   function bookmarkActions(b) {
     const nodes=flattenBookmarks(state.root),parent=nodes.get(b.parentId)??[...nodes.values()].find(n=>n.children?.some(c=>c.id===b.id)),siblings=parent?.children??[],index=siblings.findIndex(n=>n.id===b.id)
@@ -204,18 +218,17 @@ function init() {
   function offerTransfer(arg) { pendingTransfer = arg; render() }
   function selectionMenu() {
     const n = selected.size, args = selectionArgs()
-    return [[`Create new folder${n > 1 ? ` (${n} items)` : ''}…`, () => groupSelected(args)],
-      ['Save to bookmarks', async () => { if(await run('saveTabs',args))clearSelection() }],
+    return [[`Save to bookmarks${n > 1 ? ` (${n} items)` : ''}…`, () => groupSelected(args)],
       ['Move to workspace…', () => offerTransfer(args)], ['Copy links as Markdown',()=>copyMarkdown(args)]]
   }
   function tabContext(e, tab) {
     selectForContext(tabKey(tab.id))
     const n = selected.size, args = selectionArgs(), items = selectionMenu()
     if (n === 1) {
-      items.push(['New child tab',()=>run('newTab',{parentId:tab.id})],['Save entire tab branch…',()=>{if(window.confirm('Save this entire tab branch?'))run('saveBranch',{tabId:tab.id})}],
+      items.push(['New child tab',()=>run('newTab',{parentId:tab.id})],
         [tab.protected?'Remove tab protection':'Protect tab from unloading',()=>run('protectTab',{tabId:tab.id,protected:!tab.protected})],
         [tab.muted?'Unmute tab':'Mute tab',()=>run('muteTab',{tabId:tab.id})])
-      if(tab.bookmarkId){const b=flattenBookmarks(state.root).get(tab.bookmarkId);if(b)items.push(...bookmarkActions(b));}
+      if(tab.bookmarkId){const b=flattenBookmarks(state.root).get(tab.bookmarkId);if(b)items.push(...bookmarkActions(b));}else items.push(['Rename…',()=>editTab(tab)]);
       if(tab.bookmarkId)items.push(['Reset to original bookmark URL',()=>run('resetBookmark',{tabId:tab.id})],['Remove bookmark (keep tab)',()=>run('removeLiveBookmark',{tabId:tab.id})],['Detach live tab from bookmark',()=>run('detach',{tabId:tab.id})])
       const domain=domainOf(tab.url)
       if(domain) {
@@ -291,7 +304,7 @@ function init() {
   async function saveDrop(item, parentId) {
     if (item.kind === 'tab' || item.kind === 'selection') {
       const args=item.kind==='selection'?{tabIds:item.tabIds,bookmarkIds:item.bookmarkIds}:{tabIds:item.ids ?? [item.id]}
-      if (await run('saveTabs',{...args,parentId})) clearSelection()
+      if (await run('saveSelection',{...args,parentId})) clearSelection()
     } else if (item.kind === 'bookmark') await run('moveBookmark',{bookmarkId:item.id,parentId})
   }
   function openBulk(parentId) {bulkTarget=parentId;bulkText='';render();shell.querySelector('.ws-bulk textarea')?.focus()}
@@ -310,8 +323,9 @@ function init() {
     selected = new Set([...selected].filter(id=>validIds.has(id)))
     visibleOrder = []
     const identityName = id => identities.find(i => i.cookieStoreId === id)?.name ?? (id === DEFAULT_CONTAINER ? 'Default identity' : 'Missing identity')
-    const previousPane=shell.querySelector('.ws-content'),oldActive=previousPane?.querySelector('.ws-active');const oldView=previousPane?.getBoundingClientRect(),oldRect=oldActive?.getBoundingClientRect();const wasVisible=!!(oldView&&oldRect&&oldRect.top>=oldView.top&&oldRect.bottom<=oldView.bottom)
+    const hadSidebarFocus=shell.contains(document.activeElement);const previousPane=shell.querySelector('.ws-content'),oldActive=previousPane?.querySelector('.ws-active');const oldView=previousPane?.getBoundingClientRect(),oldRect=oldActive?.getBoundingClientRect();const wasVisible=!!(oldView&&oldRect&&oldRect.top>=oldView.top&&oldRect.bottom<=oldView.bottom)
     const scrollTop = previousPane?.scrollTop ?? 0
+    const panelKey=JSON.stringify([launcher,backupOpen,appearanceOpen,bulkTarget,renameOpen,routingOpen,pendingIdentity,pendingTransfer,pendingMerge,deleteTarget]);const newPanel=panelKey!==previousPanelKey&&!!(launcher||backupOpen||appearanceOpen||bulkTarget||renameOpen||routingOpen||pendingIdentity||pendingTransfer||pendingMerge||deleteTarget);previousPanelKey=panelKey
     shell.classList.toggle('ws-shelf-collapsed', !ws.bookmarksVisible)
     const contents = []
     const identityChoices = [{cookieStoreId:DEFAULT_CONTAINER,name:'Default identity'},...identities]
@@ -580,7 +594,7 @@ function init() {
       registerTab(row,t)
       row.draggable = true; row.addEventListener('dragstart', e => startDrag(e, { kind:'tab', id:t.id }))
       row.append(tabControl(t, children))
-      const main = btn(t.title || t.url || 'New tab', t.url || 'New tab', e => selectTab(e,t,()=>run('activate', { tabId:t.id, ...(t.bookmarkId ? {bookmarkId:t.bookmarkId} : {}) })), 'ws-main')
+      const main = btn(t.title || t.url || 'New tab', t.url || 'New tab', ()=>{}, 'ws-main');titleClick(main,e=>selectTab(e,t,()=>run('activate',{tabId:t.id,...(t.bookmarkId?{bookmarkId:t.bookmarkId}:{})})),()=>editTab(t,row))
       if (t.active) main.setAttribute('aria-current','page')
       main.draggable = true; row.append(main); markIdentity(row, t); appendTabStatus(row,t)
       row.append(btn('×', 'Close tab', e=>{e.stopPropagation();run('closeTab',{tabId:t.id})}, 'ws-tab-close'))
@@ -630,7 +644,7 @@ function init() {
         row.classList.toggle('ws-active-branch', containsActive)
         const children = expanded ? (b.children ?? []).filter(visibleBookmark) : []
         decorateTreeRow(row, path, children.length > 0 || !!peek);row.classList.toggle('ws-peek-folder',!!peek)
-        const folderTitle = btn(b.title || 'Folder', (b.title || 'Folder') + (containsActive ? ' · Contains active tab' : ''), e => selectItem(e,bookmarkKey(b.id),()=>toggleFolder(b)), 'ws-main')
+        const folderTitle = btn(b.title || 'Folder', (b.title || 'Folder') + (containsActive ? ' · Contains active tab' : ''), ()=>{}, 'ws-main');titleClick(folderTitle,e=>selectItem(e,bookmarkKey(b.id),()=>toggleFolder(b)),()=>editBookmark(b,'title',row))
         // Explicitly draggable title avoids native text/selection drag taking
         // precedence when the drag starts on a button in Firefox.
         folderTitle.draggable = true
@@ -645,7 +659,7 @@ function init() {
         row.append(tabControl(t, children, true, {favIconUrl: state.favicons?.[faviconOrigin(b.url)]}))
         // Live rows activate the existing tab ID. Only unopened bookmarks use
         // the open-bookmark command (which may need to navigate a new tab).
-        const main = btn(b.title || b.url,b.url,e=>t?selectTab(e,t,()=>run('activate',{tabId:t.id,bookmarkId:b.id})):selectItem(e,bookmarkKey(b.id),()=>run('openBookmark',{bookmarkId:b.id})),'ws-main')
+        const main = btn(b.title || b.url,b.url,()=>{},'ws-main');titleClick(main,e=>t?selectTab(e,t,()=>run('activate',{tabId:t.id,bookmarkId:b.id})):selectItem(e,bookmarkKey(b.id),()=>run('openBookmark',{bookmarkId:b.id})),()=>editBookmark(b,'title',row))
         if (t?.active) main.setAttribute('aria-current','page')
         row.append(main); markIdentity(row, t); appendTabStatus(row,t)
         if(t) row.append(btn('×', 'Close live bookmark tab', e=>{e.stopPropagation();run('closeTab',{tabId:t.id})}, 'ws-tab-close'))
@@ -722,13 +736,14 @@ function init() {
     tabList.addEventListener('contextmenu',e=>{if(!e.target.closest('.ws-line'))manage(e)})
     contents.push(tabList)
     const pane = h('div','ws-content ws-scroll'); pane.id = 'workspace-content'
-    pane.append(...contents); shell.replaceChildren(pane,footer)
+    pane.tabIndex=-1;pane.append(...contents); shell.replaceChildren(pane,footer);if(hadSidebarFocus)pane.focus({preventScroll:true})
     pane.scrollTop = scrollTop
     // Reveal a newly activated tab in either section, including virtual rows.
     // Do not fight intentional scrolling during unrelated refreshes.
-    if(active&&(previousActive!==active.id||wasVisible)){for(const {host,rows} of rowSections){const i=rows.findIndex(r=>r.key===tabKey(active.id));if(i<0)continue
+    if(!newPanel&&active&&(previousActive!==active.id||wasVisible)){for(const {host,rows} of rowSections){const i=rows.findIndex(r=>r.key===tabKey(active.id));if(i<0)continue
       const view=pane.getBoundingClientRect(),row=host.classList.contains('ws-virtual')?null:host.children[i]?.getBoundingClientRect(),top=row?.top??host.getBoundingClientRect().top+i*rowHeight,bottom=row?.bottom??top+rowHeight
       if(top<view.top||bottom>view.bottom)pane.scrollTop+=top-view.top;break}}
+    if(newPanel){pane.scrollTop=0;const panel=pane.querySelector('.ws-confirm-delete,.ws-launcher,.ws-rename-form');if(panel){panel.tabIndex=-1;panel.focus({preventScroll:true});panel.scrollIntoView({block:'start'})}}
     previousActive=active?.id??null
     if(virtualSections.length){let queued=false;const scheduleVirtual=()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;if(pane.isConnected)updateVirtual(pane)})};pane.addEventListener('scroll',scheduleVirtual,{passive:true});pane.addEventListener('focusout',scheduleVirtual);pane.addEventListener('dragend',scheduleVirtual);updateVirtual(pane)}
     // Offscreen and temporarily hidden selections remain selected until cleared.
