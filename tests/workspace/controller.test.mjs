@@ -129,13 +129,14 @@ test('bulk group expands bookmarks and attaches all selected tabs without recrea
   assert.equal(s.workspace.bookmarksVisible,true);assert.equal(s.tabs.length,3)
   assert.equal(s.root.children.length,1);const folder=s.root.children[0]
   assert.equal(folder.title,'Project docs');assert.equal(folder.children.length,2);assert.ok(s.workspace.expanded.includes(folder.id))
-  assert.deepEqual(s.tabs.filter(t=>t.bookmarkId).map(t=>t.id).sort(),[a.id,b.id].sort())
+  assert.deepEqual(s.tabs.filter(t=>t.bookmarkId).map(t=>t.id).sort(),[a.id,b.id,child.id].sort())
+  const branch=folder.children.find(n=>!n.url);assert.deepEqual(branch.children.map(n=>n.url),[a.url,child.url]);assert.ok(folder.children.some(n=>n.url===b.url))
   assert.equal(s.tabs.find(t=>t.id===b.id).active,true);assert.equal(s.tabs.find(t=>t.id===child.id).parentId,a.id)
-  assert.equal(projectTabs(s.tabs).roots.length,0);assert.equal(projectTabs(s.tabs).children.get(a.id)[0].id,child.id)
+  assert.equal(projectTabs(s.tabs).roots.length,0);assert.equal(projectTabs(s.tabs).children.has(a.id),false)
   // Preserve the original bookmark URL on re-grouping an attached tab after navigation.
   await f.api.tabs.update(a.id,{url:'https://example.org/navigated'});await f.settle()
   await f.cmd(id,'groupTabs',{tabIds:[a.id],name:'Moved'});await f.settle();s=await f.state(id)
-  const moved=s.root.children.find(x=>x.title==='Moved').children[0];assert.equal(moved.url,a.url)
+  const movedBranch=s.root.children.find(x=>x.title==='Moved').children[0];const moved=movedBranch.children[0];assert.equal(moved.url,a.url);assert.equal(movedBranch.children[1].url,child.url)
   assert.equal(s.tabs.find(t=>t.id===a.id).bookmarkId,moved.id);assert.equal(s.tabs.find(t=>t.id===a.id).url,'https://example.org/navigated')
 })
 test('saving a tab to the collapsed shelf reveals it rather than closing it',async()=>{
@@ -1143,4 +1144,39 @@ test('merge retains verified destination and source recovery when closing the ol
   const remove=f.api.windows.remove;f.api.windows.remove=async wid=>{if(wid===id)throw Error('Window close refused');return remove(wid)}
   await assert.rejects(f.cmd(id,'mergeWorkspace',{workspaceId:dest.id,confirmed:true}),/Window close refused/);f.api.windows.remove=remove;await f.controller.idle()
   const state=await f.state(destWin.id);assert.ok(state.tabs.some(t=>t.id===a.id&&t.bookmarkId===bid));assert.equal(f.nodes.get(root).parentId,dest.folderId);assert.ok(f.wins.has(id));assert.notEqual(f.storage[STORAGE_KEY].workspaces[source.id].folderId,root);assert.equal(f.storage['arcbery.transactions.v1'].at(-1).phase,'interrupted')
+})
+
+
+test('grouping a selected root and overlapping descendants writes a durable native folder for every subtree',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://branch.example/',openerTabId:a.id,active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://grandchild.example/',openerTabId:b.id,active:false})
+  const d=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://sibling.example/',openerTabId:a.id,active:false})
+  await f.settle();await f.cmd(id,'groupTabs',{tabIds:[a.id,b.id,c.id],name:'Research'});await f.settle()
+  let s=await f.state(id),outer=s.root.children[0],branch=outer.children[0],nested=branch.children.find(n=>!n.url)
+  assert.equal(outer.title,'Research');assert.equal(outer.children.length,1);assert.equal(branch.title,a.title)
+  assert.deepEqual(branch.children.filter(n=>n.url).map(n=>n.url),[a.url,d.url]);assert.deepEqual(nested.children.map(n=>n.url),[b.url,c.url])
+  assert.equal(new Set(s.tabs.map(t=>t.bookmarkId)).size,4);assert.ok(s.tabs.every(t=>t.bookmarkId));assert.deepEqual(new Set(s.tabs.map(t=>t.id)),new Set([a.id,b.id,c.id,d.id]))
+  const tree=clone(s.root);await f.cmd(id,'newTab');for(const tid of [a.id,b.id,c.id,d.id])await f.api.tabs.remove(tid);await f.settle();s=await f.state(id);assert.deepEqual(s.root,tree);assert.equal(s.tabs.length,1)
+})
+
+test('mixed grouping preserves selected saved folders and includes unsaved branches below their live bookmarks',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  await f.cmd(id,'groupTabs',{tabIds:[a.id],name:'Saved'});let s=await f.state(id),saved=s.root.children[0],bmark=saved.children[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://child.example/',openerTabId:a.id,active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://grandchild.example/',openerTabId:b.id,active:false})
+  const d=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://other.example/',active:false})
+  await f.settle();await f.cmd(id,'groupTabs',{tabIds:[a.id,b.id,d.id],bookmarkIds:[saved.id,bmark.id],name:'Mixed research'});await f.settle();s=await f.state(id)
+  const outer=s.root.children[0],preserved=outer.children.find(n=>n.id===saved.id),branch=preserved.children[0],nested=branch.children.find(n=>!n.url)
+  assert.equal(branch.children[0].id,bmark.id);assert.deepEqual(nested.children.map(n=>n.url),[b.url,c.url]);assert.ok(outer.children.some(n=>n.url===d.url));assert.ok(s.tabs.every(t=>t.bookmarkId))
+  await f.cmd(id,'undo');await f.settle();s=await f.state(id);assert.equal(s.root.children[0].id,saved.id);assert.deepEqual(s.root.children[0].children.map(n=>n.id),[bmark.id]);assert.equal(s.tabs.find(t=>t.id===a.id).bookmarkId,bmark.id);assert.equal(s.tabs.length,4)
+})
+
+test('grouped native subtree rejects a misplaced descendant and rolls back all added folders and bindings',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0],root=(await f.state(id)).root
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://child.example/',openerTabId:a.id,active:false})
+  await f.settle();const create=f.api.bookmarks.create
+  f.api.bookmarks.create=async info=>create(info.url===b.url?{...info,parentId:root.id}:info)
+  await assert.rejects(f.cmd(id,'groupTabs',{tabIds:[a.id],name:'Failed nested group'}),/Not all selected tabs|hierarchy could not be verified/)
+  f.api.bookmarks.create=create;await f.controller.idle();const s=await f.state(id);assert.equal(s.root.children.length,0);assert.equal(s.tabs.length,2);assert.ok(s.tabs.every(t=>!t.bookmarkId))
 })

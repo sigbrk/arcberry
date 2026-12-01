@@ -375,13 +375,29 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     }
     return { roots: roots.map(r => r.node), branch }
   }
+  // The same native branch writer serves grouping, pinning, and workspace
+  // consolidation. A non-leaf tab becomes a folder containing its original
+  // page first, then each child branch. Live tab IDs are never changed here.
+  async function writeNativeTabBranch(tab, parentId, plan) {
+    if (plan.visited.has(tab.id)) return
+    plan.visited.add(tab.id)
+    const saved = plan.existing(tab), kids = plan.children.get(tab.id) ?? []
+    const keepLocation = saved && plan.keepLocation(tab, saved)
+    let dest = keepLocation ? saved.parentId : parentId
+    if (kids.length) {
+      const folder = await plan.create({parentId:dest,title:saved?.title||tab.title||tab.url,
+        ...(keepLocation && Number.isInteger(saved.index) ? {index:saved.index} : {})})
+      dest = folder.id
+    }
+    const bookmark = saved ?? await plan.create({parentId:dest,title:tab.title||tab.url,url:tab.url})
+    if (saved && saved.parentId !== dest) await plan.move(saved,dest)
+    await plan.bind(tab,bookmark,dest)
+    for (const child of kids) await writeNativeTabBranch(child,dest,plan)
+  }
   async function saveTabs(id, ws, tabIds, parentId, folderName, bookmarkIds = []) {
     const tabs = await tabsFor(id, ws), ids = new Set(tabIds)
-    const selected = tabs.filter(t => ids.has(t.id))
-    if ((!ids.size && !bookmarkIds.length) || selected.length !== ids.size || selected.some(t =>
-      !matchesIdentity(t, ws.containerId) || !t.url || emptyUrl(t.url))) {
-      throw Error('Select nonblank tabs in this workspace identity.')
-    }
+    const explicitlySelected = tabs.filter(t => ids.has(t.id))
+    if ((!ids.size && !bookmarkIds.length) || explicitlySelected.length !== ids.size) throw Error('Select tabs or bookmarks in this workspace.')
     const { nodes } = await treeFor(ws)
     const parent = nodes.get(parentId ?? ws.folderId)
     if (!parent || parent.url || parent.type === 'separator') throw Error('Choose a workspace folder.')
@@ -389,73 +405,63 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     if (branch.has(parent.id)) throw Error('Cannot move a folder into itself or its descendants.')
     const title = folderName === undefined ? null : String(folderName).trim()
     if (title === '') throw Error('Enter a folder name.')
-    // Validate the entire selection before creating anything. Use the saved URL
-    // of attached tabs, not the page they have since navigated to.
-    const plans = [], seenUrls = new Set(), seenBookmarks = new Set()
-    for (const tab of selected) {
-      // A selected folder already includes its saved descendants, including live bookmarks.
-      if (branch.has(tab.bookmarkId)) continue
-      const attached = tab.bookmarkId ? nodes.get(tab.bookmarkId) : null
-      const url = attached?.url ?? tab.url
-      if (seenUrls.has(url)) throw Error('Selected tabs have duplicate bookmark URLs. Select one per URL.')
+    // Saved folders already encode their own hierarchy. Treat their attached
+    // tabs as anchors, and include any unsaved live descendants below them.
+    // A selected native leaf is handled by the branch writer, not moved twice.
+    const selectedFolders = roots.filter(n=>!n.url)
+    const insideFolder = new Set(selectedFolders.flatMap(n=>[...flattenBookmarks(n).keys()]))
+    const seeds = [...ids, ...tabs.filter(t=>branch.has(t.bookmarkId)).map(t=>t.id)]
+    const included = tabDescendants(tabs,seeds)
+    const selected = tabs.filter(t=>included.has(t.id))
+    const anchors = new Set(selected.filter(t=>insideFolder.has(t.bookmarkId)).map(t=>t.id))
+    if (selected.some(t=>{const url=nodes.get(t.bookmarkId)?.url??t.url;return !matchesIdentity(t,ws.containerId,url)||!url||emptyUrl(url)})) throw Error('Select nonblank tabs in this workspace identity.')
+    const byId = new Map(selected.map(t=>[t.id,t])), children = new Map(), treeRoots = []
+    for (const t of selected) {
+      if (anchors.has(t.id)||!byId.has(t.parentId)) treeRoots.push(t)
+      else { const list=children.get(t.parentId)??[]; list.push(t); children.set(t.parentId,list) }
+    }
+    // Validate the entire selected forest before native mutations. Overlapping
+    // tab selections share a single branch; a cycle is never silently flattened.
+    const planned = new Set()
+    function visit(t){if(planned.has(t.id))throw Error('Tab branch contains a cycle.');planned.add(t.id);for(const child of children.get(t.id)??[])visit(child)}
+    for (const t of treeRoots) visit(t)
+    if (planned.size!==selected.length) throw Error('Tab branch contains a cycle.')
+    const seenUrls = new Set(), seenBookmarks = new Set(), existing = new Map()
+    // Preserve the prior duplicate-selection guard for explicitly selected
+    // independent pages. Implicit descendants are not dropped by URL.
+    for (const t of explicitlySelected) {
+      if (insideFolder.has(t.bookmarkId)||byId.has(t.parentId)) continue
+      const url=nodes.get(t.bookmarkId)?.url??t.url
+      if(seenUrls.has(url))throw Error('Selected tabs have duplicate bookmark URLs. Select one per URL.')
       seenUrls.add(url)
-      const existing = attached ?? (title === null ? parent.children?.find(b => b.url === url) : null)
-      if (existing && (branch.has(existing.id) || seenBookmarks.has(existing.id) || tabs.some(t => t.bookmarkId === existing.id && t.id !== tab.id))) {
-        throw Error('A selected URL already has another live bookmark tab in this folder.')
-      }
-      if (existing) seenBookmarks.add(existing.id)
-      plans.push({ tab, existing, oldBinding: await bindingOf(tab.id) })
     }
-    const undo = []
-    const rollback = async fn => { try { await fn() } catch (e) { warn(e) } }
-    const moves=[], additions=[]
-    let dest = parent
+    for (const t of selected) {
+      const attached=nodes.get(t.bookmarkId)
+      const reused=title===null&&!children.get(t.id)?.length&&!byId.has(t.parentId)?parent.children?.find(b=>b.url===t.url&&!branch.has(b.id)):null
+      const b=attached??reused
+      if(b){if(seenBookmarks.has(b.id)||tabs.some(other=>other.bookmarkId===b.id&&other.id!==t.id))throw Error('A selected URL already has another live bookmark tab in this folder.');seenBookmarks.add(b.id);existing.set(t.id,b)}
+    }
+    const undo=[],moves=[],added=[],bindings=new Map(),expectedParents=new Map()
+    const create=async options=>{const n=await api.bookmarks.create(options);undo.push(()=>api.bookmarks.remove(n.id));added.push({id:n.id,parentId:options.parentId,title:n.title,url:n.url});expectedParents.set(n.id,options.parentId);return n}
+    const move=async (n,dest)=>{if(n.parentId===dest)return;const previous={parentId:n.parentId,...(Number.isInteger(n.index)?{index:n.index}:{})};undo.push(()=>api.bookmarks.move(n.id,previous));moves.push({id:n.id,previous,afterParent:dest});await api.bookmarks.move(n.id,{parentId:dest});if((await api.bookmarks.get(n.id))[0]?.parentId!==dest)throw Error('Firefox did not move the bookmark.');expectedParents.set(n.id,dest)}
+    let dest=parent
     try {
-      if (title !== null) {
-        dest = await api.bookmarks.create({ parentId: parent.id, title })
-        undo.push(() => api.bookmarks.remove(dest.id)); additions.push(dest.id)
-      }
-      for (const node of roots) {
-        if (node.parentId === dest.id) continue
-        const previous = { parentId: node.parentId, ...(Number.isInteger(node.index) ? {index:node.index} : {}) }
-        undo.push(() => api.bookmarks.move(node.id, previous)); moves.push({id:node.id,previous,afterParent:dest.id})
-        await api.bookmarks.move(node.id, { parentId: dest.id })
-        if ((await api.bookmarks.get(node.id))[0]?.parentId !== dest.id) throw Error('Firefox did not move the bookmark.')
-      }
-      for (const { tab, existing, oldBinding } of plans) {
-        let bookmark = existing
-        if (!bookmark) {
-          bookmark = await api.bookmarks.create({ parentId: dest.id, title: tab.title || tab.url, url: tab.url })
-          const bid = bookmark.id; undo.push(() => api.bookmarks.remove(bid)); additions.push(bid)
-        } else if (bookmark.parentId !== dest.id) {
-          const bid = bookmark.id, previous = { parentId: bookmark.parentId }
-          if (Number.isInteger(bookmark.index)) previous.index = bookmark.index
-          undo.push(() => api.bookmarks.move(bid, previous)); moves.push({id:bid,previous,afterParent:dest.id})
-          await api.bookmarks.move(bid, { parentId: dest.id })
-          if ((await api.bookmarks.get(bid))[0]?.parentId !== dest.id) throw Error('Firefox did not move the bookmark.')
-        }
-        await api.sessions.setTabValue(tab.id, TAB_KEY, { workspaceId: ws.id, bookmarkId: bookmark.id })
-        undo.push(() => oldBinding ? api.sessions.setTabValue(tab.id, TAB_KEY, oldBinding) : api.sessions.removeTabValue(tab.id, TAB_KEY))
-      }
-      // Verify the complete mixed selection, not just the items represented by
-      // the row that opened the context menu. Do not report partial success.
-      const actual=flattenBookmarks((await api.bookmarks.getSubTree(dest.id))[0]);
+      if(title!==null)dest=await create({parentId:parent.id,title})
+      for(const node of roots)if(!node.url||!seenBookmarks.has(node.id))await move(node,dest.id)
+      const plan={children,visited:new Set(),existing:t=>existing.get(t.id),keepLocation:t=>anchors.has(t.id),create,move,
+        bind:async(t,b,parentId)=>{await setBinding(t.id,{workspaceId:ws.id,bookmarkId:b.id},undo);bindings.set(t.id,b.id);expectedParents.set(b.id,parentId)}}
+      for(const t of treeRoots)await writeNativeTabBranch(t,dest.id,plan)
+      // Verify the actual native hierarchy, not merely the presence of tabs
+      // under the outer folder. A live tree must survive closing every tab.
+      const actual=flattenBookmarks((await api.bookmarks.getSubTree(dest.id))[0])
       if([...branch.keys()].some(bid=>!actual.has(bid)))throw Error('Not all selected bookmarks reached the folder.')
-      for(const tab of selected){const binding=await bindingOf(tab.id);if(binding?.workspaceId!==ws.id||!actual.get(binding.bookmarkId)?.url)throw Error('Not all selected tabs reached the folder.')}
-    } catch (err) {
-      for (const fn of undo.reverse()) await rollback(fn)
-      trees.delete(ws.id); throw err
-    }
-    // Saving is not a collapse gesture. Keep all newly attached tabs live and
-    // reveal the destination; only explicit hiding closes inactive attachments.
-    ws.bookmarksVisible = true; ws.fresh = false
-    ws.expanded = [...new Set([...ws.expanded, dest.id, parent.id])]
+      for(const t of selected){const binding=await bindingOf(t.id);if(binding?.workspaceId!==ws.id||binding.bookmarkId!==bindings.get(t.id)||!actual.get(binding.bookmarkId)?.url)throw Error('Not all selected tabs reached the folder.')}
+      for(const [bid,pid] of expectedParents){if(actual.get(bid)?.parentId!==pid)throw Error('Native bookmark hierarchy could not be verified.')}
+    } catch(err) {await rollbackChanges(undo);throw err}
+    ws.bookmarksVisible=true;ws.fresh=false
+    ws.expanded=[...new Set([...ws.expanded,dest.id,parent.id,...added.filter(n=>!n.url).map(n=>n.id)])]
     trees.delete(ws.id)
-    if(title!==null || moves.length) {
-      const added=[]
-      for(const bid of additions){const n=await getNode(bid);if(n)added.push({id:bid,parentId:n.parentId,title:n.title,url:n.url})}
-      pushUndo({kind:'bookmarkGroup',source:ws.id,moves,added})
-    }
+    if(title!==null||moves.length||added.some(n=>!n.url))pushUndo({kind:'bookmarkGroup',source:ws.id,moves,added})
   }
   async function bulkImport(ws,parentId,links) {
     const {nodes}=await treeFor(ws),parent=nodes.get(parentId??ws.folderId)
@@ -467,32 +473,14 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     ws.bookmarksVisible=true;ws.fresh=false;ws.expanded=[...new Set([...ws.expanded,parent.id])];trees.delete(ws.id);return {added:added.length,skipped}
   }
   async function saveBranch(id,ws,arg) {
-    const tabs=await tabsFor(id,ws),byId=new Map(tabs.map(t=>[t.id,t])),children=new Map(),{nodes}=await treeFor(ws)
-    const start=byId.get(arg.tabId),parent=nodes.get(arg.parentId??ws.folderId)
-    if(!start||!parent||parent.url||parent.type==='separator')throw Error('Choose a tab branch and bookmark folder.')
-    for(const t of tabs){if(!children.has(t.parentId))children.set(t.parentId,[]);children.get(t.parentId).push(t)}
-    const seen=new Set();function plan(t){if(seen.has(t.id)||!matchesIdentity(t,ws.containerId)||emptyUrl(t.url))throw Error('Branch contains cyclic, blank, or mismatched-identity tabs.');seen.add(t.id);return {t,children:(children.get(t.id)??[]).map(plan)}}
-    const branch=plan(start),undo=[],moves=[],added=[]
-    const create=async options=>{const n=await api.bookmarks.create(options);undo.push(()=>api.bookmarks.remove(n.id));added.push({id:n.id,parentId:n.parentId,title:n.title,url:n.url});return n}
-    const attach=async (item,dest)=>{const {t,children}=item;let b=nodes.get(t.bookmarkId)
-      if(children.length){const folder=await create({parentId:dest,title:b?.title||t.title||t.url});dest=folder.id}
-      if(b){if(b.parentId!==dest){const previous={parentId:b.parentId,...(Number.isInteger(b.index)?{index:b.index}:{})};undo.push(()=>api.bookmarks.move(b.id,previous));await api.bookmarks.move(b.id,{parentId:dest});if((await api.bookmarks.get(b.id))[0]?.parentId!==dest)throw Error('Bookmark move failed.');moves.push({id:b.id,previous,afterParent:dest})}}
-      else b=await create({parentId:dest,title:t.title||t.url,url:t.url})
-      await setBinding(t.id,{workspaceId:ws.id,bookmarkId:b.id},undo)
-      for(const child of children)await attach(child,dest)
-    }
-    try{await attach(branch,parent.id)}catch(err){await rollbackChanges(undo);throw err}
-    if(moves.length||added.length)pushUndo({kind:'bookmarkGroup',source:ws.id,moves,added});ws.bookmarksVisible=true;ws.fresh=false;ws.expanded=[...new Set([...ws.expanded,parent.id,...added.filter(n=>!n.url).map(n=>n.id)])];trees.delete(ws.id)
+    return saveTabs(id,ws,[arg.tabId],arg.parentId,undefined)
   }
   async function pinTabs(id,ws,arg) {
     const ids=arg.tabIds??[], bookmarks=arg.bookmarkIds??[]
-    if(ids.length===1&&!bookmarks.length){
-      const tabs=await tabsFor(id,ws),tab=tabs.find(t=>t.id===ids[0]);
-      if(tab&&!tab.bookmarkId&&tabDescendants(tabs,[tab.id]).size>1){
-        return transaction('pin tab branch',async()=>{await saveBranch(id,ws,{tabId:tab.id,parentId:arg.parentId});await save();await capture(id);notify(id);return true},null,[ws.id])
-      }
-    }
-    await saveTabs(id,ws,ids,arg.parentId,undefined,bookmarks);await save();await capture(id);notify(id);return true
+    const tabs=await tabsFor(id,ws)
+    const saveSelection=async()=>{await saveTabs(id,ws,ids,arg.parentId,undefined,bookmarks);await save();await capture(id);notify(id);return true}
+    if(bookmarks.length||ids.length>1||tabDescendants(tabs,ids).size>ids.length)return transaction('pin tab branch',saveSelection,null,[ws.id])
+    return saveSelection()
   }
   // Include all descendants even when a branch is folded, offscreen, or has
   // native bookmarks attached. A saved bookmark's original URL wins.
@@ -1091,19 +1079,9 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       await api.bookmarks.move(node.id,{parentId,...(Number.isInteger(index)?{index}:{})})
       if((await api.bookmarks.get(node.id))[0]?.parentId!==parentId)throw Error('Firefox did not move a workspace bookmark.')
     }
-    async function saveTabTree(t,parentId){
-      if(visited.has(t.id))return
-      visited.add(t.id)
-      const saved=sourceNodes.get(t.bookmarkId),kids=children.get(t.id)??[]
-      let folderId=saved?.parentId??parentId
-      if(kids.length){
-        const folder=await createBookmark({parentId:folderId,title:saved?.title||t.title||t.url,...(saved&&Number.isInteger(saved.index)?{index:saved.index}:{})})
-        folderId=folder.id;if(saved)await moveBookmarkNative(saved,folderId)
-      }
-      const bookmark=saved??await createBookmark({parentId:folderId,title:t.title||t.url,url:t.url})
-      bindings.set(t.id,bookmark.id)
-      for(const child of kids)await saveTabTree(child,folderId)
-    }
+    const branchPlan={children,visited,existing:t=>sourceNodes.get(t.bookmarkId),keepLocation:()=>true,
+      create:createBookmark,move:moveBookmarkNative,bind:async(t,b)=>bindings.set(t.id,b.id)}
+    const saveTabTree=(t,parentId)=>writeNativeTabBranch(t,parentId,branchPlan)
     let placeholder=null,replacementRoot=null,committed=false,retainedPages=0
     const originalsById=new Map(original.map(t=>[t.id,t]))
     async function verifyRemainingSource(){
