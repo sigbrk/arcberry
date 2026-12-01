@@ -79,6 +79,7 @@ export function markdownLinks(node) {
     if(n.url) {
       const url=String(n.url).replace(/[\s<>\\]/g,c=>encodeURIComponent(c))
       lines.push(`${indent}- [${title(n.title||n.url)}](<${url}>)`)
+      for(const child of n.children??[])walk(child,depth+1)
     } else {
       if(n.title)lines.push(`${indent}- **${title(n.title)}**`)
       for(const child of n.children??[])walk(child,depth+(n.title?1:0))
@@ -116,3 +117,19 @@ export function parseLinkImport(text) {
   if(!result.length)throw Error('Paste at least one link.')
   return result
 }
+
+export function tabDescendants(tabs, seeds) {
+  const children=new Map(), selected=new Set(seeds), pending=[...selected]
+  for(const t of tabs){const list=children.get(t.parentId)??[];list.push(t.id);children.set(t.parentId,list)}
+  while(pending.length){for(const child of children.get(pending.pop())??[])if(!selected.has(child)){selected.add(child);pending.push(child)}}
+  return selected
+}
+
+// Higher-contrast presets. Interpret earlier stock presets consistently; custom
+// colors that don't match a legacy preset remain untouched.
+export const folderColors = Object.freeze([
+  ['Default','default'],['Blue','#3989f5'],['Amber','#f6a823'],['Green','#24b96a'],
+  ['Purple','#a36af5'],['Rose','#f05381'],['Gray','#929ba9'],['Cyan','#00b9cb'],['Red','#f04d4d']
+])
+const legacyFolderColors = {'#8da7d1':'#3989f5','#d8ab62':'#f6a823','#79bd98':'#24b96a','#b99be0':'#a36af5','#cf8c9a':'#f05381','#a0a0a0':'#929ba9'}
+export const displayFolderColor = color => legacyFolderColors[color?.toLowerCase()]??color

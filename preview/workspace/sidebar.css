@@ -53,7 +53,8 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 #workspace-shell .ws-line button { padding: 3px 4px; }
 .ws-line.ws-selected { background: var(--ws-active); box-shadow: inset 2px 0 #719be9; }
 .ws-line.ws-active.ws-selected { outline: 1px solid #719be9; outline-offset: -1px; }
-.ws-selection-count { white-space: nowrap; }
+.ws-selection-count { white-space: nowrap; font-size: 11px; opacity: .9; }
+.ws-selection-count[hidden] { display: none !important; }
 .ws-group-form { padding: 4px 2px; }
 .ws-menu { position: fixed; z-index: 10001; display: flex; flex-direction: column; gap: 2px; min-width: 150px; max-width: calc(100vw - 8px); padding: 4px; border: 1px solid light-dark(#cdd1da,#474d57); border-radius: 7px; box-shadow: 0 5px 15px #0004; background: light-dark(#fff,#292d35); color: light-dark(#272b32,#e3e6ec); color-scheme: light dark; font: 12px/1.35 system-ui,sans-serif; }
 .ws-menu-item { text-align: left; padding: 6px 8px; background: transparent; border: 0; color: inherit; font: inherit; border-radius: 4px; cursor: pointer; }
@@ -122,7 +123,7 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 .ws-content .ws-tabs { flex: 1 0 auto; min-height: 40px; overflow: visible; }
 .ws-content .ws-launcher, .ws-content .ws-workspaces { max-height: none; overflow: visible; }
 .ws-content .ws-divider { height: 3px; margin: 9px 2px; display: block; border-radius: 3px; background: light-dark(#969da8,#747b88); cursor: default; touch-action: auto; }
-#workspace-shell .ws-folder-toggle { display: inline-flex; align-items: center; justify-content: center; color: light-dark(#5373a3,#9db9df); padding: 0; }
+#workspace-shell .ws-folder-toggle { display: inline-flex; align-items: center; justify-content: center; color: light-dark(#2468c5,#3989f5); padding: 0; }
 .ws-folder-icon { width: 20px; height: 20px; flex-shrink: 0; }
 .ws-identity-mismatch { font-size: 11px; line-height: 14px; border: 1px solid currentColor; border-radius: 4px; color: light-dark(#935400,#ffc395); min-width: 14px; text-align: center; flex-shrink: 0; cursor: help; }
 
@@ -178,7 +179,7 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 #workspace-shell{font-size:var(--ws-font-size,15px)}
 #workspace-shell .ws-tree-row,#workspace-shell .ws-virtual>.ws-tree-row{height:var(--ws-row-height,36px);min-height:var(--ws-row-height,36px);max-height:var(--ws-row-height,36px);contain-intrinsic-size:auto var(--ws-row-height,36px)}
 #workspace-shell .ws-tree-row .ws-main{line-height:1.2;padding-block:2px}
-#workspace-shell .ws-folder-toggle{color:var(--ws-folder-color,light-dark(#5373a3,#9db9df))}
+#workspace-shell .ws-folder-toggle{color:var(--ws-folder-color,light-dark(#2468c5,#3989f5))}
 #workspace-shell.ws-no-tree-lines .ws-tree-guide{display:none}
 .ws-peek-folder .ws-folder-icon{opacity:.8}
 .ws-appearance-fields{display:grid;gap:5px;margin-block:8px}

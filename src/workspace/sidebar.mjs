@@ -1,4 +1,4 @@
-import { DEFAULT_CONTAINER, projectTabs, isBlank, domainOf, isManagementPage, flattenBookmarks, faviconOrigin, normalizeAppearance, appearanceDefaults } from './core.mjs'
+import { DEFAULT_CONTAINER, projectTabs, isBlank, domainOf, isManagementPage, flattenBookmarks, faviconOrigin, normalizeAppearance, appearanceDefaults, folderColors, displayFolderColor } from './core.mjs'
 const shell = document.getElementById('workspace-shell')
 const classic = document.getElementById('root_container')
 const win = await browser.windows.getCurrent()
@@ -7,7 +7,7 @@ if (shell && win.type === 'normal' && !win.incognito) init()
 function init() {
   let state, error = '', status = '', timer, loading = false, refreshAgain = false, lastKey = '', launcher = false, editing = false
   let classicMode = false, drag = null, menu = null, deleteTarget = null
-  let pendingTransfer = null, pendingIdentity = null, renameOpen = false, routingOpen = false
+  let pendingTransfer = null, pendingMerge = null, pendingIdentity = null, renameOpen = false, routingOpen = false
   let selected = new Set(), anchor = null, visibleOrder = []
   let backupOpen=false, backupText=null, backupName='', backupBusy=false
   let previousActive=null, previousWorkspace=null
@@ -48,6 +48,13 @@ function init() {
       if (next.unmanaged) return
       if(!next.root && next.treeRevision===state?.treeRevision)next.root=state.root
       if(!next.favicons && next.faviconRevision===state?.faviconRevision)next.favicons=state?.favicons
+      // A live bookmark may become an unopened bookmark (or vice versa)
+      // during asynchronous tab events. Preserve its logical selection.
+      if(state?.workspace.id===next.workspace.id){
+        const nextTabs=new Map(next.tabs.map(t=>[t.id,t])),attached=new Map(next.tabs.filter(t=>t.bookmarkId).map(t=>[t.bookmarkId,t.id])),oldTabs=new Map(state.tabs.map(t=>[t.id,t]))
+        const resolve=k=>{if(!k)return k;if(k.startsWith('b:')){const bid=k.slice(2);return attached.has(bid)?tabKey(attached.get(bid)):k}const tid=Number(k.slice(2));if(nextTabs.has(tid))return k;const bid=oldTabs.get(tid)?.bookmarkId;return bid?attached.has(bid)?tabKey(attached.get(bid)):bookmarkKey(bid):k}
+        selected=new Set([...selected].map(resolve));anchor=resolve(anchor)
+      }
       state = next
       if (!classicMode) { shell.hidden = false; document.body.classList.add('workspace-mode') }
       // Do not destroy controls on irrelevant session writes.
@@ -110,7 +117,7 @@ function init() {
       row.setAttribute('aria-selected', String(value))
     }
     const count = shell.querySelector('.ws-selection-count')
-    if (count) count.textContent = selected.size > 1 ? `${selected.size} selected` : ''
+    if (count) {count.hidden=selected.size<2;count.textContent=`${selected.size} selected`;count.title=`${selected.size} selected · Click for actions; Escape clears`}
   }
   function selectItem(e, key, activate) {
     if (e.shiftKey) {
@@ -134,9 +141,8 @@ function init() {
     if (!selected.has(key)) { selected = new Set([key]); anchor = key; updateSelection() }
   }
   function clearSelection() { selected.clear(); anchor=null; updateSelection() }
-  function groupSelected() {
-    const args = selectionArgs()
-    if (!selected.size) return
+  function groupSelected(args=selectionArgs()) {
+    if (!args.tabIds.length&&!args.bookmarkIds.length) return
     const existing = shell.querySelector('.ws-group-form'); if (existing) { existing.querySelector('input').focus(); return }
     const form = field('Create', '', async name => {
       if (await run('groupTabs', {...args, name})) clearSelection()
@@ -195,7 +201,7 @@ function init() {
   function offerTransfer(arg) { pendingTransfer = arg; render() }
   function selectionMenu() {
     const n = selected.size, args = selectionArgs()
-    return [[`Create new folder${n > 1 ? ` (${n} items)` : ''}…`, groupSelected],
+    return [[`Create new folder${n > 1 ? ` (${n} items)` : ''}…`, () => groupSelected(args)],
       ['Save to bookmarks', async () => { if(await run('saveTabs',args))clearSelection() }],
       ['Move to workspace…', () => offerTransfer(args)], ['Copy links as Markdown',()=>copyMarkdown(args)]]
   }
@@ -224,7 +230,7 @@ function init() {
     if(selected.size>1){contextMenu(e,selectionMenu());return}
     const items=selectionMenu().filter(([label])=>!['Move to workspace…','Save to bookmarks','Copy links as Markdown'].includes(label))
     items.push(...bookmarkActions(b))
-    if(!b.url)items.push(['Folder color…',()=>contextMenu(e,[['Default','default'],['Blue','#8da7d1'],['Amber','#d8ab62'],['Green','#79bd98'],['Purple','#b99be0'],['Rose','#cf8c9a'],['Gray','#a0a0a0']].map(([label,color])=>[label,()=>run('folderColor',{folderId:b.id,color})]))],['Create nested folder…',()=>folderForm(b.id)],['Import links…',()=>openBulk(b.id)],['Unload folder tabs',async()=>{try{const r=await msg('unloadFolder',{folderId:b.id});if(r?.error)throw Error(r.error);status=`Unloaded ${r.unloaded} tabs · ${r.remaining} retained.`;lastKey='';schedule()}catch(err){error=String(err.message??err);lastKey='';schedule()}}],['Turn into new workspace',()=>offerTransfer({folderId:b.id,newOnly:true})],['Move folder to workspace…',()=>offerTransfer({folderId:b.id})],['Copy folder links as Markdown',()=>copyMarkdown({bookmarkId:b.id})],['Delete folder',()=>deleteFolder(b.id)])
+    if(!b.url)items.push(['Folder color…',()=>contextMenu(e,folderColors.map(([label,color])=>[label,()=>run('folderColor',{folderId:b.id,color})]))],['Create nested folder…',()=>folderForm(b.id)],['Import links…',()=>openBulk(b.id)],['Unload folder tabs',async()=>{try{const r=await msg('unloadFolder',{folderId:b.id});if(r?.error)throw Error(r.error);status=`Unloaded ${r.unloaded} tabs · ${r.remaining} retained${Object.keys(r.reasons??{}).length?' ('+Object.entries(r.reasons).map(([reason,n])=>`${n} ${reason}`).join(', ')+')':''}${r.alreadyUnloaded?` · ${r.alreadyUnloaded} already unloaded`:''}.`;lastKey='';schedule()}catch(err){error=String(err.message??err);lastKey='';schedule()}}],['Turn into new workspace',()=>offerTransfer({folderId:b.id,newOnly:true})],['Move folder to workspace…',()=>offerTransfer({folderId:b.id})],['Copy folder links as Markdown',()=>copyMarkdown({bookmarkId:b.id})],['Delete folder',()=>deleteFolder(b.id)])
     else items.push(['Move bookmark to workspace…',()=>offerTransfer({bookmarkId:b.id})],['Copy link as Markdown',()=>copyMarkdown({bookmarkId:b.id})],['Delete bookmark',()=>run('deleteBookmark',{bookmarkId:b.id})])
     contextMenu(e,items)
   }
@@ -292,10 +298,10 @@ function init() {
     const visibleTabs = tabs.filter(t => t.url !== setupUrl)
     const projection = projectTabs(visibleTabs, { shelfVisible: ws.bookmarksVisible })
     const active = visibleTabs.find(t => t.active)
-    if(previousWorkspace!==ws.id){peekFolders.clear();previousActive=null;previousWorkspace=ws.id}
+    if(previousWorkspace!==ws.id){peekFolders.clear();previousActive=null;selected.clear();anchor=null;previousWorkspace=ws.id}
     const appearance=normalizeAppearance(appearanceDraft??state.appearance)
     shell.style.setProperty('--ws-font-size',`${appearance.fontSize}px`);shell.style.setProperty('--ws-row-height',`${appearance.rowHeight}px`);shell.style.setProperty('--ws-tree-step',`${appearance.indent}px`)
-    if(appearance.folderColor==='default')shell.style.removeProperty('--ws-folder-color');else shell.style.setProperty('--ws-folder-color',appearance.folderColor)
+    if(appearance.folderColor==='default')shell.style.removeProperty('--ws-folder-color');else shell.style.setProperty('--ws-folder-color',displayFolderColor(appearance.folderColor))
     shell.classList.toggle('ws-no-tree-lines',!appearance.treeLines)
     const validIds = new Set([...visibleTabs.map(t=>tabKey(t.id)), ...[...flattenBookmarks(root).keys()].map(bookmarkKey)])
     selected = new Set([...selected].filter(id=>validIds.has(id)))
@@ -317,9 +323,10 @@ function init() {
     const color = identities.find(i=>i.cookieStoreId===ws.containerId)?.colorCode
     if(color && /^#[0-9a-f]{6}$/i.test(color)) identity.style.setProperty('--ws-identity-color',color)
     const actions = () => [[ws.bookmarksVisible?'Hide bookmarks':'Show bookmarks',()=>run('toggle')],
-      ['New tab',()=>run('newTab')],['New bookmark folder…',()=>folderForm(root.id)],['Import links…',()=>openBulk(root.id)],['Appearance…',()=>{appearanceOpen=true;appearanceDraft=normalizeAppearance(state.appearance);render()}],
+      ['New tab',()=>run('newTab')],['New bookmark folder…',()=>folderForm(root.id)],['Import links…',()=>openBulk(root.id)],['Appearance…',()=>{appearanceOpen=true;appearanceDraft=normalizeAppearance(state.appearance);appearanceDraft.folderColor=displayFolderColor(appearanceDraft.folderColor);render()}],
       ['Rename workspace…',()=>{renameOpen=true;render();shell.querySelector('.ws-rename-form input')?.focus()}],
       ['Manage workspaces…',()=>{launcher=!launcher;render()}],
+      ...(workspaces.length?[['Move workspace into folder…',()=>{pendingMerge=ws.id;render()}]]:[]),
       ['Backup / import…',()=>{backupOpen=!backupOpen;render()}],
       ...(state.undoAvailable?[['Undo last Arcbery action',()=>run('undo')],['Forget last undo action',()=>run('dismissUndo')]]:[]),
       ['Domain routing…',()=>{routingOpen=!routingOpen;render()}],
@@ -334,6 +341,7 @@ function init() {
     const savedCount=[...flattenBookmarks(root).values()].filter(n=>n.url).length
     identity.title = `Change identity · Right-click for workspace actions\n${tabs.filter(t=>!t.discarded).length} loaded / ${tabs.length} tabs · ${savedCount} bookmarks · ${tabs.filter(t=>t.protected).length} protected`;
      identity.addEventListener('contextmenu',manage); footer.append(identity)
+    footer.append(btn('', 'Selected items',e=>contextMenu(e,[...selectionMenu(),['Clear selection',clearSelection]]),'ws-selection-count'))
     if(state.transactions?.length)footer.append(btn('Recovery',`${state.transactions.length} interrupted operation(s) — review recovery checkpoints`,()=>{backupOpen=true;render()},'ws-recovery'))
     if(state.identityMismatchCount) footer.append(btn(`⚠ ${state.identityMismatchCount}`, 'Tabs using a different identity — repair',()=>{pendingIdentity={containerId:ws.containerId,nameLabel:identityName(ws.containerId)};render()},'ws-identity-mismatch'))
     if(status.startsWith('Folder deleted.') && state.undoAvailable) footer.append(btn('Undo','Undo folder deletion',()=>run('undo'),'ws-undo-toast'))
@@ -358,7 +366,7 @@ function init() {
       select('Font size','fontSize',Array.from({length:11},(_,i)=>[12+i,`${12+i} px`]))
       select('Row height','rowHeight',Array.from({length:25},(_,i)=>[28+i,`${28+i} px`]).filter(([v])=>v>=appearanceDraft.fontSize+12))
       select('Indentation','indent',Array.from({length:21},(_,i)=>[10+i,`${10+i} px`]))
-      select('Folder color','folderColor',[['default','Default'],['#8da7d1','Blue'],['#d8ab62','Amber'],['#79bd98','Green'],['#b99be0','Purple'],['#cf8c9a','Rose'],['#a0a0a0','Gray']])
+      select('Folder color','folderColor',folderColors.map(([label,color])=>[color,label]))
       const wrap=h('label','ws-appearance-field','Tree lines'),check=h('input');check.type='checkbox';check.checked=appearanceDraft.treeLines;check.setAttribute('aria-label','Show tree lines');check.addEventListener('change',()=>{appearanceDraft.treeLines=check.checked;render()});wrap.append(check);form.append(wrap)
       panel.append(form,btn('Reset defaults','Reset appearance defaults',()=>{appearanceDraft={...appearanceDefaults};render()}),btn('Cancel','Cancel appearance',()=>{appearanceOpen=false;appearanceDraft=null;render()}),btn('Save','Save appearance',async()=>{const prefs=appearanceDraft;appearanceOpen=false;appearanceDraft=null;await run('appearance',prefs)},'ws-primary'));contents.push(panel)
     }
@@ -399,6 +407,17 @@ function init() {
       const actions=h('div','ws-line')
       actions.append(btn('Move','Confirm workspace transfer',async()=>{const arg={...pendingTransfer,...(select.value?{workspaceId:select.value}:{})};pendingTransfer=null;if(await run('transfer',arg)){selected.clear();anchor=null}schedule()},'ws-primary'),btn('Cancel','Cancel transfer',()=>{pendingTransfer=null;render()}))
       panel.append(actions);contents.push(panel)
+    }
+    if(pendingMerge){
+      const all=[ws,...workspaces],source=all.find(w=>w.id===pendingMerge)
+      if(source){
+        const panel=h('section','ws-confirm-delete');panel.append(h('p','',`Move “${source.name}” into a folder in another workspace?`))
+        const select=h('select','ws-destination');select.setAttribute('aria-label','Merge destination workspace')
+        for(const w of all.filter(w=>w.id!==source.id)){const opt=h('option','',`${w.name} · ${w.status} · ${identityName(w.containerId)}`);opt.value=w.id;select.append(opt)}
+        panel.append(select,h('p','ws-note','All bookmarks and ordinary tabs become saved items inside one folder. Live tabs in the same identity move intact; changed identities reopen unloaded. A live source window closes only after the move is verified. Closed sources can be merged without opening them.'))
+        const actions=h('div','ws-line');const move=btn('Move workspace','Confirm workspace merge',async()=>{const workspaceId=select.value;if(!workspaceId)return;move.disabled=true;const sourceId=pendingMerge;const ok=await run('mergeWorkspace',{sourceId,workspaceId,confirmed:true});if(ok){pendingMerge=null;launcher=false;clearSelection()}else move.disabled=false;lastKey='';schedule()},'ws-primary')
+        move.disabled=!select.options.length;actions.append(move,btn('Cancel','Cancel workspace merge',()=>{pendingMerge=null;render()}));panel.append(actions);contents.push(panel)
+      }
     }
     if(ws.restoreNotice){const notice=h('section','ws-note');notice.append(h('span','',ws.restoreNotice),btn('Dismiss','Dismiss restore notice',()=>run('dismissRestoreNotice')));contents.push(notice)}
     if (error) contents.push(h('p', 'ws-error', error))
@@ -442,7 +461,7 @@ function init() {
       }
       const head = h('div', 'ws-launcher-head')
       head.append(h('div', 'ws-section-label', 'Workspaces'))
-      if (launcher) head.append(btn('Done', 'Done managing workspaces', () => { launcher = false; deleteTarget = null; render() }, 'ws-primary'))
+      if (launcher) head.append(btn('Done', 'Done managing workspaces', () => { launcher = false; deleteTarget = null; pendingMerge=null; render() }, 'ws-primary'))
       section.append(head)
       const list = h('div', 'ws-workspaces')
       for (const w of [...workspaces].sort((a,b) => b.updated-a.updated)) {
@@ -450,6 +469,7 @@ function init() {
         if (setup || w.status === 'open') row.append(btn(w.name, `${w.status==='open'?'Focus existing window':'Restore'}: ${w.name} · ${identityName(w.containerId)}`, () => run('restore', { workspaceId: w.id }), 'ws-main'))
         else { const name=h('span','ws-main',w.name);name.title='Open a new window (⌘N) to restore this workspace';row.append(name) }
         row.append(h('small', '', w.status==='open'?'Focus':w.status))
+        row.append(btn('↪','Move workspace into folder: '+w.name,()=>{pendingMerge=w.id;render()}))
         if (w.status === 'closed') row.append(btn('↧', 'Archive workspace', () => run('archive', { workspaceId: w.id })))
         if (w.status !== 'open') row.append(btn('×', 'Delete workspace permanently', () => { deleteTarget=w.id;render() },'ws-danger'))
         list.append(row)
@@ -594,7 +614,7 @@ function init() {
         // precedence when the drag starts on a button in Firefox.
         folderTitle.draggable = true
         const folderToggle = btn('', 'Toggle folder', e => selectItem(e,bookmarkKey(b.id),()=>toggleFolder(b)), 'ws-tree-control ws-folder-toggle')
-        folderToggle.setAttribute('aria-expanded', String(expanded));if(/^#[0-9a-f]{6}$/i.test(state.folderColors?.[b.id]??''))folderToggle.style.setProperty('--ws-folder-color',state.folderColors[b.id]); folderToggle.append(folderIcon(expanded||!!peek))
+        folderToggle.setAttribute('aria-expanded', String(expanded));if(/^#[0-9a-f]{6}$/i.test(state.folderColors?.[b.id]??''))folderToggle.style.setProperty('--ws-folder-color',displayFolderColor(state.folderColors[b.id])); folderToggle.append(folderIcon(expanded||!!peek))
         row.append(folderToggle, folderTitle, btn('×','Delete folder',e=>{e.stopPropagation();deleteFolder(b.id)},'ws-tab-close ws-folder-delete'))
         row.addEventListener('contextmenu',e=>bookmarkContext(e,b,folderForm))
         dropOn(row, (item,e) => dropBookmarkRow(row,b,item,e))
@@ -690,9 +710,8 @@ function init() {
       if(top<view.top||bottom>view.bottom)pane.scrollTop+=top-view.top;break}}
     previousActive=active?.id??null
     if(virtualSections.length){let queued=false;const scheduleVirtual=()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;if(pane.isConnected)updateVirtual(pane)})};pane.addEventListener('scroll',scheduleVirtual,{passive:true});pane.addEventListener('focusout',scheduleVirtual);pane.addEventListener('dragend',scheduleVirtual);updateVirtual(pane)}
-    const shown = new Set(visibleOrder)
-    selected = new Set([...selected].filter(key=>shown.has(key)))
-    if(!shown.has(anchor)) anchor=null
+    // Offscreen and temporarily hidden selections remain selected until cleared.
+    // Range selection still uses visibleOrder, not the mounted DOM.
     updateSelection()
   }
   // Block zoom gestures inside the Arcbery document only. Do not change
@@ -709,7 +728,7 @@ function init() {
   shell.addEventListener('dragend',clearDrag)
   document.addEventListener('pointerdown', e=>{if(menu&&!menu.contains(e.target))closeMenu()})
   document.addEventListener('keydown', e=>{if(e.key==='Escape'&&menu){e.preventDefault();closeMenu();return}})
-  shell.addEventListener('keydown',e=>{if(e.key==='Escape'&&!editing){if(launcher){e.preventDefault();launcher=false;deleteTarget=null;render()}else{selected.clear();anchor=null;updateSelection()}}e.stopPropagation()})
+  shell.addEventListener('keydown',e=>{if(e.key==='Escape'&&!editing){if(launcher){e.preventDefault();launcher=false;deleteTarget=null;pendingMerge=null;render()}else{selected.clear();anchor=null;updateSelection()}}e.stopPropagation()})
   browser.runtime.onMessage.addListener(m=>{
     if(m?.windowId!==win.id)return
     if(m.workspaceCommandResult){error=m.error??'';lastKey='';schedule()}
