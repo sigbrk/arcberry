@@ -1,4 +1,4 @@
-import { DEFAULT_CONTAINER, projectTabs, isBlank, domainOf, isManagementPage, flattenBookmarks, faviconOrigin, normalizeAppearance, appearanceDefaults, folderColors, displayFolderColor, tabDescendants } from './core.mjs'
+import { DEFAULT_CONTAINER, projectTabs, isBlank, domainOf, isManagementPage, flattenBookmarks, faviconOrigin, normalizeAppearance, appearanceDefaults, folderColors, displayFolderColor, tabDescendants, bookmarkSaveMode, bookmarkSaveIntent } from './core.mjs'
 const shell = document.getElementById('workspace-shell')
 const classic = document.getElementById('root_container')
 const win = await browser.windows.getCurrent()
@@ -144,15 +144,22 @@ function init() {
     if (!selected.has(key)) { selected = new Set([key]); anchor = key; updateSelection() }
   }
   function clearSelection() { selected.clear(); anchor=null; updateSelection() }
-  function groupSelected(args=selectionArgs()) {
-    if (!args.tabIds.length&&!args.bookmarkIds.length) return
+  async function groupSelected(args=selectionArgs()) {
+    const {mode}=bookmarkSaveMode(state.tabs,state.root,args)
+    if(mode==='none')return
+    args={...args,expectedTree:bookmarkSaveIntent(state.tabs,state.root,args)}
+    if(mode==='direct'){
+      if(await run('saveSelection',args))clearSelection()
+      return
+    }
     const existing=shell.querySelector('.ws-group-form');if(existing){existing.querySelector('input').focus();return}
     const form=h('form','ws-form ws-group-form'),input=h('input'),submit=h('button','','Save')
-    input.placeholder='New folder name (optional)';input.setAttribute('aria-label','New bookmark folder name');submit.type='submit'
-    form.append(input,submit);shell.prepend(form);editing=true;input.focus()
-    input.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();editing=false;form.remove();schedule()}e.stopPropagation()})
-    input.addEventListener('blur',()=>{editing=false;schedule()})
-    form.addEventListener('submit',async e=>{e.preventDefault();submit.disabled=true;editing=false;const name=input.value.trim();if(await run('saveSelection',{...args,...(name?{name}:{})})){clearSelection();form.remove()}else{submit.disabled=false;form.remove()}schedule()})
+    input.placeholder='Folder name';input.required=true;input.setAttribute('aria-label','New bookmark folder name');submit.type='submit'
+    const cancel=()=>{editing=false;form.remove();schedule()}
+    form.append(input,submit,btn('×','Cancel grouping',cancel));shell.prepend(form);editing=true;input.focus();form.scrollIntoView({block:'nearest'})
+    input.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();cancel()}e.stopPropagation()})
+    // Keep the form alive when focus moves from the input to its Save button.
+    form.addEventListener('submit',async e=>{e.preventDefault();const name=input.value.trim();if(!name){input.focus();return}submit.disabled=true;const ok=await run('saveSelection',{...args,name});if(ok)clearSelection();cancel()})
   }
   async function copyMarkdown(arg) {
     error='';status=''
@@ -217,8 +224,9 @@ function init() {
   }
   function offerTransfer(arg) { pendingTransfer = arg; render() }
   function selectionMenu() {
-    const n = selected.size, args = selectionArgs()
-    return [[`Save to bookmarks${n > 1 ? ` (${n} items)` : ''}…`, () => groupSelected(args)],
+    const n=selected.size,args=selectionArgs(),{mode,hasNew,extend}=bookmarkSaveMode(state.tabs,state.root,args)
+    const label=extend?'Save child tabs':hasNew?`Save to bookmarks${n>1?` (${n} items)`:''}${mode==='group'?'…':''}`:'Group into folder…'
+    return [...(mode==='none'?[]:[[label,()=>groupSelected(args)]]),
       ['Move to workspace…', () => offerTransfer(args)], ['Copy links as Markdown',()=>copyMarkdown(args)]]
   }
   function tabContext(e, tab) {
@@ -244,7 +252,7 @@ function init() {
   function bookmarkContext(e,b,folderForm) {
     selectForContext(bookmarkKey(b.id))
     if(selected.size>1){contextMenu(e,selectionMenu());return}
-    const items=selectionMenu().filter(([label])=>!['Move to workspace…','Save to bookmarks','Copy links as Markdown'].includes(label))
+    const items=[]
     items.push(...bookmarkActions(b))
     if(!b.url)items.push(['Folder color…',()=>contextMenu(e,folderColors.map(([label,color])=>[label,()=>run('folderColor',{folderId:b.id,color})]))],['Create nested folder…',()=>folderForm(b.id)],['Import links…',()=>openBulk(b.id)],['Unload folder tabs',async()=>{try{const r=await msg('unloadFolder',{folderId:b.id});if(r?.error)throw Error(r.error);report(`Unloaded ${r.unloaded} tabs · ${r.remaining} retained${Object.keys(r.reasons??{}).length?' ('+Object.entries(r.reasons).map(([reason,n])=>`${n} ${reason}`).join(', ')+')':''}.`);lastKey='';schedule()}catch(err){error=String(err.message??err);lastKey='';schedule()}}],['Turn into new workspace',()=>offerTransfer({folderId:b.id,newOnly:true})],['Move folder to workspace…',()=>offerTransfer({folderId:b.id})],['Copy folder links as Markdown',()=>copyMarkdown({bookmarkId:b.id})],['Delete folder',()=>deleteFolder(b.id)])
     else items.push(['Move bookmark to workspace…',()=>offerTransfer({bookmarkId:b.id})],['Copy link as Markdown',()=>copyMarkdown({bookmarkId:b.id})],['Delete bookmark',()=>run('deleteBookmark',{bookmarkId:b.id})])
@@ -304,7 +312,7 @@ function init() {
   async function saveDrop(item, parentId) {
     if (item.kind === 'tab' || item.kind === 'selection') {
       const args=item.kind==='selection'?{tabIds:item.tabIds,bookmarkIds:item.bookmarkIds}:{tabIds:item.ids ?? [item.id]}
-      if (await run('saveSelection',{...args,parentId})) clearSelection()
+      if (await run('saveSelection',{...args,parentId,expectedTree:bookmarkSaveIntent(state.tabs,state.root,args)})) clearSelection()
     } else if (item.kind === 'bookmark') await run('moveBookmark',{bookmarkId:item.id,parentId})
   }
   function openBulk(parentId) {bulkTarget=parentId;bulkText='';render();shell.querySelector('.ws-bulk textarea')?.focus()}

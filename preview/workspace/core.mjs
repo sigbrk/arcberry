@@ -133,3 +133,43 @@ export const folderColors = Object.freeze([
 ])
 const legacyFolderColors = {'#8da7d1':'#3989f5','#d8ab62':'#f6a823','#79bd98':'#24b96a','#b99be0':'#a36af5','#cf8c9a':'#f05381','#a0a0a0':'#929ba9'}
 export const displayFolderColor = color => legacyFolderColors[color?.toLowerCase()]??color
+
+// One user-facing save policy. Count independent selected roots, not raw
+// selected rows: selecting a parent and its descendants is one branch.
+// Native folders cover attached tabs as well as unopened bookmarks.
+// Snapshot the exact live forest that the sidebar is about to save. Includes
+// folded descendants and the live attachments of selected native folders.
+export function bookmarkSaveIntent(tabs, root, {tabIds=[],bookmarkIds=[]}={}) {
+  const nodes=flattenBookmarks(root), selectedBookmarks=new Set()
+  for(const id of bookmarkIds)for(const bid of flattenBookmarks(nodes.get(id)).keys())selectedBookmarks.add(bid)
+  const ids=tabDescendants(tabs,[...tabIds,...tabs.filter(t=>selectedBookmarks.has(t.bookmarkId)).map(t=>t.id)])
+  return tabs.filter(t=>ids.has(t.id)).map(t=>({id:t.id,parentId:t.parentId??null,bookmarkId:t.bookmarkId??null})).sort((a,b)=>a.id-b.id)
+}
+export function bookmarkSaveMode(tabs, root, {tabIds=[],bookmarkIds=[]}={}) {
+  const byTab=new Map(tabs.map(t=>[t.id,t])), nodes=flattenBookmarks(root), parents=new Map()
+  for(const node of nodes.values())for(const child of node.children??[])parents.set(child.id,node.id)
+  const tabByBookmark=new Map(tabs.filter(t=>t.bookmarkId).map(t=>[t.bookmarkId,t.id]))
+  const tabKey=id=>`t:${id}`, bookmarkKey=id=>`b:${id}`
+  const keyForBookmark=id=>tabByBookmark.has(id)?tabKey(tabByBookmark.get(id)):bookmarkKey(id)
+  const keys=new Set([...tabIds.filter(id=>byTab.has(id)).map(tabKey),...bookmarkIds.filter(id=>nodes.has(id)&&id!==root?.id).map(keyForBookmark)])
+  const hasNew=tabIds.some(id=>byTab.has(id)&&!byTab.get(id).bookmarkId)
+  function covered(key) {
+    const pending=[key],seen=new Set([key])
+    while(pending.length){
+      const current=pending.pop(),isTab=current.startsWith('t:'),id=current.slice(2),t=isTab?byTab.get(Number(id)):null
+      const bid=isTab?t?.bookmarkId:id,up=[]
+      if(t?.parentId!=null&&byTab.has(t.parentId))up.push(tabKey(t.parentId))
+      if(bid&&parents.has(bid))up.push(keyForBookmark(parents.get(bid)))
+      for(const p of up){if(seen.has(p))continue;if(keys.has(p))return true;seen.add(p);pending.push(p)}
+    }
+    return false
+  }
+  const roots=[...keys].filter(key=>!covered(key)).length
+  // A saved leaf has no Save action. A live saved parent may have acquired
+  // ordinary descendants since it was pinned. Only offer to save those
+  // descendants, never a redundant generic pin command for the parent.
+  const extend=roots===1&&!hasNew&&!bookmarkIds.length&&tabIds.length>0&&
+    bookmarkSaveIntent(tabs,root,{tabIds,bookmarkIds}).some(t=>!t.bookmarkId&&!isBlank(byTab.get(t.id)?.url))
+  return {mode:roots>1?'group':roots===1&&(hasNew||extend)?'direct':'none',hasNew,roots,extend}
+
+}
