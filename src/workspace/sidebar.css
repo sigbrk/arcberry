@@ -161,7 +161,7 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 
 /* Compact, nonintrusive media and protection indicators. */
 #workspace-shell .ws-audio{width:22px;min-width:22px;flex:0 0 22px;padding:2px;color:var(--ws-muted)}
-.ws-audio svg{width:18px;height:18px;display:block}.ws-protected{font-size:11px;color:light-dark(#916400,#e8c780);flex-shrink:0}.ws-loading{width:10px;height:10px;border:2px solid var(--ws-muted);border-top-color:transparent;border-radius:50%;animation:ws-spin 1s linear infinite;flex-shrink:0}@keyframes ws-spin{to{transform:rotate(360deg)}}
+.ws-audio svg{width:18px;height:18px;display:block}.ws-protected{display:inline-flex;align-items:center;color:light-dark(#916400,#e8c780);flex-shrink:0}.ws-protected svg{width:17px;height:17px;display:block}.ws-loading{width:10px;height:10px;border:2px solid var(--ws-muted);border-top-color:transparent;border-radius:50%;animation:ws-spin 1s linear infinite;flex-shrink:0}@keyframes ws-spin{to{transform:rotate(360deg)}}
 
 /* Only mounted viewport rows occupy DOM; spacer height preserves scrollbar. */
 .ws-content .ws-virtual{position:relative;flex:0 0 auto;min-height:0;overflow:visible;overflow-anchor:none}

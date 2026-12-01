@@ -1,13 +1,17 @@
-const win=await browser.windows.getCurrent(), input=document.getElementById('query'), list=document.getElementById('results'), error=document.getElementById('error')
-const send=async(action,arg={})=>{const response=await browser.runtime.sendMessage({workspaceCommand:1,windowId:win.id,workspaceAction:action,arg});if(response?.error)throw Error(response.error);return response}
+const win=await browser.windows.getCurrent(), params=new URLSearchParams(location.search), centered=params.has('owner')&&win.type==='popup', owner=centered?Number(params.get('owner')):win.id, input=document.getElementById('query'), list=document.getElementById('results'), error=document.getElementById('error')
+const send=async(action,arg={})=>{const response=await browser.runtime.sendMessage({workspaceCommand:1,windowId:owner,workspaceAction:action,arg});if(response?.error)throw Error(response.error);return response}
+if(centered)document.documentElement.classList.add('centered')
 let context,rows=[],index=0,revision=0,timer,working=false,renderedText=null
 function report(err){error.hidden=false;error.textContent=String(err.message??err)}
 function highlight(scroll=true){[...list.children].forEach((el,i)=>el.setAttribute('aria-selected',String(i===index)));if(scroll)list.children[index]?.scrollIntoView({block:'nearest'})}
 function render(){list.replaceChildren();for(const [i,r] of rows.entries()){
   const btn=document.createElement('button');btn.type='button';btn.className='result';btn.setAttribute('role','option');btn.tabIndex=-1
+  const glyph=document.createElement('span');glyph.className='result-icon';glyph.setAttribute('aria-hidden','true');glyph.textContent=({tab:'▣',bookmark:'☆',workspace:'▤',navigate:'↗',new:'+',action:'›'})[r.kind]||'›'
   const title=document.createElement('strong');title.textContent=r.title
-  const sub=document.createElement('small');sub.textContent=[r.kind==='tab'?'Open tab':r.kind==='bookmark'?'Bookmark':r.kind==='workspace'?'Workspace':r.kind==='navigate'?'Navigate / search':r.kind==='new'?'New tab':'Action',r.workspaceName,r.path,r.url].filter(Boolean).join(' · ')
-  btn.append(title,sub);btn.addEventListener('click',()=>choose(i));list.append(btn)
+  const body=document.createElement('span');body.className='result-body';body.append(title)
+  const sub=document.createElement('small');sub.textContent=[r.workspaceName,r.path,r.url&&r.url!==r.title?r.url:null].filter(Boolean).join(' · ');if(sub.textContent)body.append(sub)
+  const action=document.createElement('span');action.className='result-action';action.textContent=({tab:'Switch to tab',bookmark:'Open bookmark',workspace:'Open workspace',navigate:'Visit / search',new:'New tab',action:'Run'})[r.kind]||''
+  btn.append(glyph,body,action);btn.addEventListener('click',()=>choose(i));list.append(btn)
 }highlight(false)}
 async function refresh(){const rev=++revision;const text=input.value.trim();try{
   const results=await send('paletteSearch',{text});if(rev!==revision)return
@@ -34,5 +38,6 @@ input.addEventListener('input',()=>{revision++;rows=[];render();clearTimeout(tim
 input.addEventListener('keydown',e=>{if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();if(rows.length){index=(index+(e.key==='ArrowDown'?1:rows.length-1))%rows.length;highlight()}}else if(e.key==='Enter'){e.preventDefault();void choose(index,e.metaKey||e.ctrlKey)}})
 document.getElementById('search').addEventListener('submit',e=>{e.preventDefault();void choose(index)})
 document.addEventListener('keydown',e=>{if(e.key==='Escape')window.close()})
-document.getElementById('sidebar').addEventListener('click',()=>{browser.sidebarAction.toggle().then(()=>window.close(),report)})
-try{context=await send('paletteContext');document.getElementById('workspace-name').textContent=context.name+(context.mode==='new'?' · New tab':'');input.focus();await refresh()}catch(err){report(err)}
+// A native popup window is separate from the toolbar and does not intercept website keys.
+if(centered){let focused=document.hasFocus();window.addEventListener('focus',()=>{focused=true});window.addEventListener('blur',()=>{if(focused&&!working)window.close()})}
+try{context=await send('paletteContext',centered?{mode:params.get('mode'),tabId:params.has('tabId')?Number(params.get('tabId')):undefined}:{});document.getElementById('workspace-name').textContent=context.name+(context.mode==='new'?' · New tab':'');input.focus();await refresh()}catch(err){report(err)}

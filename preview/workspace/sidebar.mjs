@@ -10,6 +10,7 @@ function init() {
   let pendingTransfer = null, pendingIdentity = null, renameOpen = false, routingOpen = false
   let selected = new Set(), anchor = null, visibleOrder = []
   let backupOpen=false, backupText=null, backupName='', backupBusy=false
+  let renderedTabIds=null
   const setupUrl = browser.runtime.getURL('workspace/setup.html')
   const emptyUrl = url => isBlank(url) || url === setupUrl
   const dragType = 'application/x-workspace-item'
@@ -49,7 +50,7 @@ function init() {
       if (!classicMode) { shell.hidden = false; document.body.classList.add('workspace-mode') }
       // Do not destroy controls on irrelevant session writes.
       const { snapshot, updated, ...workspace } = next.workspace
-      const key = JSON.stringify([workspace, next.tabs, next.treeRevision??next.root, next.identities, next.workspaces.map(({updated,...w})=>w), next.undoAvailable, next.domainRoutes, next.loadedBudget, next.autoBackup, next.faviconRevision, error, status])
+      const key = JSON.stringify([workspace, next.tabs, next.treeRevision??next.root, next.identities, next.workspaces.map(({updated,...w})=>w), next.undoAvailable, next.domainRoutes, next.loadedBudget, next.automaticUnloadingPaused, next.autoBackup, next.faviconRevision, error, status])
       if (key !== lastKey && !editing && !drag && !menu) { lastKey = key; render() }
     } catch (err) {
       console.error('Workspace sidebar:', err)
@@ -315,7 +316,8 @@ function init() {
       ['Domain routing…',()=>{routingOpen=!routingOpen;render()}],
       ['Unload inactive tabs…',()=>{contextMenu({preventDefault(){},stopPropagation(){},clientX:10,clientY:innerHeight-50},[0,15,30,60,120].map(minutes=>[`${(ws.unloadMinutes??0)===minutes?'✓ ':''}${minutes?`After ${minutes} minutes`:'Off'}`,()=>run('unloadPolicy',{minutes})]))}],
       ['Suspend workspace',()=>run('suspend')],
-      ['Loaded-tab budget…',()=>contextMenu({preventDefault(){},stopPropagation(){},clientX:10,clientY:innerHeight-50},[0,10,20,30,50,100].map(cap=>[`${(state.loadedBudget??30)===cap?'✓ ':''}${cap?`${cap} loaded tabs across workspaces`:'Unlimited'}`,()=>run('loadedBudget',{cap})]))],
+      ['Loaded-tab budget…',()=>contextMenu({preventDefault(){},stopPropagation(){},clientX:10,clientY:innerHeight-50},[0,30,50,100,150,200,300,500].map(cap=>[`${(state.loadedBudget??150)===cap?'✓ ':''}${cap?`${cap} loaded tabs across workspaces`:'Unlimited'}`,()=>run('loadedBudget',{cap})]))],
+      [state.automaticUnloadingPaused?'Resume automatic unloading':'Pause automatic unloading',()=>run('pauseAutomaticUnloading',{paused:!state.automaticUnloadingPaused})],
       ['Previous tab',()=>run('mru')],
       ['Close workspace',()=>run('closeWorkspace')],['Delete workspace permanently…',()=>{deleteTarget=ws.id;render()}],
       ...(classic?[['Switch to classic Sidebery',switchClassic]]:[])]
@@ -495,7 +497,11 @@ function init() {
     }
     const appendTabStatus = (row,t) => {
       if(!t)return
-      if(t.protected){const lock=h('span','ws-protected','◆');lock.title='Protected from automatic unloading';lock.setAttribute('aria-label',lock.title);row.append(lock)}
+      if(t.protected){
+        const lock=h('span','ws-protected');lock.title='Protected from automatic unloading';lock.setAttribute('aria-label',lock.title)
+        const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('fill','none');svg.setAttribute('stroke','currentColor');svg.setAttribute('stroke-width','1.9');svg.setAttribute('stroke-linecap','round');svg.setAttribute('stroke-linejoin','round');svg.setAttribute('aria-hidden','true')
+        const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d','M7 10V7a5 5 0 0 1 10 0v3 M5 10h14v11H5z M12 14v3');svg.append(path);lock.append(svg);row.append(lock)
+      }
       if(t.audible||t.muted){const audio=btn('',t.muted?'Unmute tab':'Mute playing tab',e=>{e.stopPropagation();run('muteTab',{tabId:t.id})},'ws-audio');const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('fill','none');svg.setAttribute('stroke','currentColor');svg.setAttribute('stroke-width','1.8');const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',t.muted?'M3 9h4l5-4v14l-5-4H3z M16 9l5 6m0-6-5 6':'M3 9h4l5-4v14l-5-4H3z M16 9a5 5 0 0 1 0 6m3-9a9 9 0 0 1 0 12');svg.append(path);audio.append(svg);row.append(audio)}
       else if(t.loading){const mark=h('span','ws-loading','');mark.title='Loading';row.append(mark)}
     }
@@ -655,6 +661,18 @@ function init() {
     const pane = h('div','ws-content ws-scroll'); pane.id = 'workspace-content'
     pane.append(...contents); shell.replaceChildren(pane,footer)
     pane.scrollTop = scrollTop
+    // New active ordinary tabs are inserted at the start of the tab section.
+    // Reveal them even if that section is offscreen below a huge bookmark tree.
+    // Do not jump the scroll position on passive updates or initial mounting.
+    const revealIndex=active && renderedTabIds && !renderedTabIds.has(active.id) && !active.bookmarkId
+      ? tabRows.findIndex(r=>r.key===tabKey(active.id)) : -1
+    if(revealIndex>=0){
+      const view=pane.getBoundingClientRect(), host=tabList.getBoundingClientRect()
+      const row=tabList.classList.contains('ws-virtual')?null:tabList.children[revealIndex]?.getBoundingClientRect()
+      const top=row?.top??host.top+revealIndex*rowHeight, bottom=row?.bottom??top+rowHeight
+      if(top<view.top || bottom>view.bottom) pane.scrollTop+=top-view.top
+    }
+    renderedTabIds=new Set(visibleTabs.map(t=>t.id))
     if(virtualSections.length){let queued=false;const scheduleVirtual=()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;if(pane.isConnected)updateVirtual(pane)})};pane.addEventListener('scroll',scheduleVirtual,{passive:true});pane.addEventListener('focusout',scheduleVirtual);pane.addEventListener('dragend',scheduleVirtual);updateVirtual(pane)}
     const shown = new Set(visibleOrder)
     selected = new Set([...selected].filter(key=>shown.has(key)))

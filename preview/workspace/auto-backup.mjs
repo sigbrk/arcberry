@@ -10,9 +10,10 @@ export function backupPaths(namespace,now,kind='scheduled',sequence=0) {
 }
 export async function writeBackup(api,filename,text,timeoutMs=20000) {
   const url=URL.createObjectURL(new Blob([text],{type:'application/json'}))
-  let listener,timer
+  let listener,timer,startTimer
   try {
-    const id=await api.downloads.download({url,filename,saveAs:false,conflictAction:'overwrite'})
+    const id=await Promise.race([api.downloads.download({url,filename,saveAs:false,conflictAction:'overwrite'}),new Promise((_,reject)=>{startTimer=setTimeout(()=>reject(Error('Backup did not start; check Firefox download settings.')),timeoutMs)})])
+    clearTimeout(startTimer)
     // download() resolves when the download starts, not when it is on disk.
     await new Promise((resolve,reject)=>{
       const finish=(state,error)=>{if(state==='complete')resolve();else if(state==='interrupted')reject(Error(error||'Backup download interrupted.'))}
@@ -21,5 +22,5 @@ export async function writeBackup(api,filename,text,timeoutMs=20000) {
       timer=setTimeout(()=>reject(Error('Backup did not finish; check Firefox download settings.')),timeoutMs)
       Promise.resolve(api.downloads.search({id})).then(items=>{const item=items[0];if(item)finish(item.state,item.error)},reject)
     })
-  }finally{if(listener)api.downloads.onChanged.removeListener(listener);clearTimeout(timer);URL.revokeObjectURL(url)}
+  }finally{if(listener)api.downloads.onChanged.removeListener(listener);clearTimeout(timer);clearTimeout(startTimer);URL.revokeObjectURL(url)}
 }

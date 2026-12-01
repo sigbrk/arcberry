@@ -1,6 +1,5 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Arcbery search</title><link rel="stylesheet" href="palette.css"></head><body>
-<header><span id="workspace-name">Arcbery</span><button id="sidebar" type="button" title="Toggle Arcbery sidebar">Sidebar</button></header>
-<form id="search"><input id="query" type="text" autocomplete="off" spellcheck="false" placeholder="Search this workspace or enter URL" aria-label="Search or navigate" autofocus></form>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Arcbery</title><link rel="stylesheet" href="palette.css"></head><body>
+<form id="search"><svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg><input id="query" type="text" autocomplete="off" spellcheck="false" placeholder="Search or enter URL…" aria-label="Search or navigate" autofocus><span class="key-hint">Esc</span></form>
 <div id="results" role="listbox" aria-label="Results"></div><p id="error" role="alert" hidden></p>
-<footer><span>↑ ↓ navigate · Enter select · Esc close</span><span>@ all · # workspaces · &gt; actions</span></footer><script type="module" src="palette.mjs"></script>
+<footer><span id="workspace-name">Arcbery</span><span>↑ ↓ · ↵ select · @ all · # workspaces · &gt; commands</span></footer><script type="module" src="palette.mjs"></script>
 </body></html>

@@ -15,9 +15,11 @@ function mockBrowser() {
   const read = (map,id) => { if(!map.has(id)) throw Error(`Missing ${id}`); return map.get(id) }
   const subtree = id => { const n = clone(read(nodes,id)); if(!n.url)n.children=[...nodes.values()].filter(x=>x.parentId===id).map(x=>subtree(x.id)); return n }
   const session = (map,id) => { if(!map.has(id)) map.set(id,{}); return map.get(id) }
+  const ordered = id => [...tabs.values()].filter(t=>t.windowId===id).sort((a,b)=>a.index-b.index)
+  const reindex = items => items.forEach((t,i)=>{t.index=i})
   const active = tab => { for(const t of tabs.values()) if(t.windowId===tab.windowId)t.active=t.id===tab.id; tabEvents.onActivated.emit({windowId:tab.windowId,tabId:tab.id}) }
   function addWindow({cookieStoreId='firefox-default',url='about:newtab',incognito=false,type='normal',emit=true,storedId}={}) {
-    const win={id:seq++,type,incognito,focused:true}; for(const w of wins.values())w.focused=false; wins.set(win.id,win)
+    const win={id:seq++,type,incognito,focused:true,left:100,top:50,width:1200,height:900}; for(const w of wins.values())w.focused=false; wins.set(win.id,win)
     const tab={id:seq++,windowId:win.id,index:0,active:true,cookieStoreId,url,title:url,pinned:false}; tabs.set(tab.id,tab)
     if(storedId)session(sessionWindows,win.id)[WINDOW_KEY]=storedId
     focused=win.id
@@ -28,9 +30,9 @@ function mockBrowser() {
     storage:{local:{async get(key){return {[key]:clone(storage[key])}},async set(obj){Object.assign(storage,clone(obj))}}},
     alarms:{onAlarm:event(),create(){}}, runtime:{onMessage:event(),getURL(path){return 'moz-extension://workspace-test/'+path},async sendMessage(){}},commands:{onCommand:event()},sidebarAction:{async open(){},async setTitle(){}},
     contextualIdentities:{async query(){return clone([...identities.values()])},async get(id){return clone(read(identities,id))},async create(info){const identity={...info,cookieStoreId:`firefox-container-${seq++}`};identities.set(identity.cookieStoreId,identity);return clone(identity)}},
-    windows:{...winEvents,async create(info){return addWindow({cookieStoreId:info.cookieStoreId,url:info.url})},async get(id){return clone(read(wins,id))},async getAll(){return clone([...wins.values()])},async getLastFocused(){return clone(read(wins,focused))},async update(id){focused=id;winEvents.onFocusChanged.emit(id);return clone(read(wins,id))},async remove(id){read(wins,id);wins.delete(id);for(const t of [...tabs.values()])if(t.windowId===id){tabs.delete(t.id);tabEvents.onRemoved.emit(t.id,{windowId:id,isWindowClosing:true})}winEvents.onRemoved.emit(id)}},
+    windows:{...winEvents,async create(info){return addWindow({cookieStoreId:info.cookieStoreId,url:info.url,type:info.type??'normal'})},async get(id){return clone(read(wins,id))},async getAll(){return clone([...wins.values()])},async getLastFocused(){return clone(read(wins,focused))},async update(id){focused=id;winEvents.onFocusChanged.emit(id);return clone(read(wins,id))},async remove(id){read(wins,id);wins.delete(id);for(const t of [...tabs.values()])if(t.windowId===id){tabs.delete(t.id);tabEvents.onRemoved.emit(t.id,{windowId:id,isWindowClosing:true})}winEvents.onRemoved.emit(id)}},
     sessions:{async getRecentlyClosed(){return clone(closed.map(({tab})=>({tab})))},async restore(sessionId){const i=closed.findIndex(x=>x.tab.sessionId===sessionId);if(i<0)throw Error('Missing closed session');const {tab,data}=closed.splice(i,1)[0];const {id,sessionId:_,...options}=tab;const next=await api.tabs.create(options);sessionTabs.set(next.id,clone(data));return {tab:next}},async getWindowValue(id,key){return clone(session(sessionWindows,id)[key])},async setWindowValue(id,key,value){session(sessionWindows,id)[key]=clone(value)},async getTabValue(id,key){return clone(session(sessionTabs,id)[key])},async setTabValue(id,key,value){session(sessionTabs,id)[key]=clone(value)},async removeTabValue(id,key){delete session(sessionTabs,id)[key]}},
-    tabs:{...tabEvents,async discard(id){const t=read(tabs,id);if(t.active)throw Error("Active tab");t.discarded=true;tabEvents.onUpdated.emit(id,{discarded:true},clone(t));return clone(t)},async move(id,info){const t=read(tabs,id),old=t.windowId;read(wins,info.windowId);t.windowId=info.windowId;t.index=info.index<0?[...tabs.values()].filter(x=>x.windowId===t.windowId&&x.id!==id).length:info.index; if(old!==t.windowId){tabEvents.onDetached.emit(id,{oldWindowId:old});tabEvents.onAttached.emit(id,{newWindowId:t.windowId});if(t.active)active(t)}else tabEvents.onMoved.emit(id,{windowId:t.windowId});return clone(t)},async query({windowId}){return clone([...tabs.values()].filter(t=>t.windowId===windowId).sort((a,b)=>a.index-b.index))},async get(id){return clone(read(tabs,id))},async create(info){read(wins,info.windowId);const t={id:seq++,index:[...tabs.values()].filter(t=>t.windowId===info.windowId).length,title:info.url??'New tab',url:'about:newtab',pinned:false,active:false,...info};tabs.set(t.id,t);tabEvents.onCreated.emit(clone(t));if(t.active)active(t);return clone(t)},async update(id,change){const t=read(tabs,id);Object.assign(t,change);if(change.active)active(t);if(Object.keys(change).some(k=>k!=='active'))tabEvents.onUpdated.emit(id,clone(change),clone(t));return clone(t)},async remove(ids){for(const id of Array.isArray(ids)?ids:[ids]){const t=read(tabs,id);closed.unshift({tab:{...clone(t),sessionId:`closed-${seq++}`},data:clone(sessionTabs.get(id)??{})});tabs.delete(id);tabEvents.onRemoved.emit(id,{windowId:t.windowId,isWindowClosing:false});if(t.active){const next=[...tabs.values()].find(x=>x.windowId===t.windowId);if(next)active(next)}}}},
+    tabs:{...tabEvents,async discard(id){const t=read(tabs,id);if(t.active)throw Error("Active tab");t.discarded=true;tabEvents.onUpdated.emit(id,{discarded:true},clone(t));return clone(t)},async move(id,info){const t=read(tabs,id),old=t.windowId;read(wins,info.windowId);const destination=ordered(info.windowId).filter(x=>x.id!==id);t.windowId=info.windowId;destination.splice(info.index<0?destination.length:info.index,0,t);reindex(destination);if(old!==t.windowId)reindex(ordered(old)); if(old!==t.windowId){tabEvents.onDetached.emit(id,{oldWindowId:old});tabEvents.onAttached.emit(id,{newWindowId:t.windowId});if(t.active)active(t)}else tabEvents.onMoved.emit(id,{windowId:t.windowId});return clone(t)},async query({windowId}){return clone([...tabs.values()].filter(t=>t.windowId===windowId).sort((a,b)=>a.index-b.index))},async get(id){return clone(read(tabs,id))},async create(info){read(wins,info.windowId);const t={id:seq++,index:[...tabs.values()].filter(t=>t.windowId===info.windowId).length,title:info.url??'New tab',url:'about:newtab',pinned:false,active:false,...info};const siblings=ordered(info.windowId);siblings.splice(Math.max(0,t.index),0,t);tabs.set(t.id,t);reindex(siblings);tabEvents.onCreated.emit(clone(t));if(t.active)active(t);return clone(t)},async update(id,change){const t=read(tabs,id);Object.assign(t,change);if(change.active)active(t);if(Object.keys(change).some(k=>k!=='active'))tabEvents.onUpdated.emit(id,clone(change),clone(t));return clone(t)},async remove(ids){for(const id of Array.isArray(ids)?ids:[ids]){const t=read(tabs,id);closed.unshift({tab:{...clone(t),sessionId:`closed-${seq++}`},data:clone(sessionTabs.get(id)??{})});tabs.delete(id);reindex(ordered(t.windowId));tabEvents.onRemoved.emit(id,{windowId:t.windowId,isWindowClosing:false});if(t.active){const next=[...tabs.values()].find(x=>x.windowId===t.windowId);if(next)active(next)}}}},
     bookmarks:{...bookmarkEvents,async create(info){read(nodes,info.parentId);const n={id:`b${seq++}`,...info};nodes.set(n.id,n);bookmarkEvents.onCreated.emit(n.id,clone(n));return clone(n)},async get(id){return [clone(read(nodes,id))]},async getTree(){return[subtree('unfiled_____')]},async getSubTree(id){return[subtree(id)]},async getChildren(id){return subtree(id).children??[]},async update(id,info){const n=read(nodes,id);Object.assign(n,info);bookmarkEvents.onChanged.emit(id,info);return clone(n)},async move(id,info){const n=read(nodes,id);Object.assign(n,info);bookmarkEvents.onMoved.emit(id,info);return clone(n)},async remove(id){if(subtree(id).children?.length)throw Error('Folder not empty');nodes.delete(id);bookmarkEvents.onRemoved.emit(id,{})},async removeTree(id){const walk=n=>{for(const child of n.children??[])walk(child);nodes.delete(n.id);bookmarkEvents.onRemoved.emit(n.id,{})};walk(subtree(id))}},
   }
   return { api, addWindow, storage, tabs, wins, nodes, sessionWindows, sessionTabs, identities }
@@ -1011,4 +1013,63 @@ test('failed pre-deletion backup refuses permanent deletion rather than claiming
   f.api.downloads={onChanged:{addListener(){},removeListener(){}},async download(){return 1},async search(){return[{state:'interrupted',error:'disk full'}]}}
   await assert.rejects(f.cmd(id,'deleteWorkspace',{workspaceId:ws.id,confirmed:true}),/disk full/)
   assert.ok(f.wins.has(id));assert.ok(f.nodes.has(ws.folderId));assert.ok(f.storage[STORAGE_KEY].workspaces[ws.id]);assert.equal((await f.state(id)).autoBackup.error,'disk full')
+})
+
+test('v0.17 default is 150, explicit budget changes remain respected, and pause prevents automatic unload',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId
+  assert.equal((await f.state(id)).loadedBudget,150)
+  const a=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://a.example/',active:false,lastAccessed:1})
+  await f.settle();await f.cmd(id,'pauseAutomaticUnloading',{paused:true});await f.cmd(id,'loadedBudget',{cap:1});await f.settle()
+  assert.equal((await f.state(id)).automaticUnloadingPaused,true)
+  assert.ok(!f.tabs.get(a.id).discarded)
+  await f.cmd(id,'pauseAutomaticUnloading',{paused:false});await f.controller.unloadIdle();await f.settle()
+  assert.equal((await f.state(id)).loadedBudget,1);assert.equal(f.tabs.get(a.id).discarded,true)
+})
+test('ordinary new tabs appear first; pinned tabs and nested child relationships are preserved',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,original=(await f.state(id)).tabs[0]
+  const pinned=await f.api.tabs.create({windowId:id,cookieStoreId:cid,index:0,pinned:true,url:'https://pinned.example/'})
+  await f.settle();await f.cmd(id,'newTab');await f.settle();let s=await f.state(id)
+  const fresh=s.tabs.find(t=>t.active);assert.equal(s.tabs[0].id,pinned.id);assert.equal(s.tabs[1].id,fresh.id)
+  await f.cmd(id,'newTab',{parentId:original.id});await f.settle();s=await f.state(id)
+  assert.equal(s.tabs.find(t=>t.active).parentId,original.id)
+  const native=await f.api.tabs.create({windowId:id,cookieStoreId:cid,active:true,url:'https://new.example/'})
+  await f.settle();s=await f.state(id);assert.equal(s.tabs[1].id,native.id)
+  await f.cmd(id,'paletteNavigate',{text:'https://palette.example/',newTab:true,tabId:native.id});await f.settle();s=await f.state(id)
+  assert.equal(s.tabs[1].url,'https://palette.example/')
+})
+test('a native tab with an in-progress navigation is not replaced for identity inheritance',async()=>{
+  const f=await fixture(),id=f.first.id
+  const tab=await f.api.tabs.create({windowId:id,cookieStoreId:'firefox-default',url:'about:newtab',active:true,status:'loading',pendingUrl:'https://destination.example/'})
+  await f.settle();assert.ok(f.tabs.has(tab.id))
+  await f.api.tabs.update(tab.id,{url:'https://destination.example/',pendingUrl:null,status:'complete'});await f.settle()
+  assert.equal(f.tabs.get(tab.id).url,'https://destination.example/')
+  assert.equal(f.tabs.get(tab.id).cookieStoreId,'firefox-default') // never destroy a loaded page to enforce identity
+})
+test('pending navigations are protected from automatic discards',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId
+  const tab=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://old.example/',pendingUrl:'https://loading.example/',status:'complete',active:false,lastAccessed:1})
+  await f.settle();await f.cmd(id,'loadedBudget',{cap:1});await f.settle();assert.ok(!f.tabs.get(tab.id).discarded)
+})
+test('keyboard palette is centered over owner window and never creates a workspace',async()=>{
+  const f=await fixture(),id=f.first.id,tab=(await f.state(id)).tabs[0];const calls=[],create=f.api.windows.create
+  f.api.windows.create=async opts=>{calls.push(opts);return create(opts)}
+  f.api.commands.onCommand.emit('workspace_palette_new',{id:tab.id,windowId:id})
+  for(let i=0;i<30&&!calls.length;i++)await new Promise(r=>setTimeout(r,1));await f.settle()
+  assert.equal(calls.length,1);const opts=calls[0];assert.equal(opts.type,'popup');assert.equal(opts.left,350);assert.equal(opts.top,290);assert.equal(opts.width,700);assert.equal(opts.height,420)
+  const url=new URL(opts.url);assert.equal(url.searchParams.get('owner'),String(id));assert.equal(url.searchParams.get('mode'),'new')
+  const popup=[...f.wins.values()].find(w=>w.type==='popup');assert.ok(popup)
+  assert.equal((await f.state(popup.id)).unmanaged,true);assert.equal(Object.keys(f.storage[STORAGE_KEY].workspaces).length,1)
+  const context=await f.cmd(id,'paletteContext',{mode:'new',tabId:tab.id});assert.equal(context.mode,'new');assert.equal(context.tabId,tab.id)
+})
+test('scheduled backup waits for downloads outside the workspace command queue',async()=>{
+  const f=mockBrowser(),w=f.addWindow({emit:false,url:'https://example.test/'});let release,started=false,complete=false
+  f.api.downloads={onChanged:{addListener(){},removeListener(){}},async download(){if(!started){started=true;await new Promise(r=>{release=r})}return 1},async search(){return[{state:'complete'}]}}
+  const controller=createWorkspaceController(f.api,{uuid:()=> 'ws-scheduled',warn:()=>{}});await controller.start()
+  f.api.alarms.onAlarm.emit({name:'arcbery-auto-backup'})
+  for(let i=0;i<50&&!started;i++)await new Promise(r=>setTimeout(r,2));assert.ok(started)
+  try{
+    await Promise.race([controller.command(w.id,'newTab').then(()=>{complete=true}),new Promise((_,rej)=>setTimeout(()=>rej(Error('Command blocked on background download')),200))]);assert.equal(complete,true)
+  }finally{release?.()}
+  for(let i=0;i<100&&!f.storage[STORAGE_KEY].autoBackup?.lastDaily;i++)await new Promise(r=>setTimeout(r,2))
+  assert.ok(f.storage[STORAGE_KEY].autoBackup.lastDaily)
 })
