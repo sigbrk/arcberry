@@ -1,15 +1,15 @@
-Arcbery v0.27 — local validation
+Arcbery v0.28 — local validation
 
 Node controller and manifest tests
-1..147
-# tests 147
+1..151
+# tests 151
 # suites 0
-# pass 147
+# pass 151
 # fail 0
 # cancelled 0
 # skipped 0
 # todo 0
-# duration_ms 746.23997
+# duration_ms 872.652042
 
 Mocked Chromium sidebar scenarios
 PASS: minimal layout, larger rows, tree guides, prominent folder icons and divider
@@ -54,7 +54,7 @@ PASS: immediate live-tab activation and distinct temporary child status
 PASS: double-click inline rename for folders, unopened and attached bookmarks, and ordinary tabs
 PASS: top-panel auto-scroll and focus; default folder matches text color
 
-Integrated sidebar/controller tests
+Integrated sidebar/controller scenarios
 PASS: right-click save through real sidebar and controller creates exact four-level native hierarchy
 PASS: extending a saved branch persists new descendants without extra wrappers
 PASS: nested live bookmark keyboard unpin and undo through actual controller and rendered sidebar
@@ -64,12 +64,13 @@ PASS: direct temporary-child pin retains native branch and leaves unrelated/blan
 PASS: focused saved restricted bookmark shortcut removes exact bookmark and undo restores it without reopening or changing active tab
 PASS: closed restricted bookmark context-menu removal and undo
 PASS: immediate selection plus shortcut cancels deferred bookmark opening
+PASS: privileged unsaved tab has no save menu and actual keyboard command cannot create a bookmark
 
 Python migration tests
 ..........
 ----------------------------------------------------------------------
-Ran 10 tests in 4.442s
+Ran 10 tests in 4.383s
 
 OK
 
-Native Firefox/macOS runtime remains unverified.
+Native Firefox/macOS runtime not tested.
