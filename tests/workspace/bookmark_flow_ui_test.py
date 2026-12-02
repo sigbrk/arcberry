@@ -28,6 +28,8 @@ window.harness={state,add,errors,clipboard:'',
   addRaw:async(info,parent)=>{const tab=await nativeCreateTab({windowId:win.id,cookieStoreId:'firefox-default',openerTabId:parent,active:false,...info});await controller.idle();return tab},
   staleQuery:ids=>{const query=api.tabs.query;api.tabs.query=async opts=>(await query(opts)).map(t=>ids.includes(t.id)?{...t,url:'about:blank'}:t)},ids:{a:a.id,b:b.id,c:c.id,d:d.id},
   command:async(action,arg)=>controller.command(win.id,action,arg),
+  setUrlSilently:(tid,url)=>{mock.tabs.get(tid).url=url;mock.tabs.get(tid).status="complete"},
+  diagnostics:async()=>JSON.parse((await controller.command(win.id,"saveDiagnostics")).text),
   shortcut:async tid=>{await api.tabs.update(tid,{active:true});await controller.idle();api.commands.onCommand.emit('workspace_save_active_tab',await api.tabs.get(tid));await controller.idle()},
   tree:async()=>{const s=await state();return (await api.bookmarks.getSubTree(s.root.id))[0]},
   nativeSave:async(parentId,url)=>{const node=await api.bookmarks.create({parentId,title:'Native browser page',url});await controller.idle();await controller.idle();return await api.bookmarks.get(node.id)},
@@ -199,16 +201,54 @@ with sync_playwright() as p:
         assert page.evaluate('harness.tree()')==before_tree
         assert bm(new_restricted['id']).count()==0
     print('PASS: privileged unsaved tab has no save menu and actual keyboard command cannot create a bookmark')
-    # A direct native Firefox write is not an Arcbery command, but must not
-    # appear as a new workspace bookmark. The original ID and URL are retained.
+    # Exact reported flow: drag an ordinary restricted tab from the real
+    # sidebar into the root shelf, then onto a nested folder. Check both the
+    # rendered location and the native bookmark tree, not just an API error.
+    def drop(tid, target):
+        page.evaluate("""([id,selector])=>{
+          const src=document.querySelector(`[data-tab-id="${id}"] .ws-main`), target=document.querySelector(selector);
+          if(!src||!target)throw Error('Missing drag target');const dt=new DataTransfer();
+          for(const [el,type] of [[src,'dragstart'],[target,'dragenter'],[target,'dragover'],[target,'drop'],[src,'dragend']])
+            el.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer:dt,clientY:target.getBoundingClientRect().top+target.getBoundingClientRect().height/2}));
+        }""",[tid,target])
     nested_id=page.evaluate('harness.tree().then(t=>t.children.find(n=>n.children)?.id??t.id)')
-    before_tree=page.evaluate('harness.tree()')
     for url in ['about:debugging#/runtime/this-firefox','about:config','about:addons']:
-        result=page.evaluate('([id,url])=>harness.nativeSave(id,url)',[nested_id,url])[0]
-        assert result['parentId']=='unfiled_____' and result['url']==url
-        page.locator('.ws-error').filter(has_text='Firefox bookmark kept in Other Bookmarks').wait_for()
-        assert page.evaluate('harness.tree()')==before_tree
-        assert page.locator(f'[data-bookmark-id="{result["id"]}"]').count()==0
-    print('PASS: direct native bookmark creation cannot bypass workspace restrictions; exact native IDs retained outside workspace')
+        restricted_tab=page.evaluate("url=>harness.addRaw({url,title:'Browser settings'})",url)
+        tid=restricted_tab['id'];row(tid).wait_for()
+        for target in ['#workspace-bookmarks',f'[data-bookmark-id="{nested_id}"]']:
+            before_tree=page.evaluate('harness.tree()')
+            drop(tid,target)
+            page.locator('.ws-error').filter(has_text='Only HTTP(S) pages can be saved').wait_for()
+            assert page.evaluate('harness.tree()')==before_tree
+            assert bm(tid).count()==0
+            assert page.locator(f'#workspace-tabs [data-tab-id="{tid}"]').count()==1
+            assert page.evaluate('harness.diagnostics()')['source']=='sidebar-drop'
+    print('PASS: actual sidebar drag to root and nested folder rejects all three privileged URLs without creating bookmarks')
+    # This target is a temporary child rendered in the bookmarks section.
+    # Its drop handler used to move the tab there without actually saving it.
+    child=page.evaluate("harness.add('Drop target',harness.ids.a)")
+    page.locator(f'#workspace-bookmarks [data-tab-id="{child["id"]}"]').wait_for()
+    before_tree=page.evaluate('harness.tree()')
+    drop(tid,f'[data-tab-id="{child["id"]}"]')
+    page.locator('.ws-error').filter(has_text='Cannot move this Firefox or non-web page into bookmarks').wait_for()
+    assert page.evaluate('harness.tree()')==before_tree
+    assert page.locator(f'#workspace-tabs [data-tab-id="{tid}"]').count()==1
+    print('PASS: drag onto unsaved child inside the shelf cannot visually pin a privileged page')
+    # Open the real save menu while the tab still has a web URL. Before the
+    # user clicks Save, the tab changes to a privileged page (no UI refresh).
+    candidate=page.evaluate("harness.addRaw({url:'https://stale.example/',title:'Stale tab'})")
+    row(candidate['id']).wait_for();row(candidate['id']).locator('.ws-main').click(button='right')
+    save=page.get_by_role('menuitem',name='Save to bookmarks',exact=True);save.wait_for()
+    page.evaluate('tid=>harness.setUrlSilently(tid,"about:config")',candidate['id'])
+    before_tree=page.evaluate('harness.tree()');save.click()
+    page.locator('.ws-error').filter(has_text='Only HTTP(S) pages can be saved').wait_for()
+    assert page.evaluate('harness.tree()')==before_tree
+    assert bm(candidate['id']).count()==0
+    assert page.evaluate('harness.diagnostics()')['source']=='sidebar-menu'
+    print('PASS: actual right-click menu cannot save a page that became privileged after menu opened')
+    # External native bookmark operations remain untouched.
+    result=page.evaluate('id=>harness.nativeSave(id,"about:config")',nested_id)[0]
+    assert result['parentId']==nested_id
+    print('PASS: no unsolicited relocation of externally created bookmarks')
     assert not errors,errors
     browser.close()

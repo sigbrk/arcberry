@@ -12,10 +12,6 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   const TITLE_KEY = 'arcbery.customTitle.v1', TREE_ID_KEY = 'arcbery.treeIdentity.v1'
   const undoLog = [], internalTabs = new Set(), routeCandidates = new Set()
   const recent = new Map(), saveDiagnostics = new Map()
-  // Native Firefox bookmarking bypasses Arcbery's commands. Track only newly
-  // created non-web entries; pre-existing and explicitly restored entries
-  // must never be relocated merely because their scheme is restricted.
-  const newNonWebBookmarks = new Set(), restoredLegacyBookmarks = new Set()
   // Debugging is explicitly enabled for one managed window, never persisted.
   // Only categorical fields are retained, not actual URLs, titles or error text.
   let navigationTrace = null, navigationListeners = []
@@ -168,41 +164,12 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const restricted = Object.hasOwn(options,'url') && !canSaveBookmarkUrl(options.url)
     if(restricted && !restoreLegacy)throw Error('Cannot bookmark this Firefox or non-web page. Only HTTP(S) pages can be saved.')
     const node=await api.bookmarks.create(options)
-    if(restricted && restoreLegacy)restoredLegacyBookmarks.add(node.id)
+    if(Object.hasOwn(options,'url') && !restoreLegacy && !canSaveBookmarkUrl(node.url)){
+      // Remove only the exact newly created ID, never an existing bookmark.
+      await api.bookmarks.remove(node.id)
+      throw Error('Firefox returned a non-web bookmark. Only HTTP(S) pages can be saved.')
+    }
     return node
-  }
-  // A native Bookmark This Page / Bookmark All Tabs command, or another
-  // extension, can create entries inside our native folder independently.
-  // Preserve such a bookmark, but keep it outside the Arcbery workspace.
-  // Read the exact ID and current ancestry, never match/delete by URL.
-  async function managedBookmarkParent(parent) {
-    const workspaceRoots=new Map(Object.values(registry.workspaces).map(w=>[w.folderId,w.id]))
-    const seen=new Set()
-    while(parent&&!seen.has(parent)){
-      seen.add(parent)
-      if(workspaceRoots.has(parent))return {owner:workspaceRoots.get(parent)}
-      if(parent===registry.rootId)return {owner:null}
-      parent=(await getNode(parent))?.parentId
-    }
-    return null
-  }
-  async function enforceNewNativeBookmark(id) {
-    if(restoredLegacyBookmarks.delete(id)){newNonWebBookmarks.delete(id);return}
-    if(!newNonWebBookmarks.has(id))return
-    const node=await getNode(id)
-    if(!node || typeof node.url!=='string' || canSaveBookmarkUrl(node.url)){newNonWebBookmarks.delete(id);return}
-    const location=await managedBookmarkParent(node.parentId)
-    if(!location)return
-    const owner=location.owner
-    await api.bookmarks.move(id,{parentId:'unfiled_____'})
-    if((await getNode(id))?.parentId!=='unfiled_____')throw Error('Could not move the new non-web bookmark outside Arcbery.')
-    trees.clear()
-    for(const [windowId,workspaceId] of windows){
-      if(owner&&workspaceId!==owner)continue
-      saveDiagnostics.set(windowId,{version:api.runtime.getManifest?.().version??'0.29.0',stage:'native-bookmark-relocated',target:bookmarkUrlKind(node.url),source:'native-bookmark-event'})
-      void api.runtime.sendMessage({workspaceCommandResult:true,windowId,error:'Only HTTP(S) pages can be saved in Arcbery. Firefox bookmark kept in Other Bookmarks.'}).catch(()=>{})
-      notify(windowId)
-    }
   }
   async function rootFolder() {
     if (registry.rootId && await getNode(registry.rootId)) return registry.rootId
@@ -516,9 +483,9 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     }
     for (const child of kids) await writeNativeTabBranch(child,dest,plan)
   }
-  async function saveTabs(id, ws, tabIds, parentId, folderName, bookmarkIds = [], expectedTree = null) {
+  async function saveTabs(id, ws, tabIds, parentId, folderName, bookmarkIds = [], expectedTree = null, source = null) {
     trees.delete(ws.id)
-    const diagnostics = {version:api.runtime.getManifest?.().version??'0.29.0',stage:'preflight',explicitTabCount:tabIds.length,explicitBookmarkCount:bookmarkIds.length,rows:[]}
+    const diagnostics = {version:api.runtime.getManifest?.().version??'0.30.0',stage:'preflight',source:['sidebar-menu','sidebar-drop','shortcut'].includes(source)?source:'command',explicitTabCount:tabIds.length,explicitBookmarkCount:bookmarkIds.length,rows:[]}
     saveDiagnostics.set(id,diagnostics)
     if(api.runtime.getBrowserInfo) { try{diagnostics.firefox=(await api.runtime.getBrowserInfo()).version}catch{} }
     const tabs = await tabsFor(id, ws), ids = new Set(tabIds)
@@ -561,7 +528,8 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       if(actualBinding!==t.bookmarkId){diagnostics.stage='binding-changed';throw Error('A selected bookmark changed. Retry the save. Nothing changed.')}
       // Save existing bookmarks by their original native bookmark IDs, even
       // when their attached page is blank or is failing to navigate.
-      const target=t.bookmarkId?{kind:'page',url:nodes.get(t.bookmarkId).url,source:'bookmark'}:bookmarkTarget(native,setupUrl)
+      const queryTarget=bookmarkTarget(t,setupUrl)
+      const target=t.bookmarkId?{kind:'page',url:nodes.get(t.bookmarkId).url,source:'bookmark'}:queryTarget.kind==='restricted'?queryTarget:bookmarkTarget(native,setupUrl)
       targets.set(t.id,target)
       if(diagnostics.rows.length<250)diagnostics.rows.push({row:ordinal.get(t.id),parent:ordinal.get(t.parentId)??null,explicit:ids.has(t.id),attached:!!t.bookmarkId,queryUrl:bookmarkUrlKind(t.url,setupUrl),getUrl:bookmarkUrlKind(native.url,setupUrl),pending:bookmarkUrlKind(native.pendingUrl,setupUrl),loading:native.status==='loading',discarded:!!native.discarded,titleLooksLikeAddress:titleLooksLikeAddress(native.title),identityMatches:matchesIdentity(native,ws.containerId),target:target.kind,source:target.source??target.reason??null})
       t.cookieStoreId=native.cookieStoreId
@@ -614,6 +582,14 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       const b=attached??reused
       if(b){if(seenBookmarks.has(b.id)||occupied.has(b.id)&&occupied.get(b.id)!==t.id)throw Error('Bookmark is attached to another tab.');seenBookmarks.add(b.id);existing.set(t.id,b)}
     }
+    // Check again when the actual attachment is made: a tab can navigate
+    // while an earlier folder/bookmark operation is awaiting Firefox.
+    async function verifyNewTarget(t) {
+      if(t.bookmarkId || blank(t))return
+      const live=await api.tabs.get(t.id).catch(()=>null), target=live&&bookmarkTarget(live,setupUrl)
+      if(target?.kind==='restricted')throw Error('Cannot bookmark this Firefox or non-web page. Only HTTP(S) pages can be saved.')
+      if(!live || live.windowId!==id || target?.kind!=='page' || target.url!==t.url)throw Error('Tab address changed while saving. Retry after navigation. Copy save diagnostics if needed.')
+    }
     const undo=[],moves=[],added=[],bindings=new Map(),expectedParents=new Map(),bindingChanges=[],branchFolders=new Map()
     const expandedFolders=new Set()
     const create=async options=>{writesStarted=true;const n=await createNativeBookmark(options);undo.push(()=>api.bookmarks.remove(n.id));added.push({id:n.id,parentId:options.parentId,title:n.title,url:n.url});expectedParents.set(n.id,options.parentId);if(options.url&&!n.url)throw Error('Firefox did not create the page bookmark.');return n}
@@ -636,7 +612,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
           return null
         },
         recordFolder:(t,folder,pid)=>{branchFolders.set(t.id,folder.id);if(!expectedParents.has(folder.id))expectedParents.set(folder.id,pid);expandedFolders.add(folder.id)},
-        bind:async(t,b,parentId)=>{const prior=await bindingOf(t.id),next={workspaceId:ws.id,bookmarkId:b.id};if(prior?.workspaceId!==ws.id||prior?.bookmarkId!==b.id){writesStarted=true;await setBinding(t.id,next,undo);bindingChanges.push({tabId:t.id,prior,next})}bindings.set(t.id,b.id);expectedParents.set(b.id,parentId)}}
+        bind:async(t,b,parentId)=>{await verifyNewTarget(t);const prior=await bindingOf(t.id),next={workspaceId:ws.id,bookmarkId:b.id};if(prior?.workspaceId!==ws.id||prior?.bookmarkId!==b.id){writesStarted=true;await setBinding(t.id,next,undo);bindingChanges.push({tabId:t.id,prior,next})}bindings.set(t.id,b.id);expectedParents.set(b.id,parentId)}}
       for(const t of treeRoots)await writeNativeTabBranch(t,dest.id,plan)
       // Verify the actual native hierarchy, not merely the presence of tabs
       // under the outer folder. A live tree must survive closing every tab.
@@ -658,6 +634,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
           for(const child of kids){const childNode=branchFolders.get(child.id)??bindings.get(child.id);if(childNode&&actual.get(childNode)?.parentId!==folderId)throw Error('A descendant is outside its native parent folder.')}
         }
         if(!blank(t)){
+          await verifyNewTarget(t)
           const live=nativeTabs.get(t.id)
           if(!live||validBinding(ws,live,await bindingOf(t.id),actual)!==bid)throw Error('A live bookmark could not be attached. Retry saving the branch.')
         }
@@ -693,7 +670,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       if(mode==='group'&&!name)throw Error('Enter a folder name.')
       if(mode==='direct')name=undefined // never wrap a single tree in another folder
     }
-    const saveSelection=async()=>{const result=await saveTabs(id,ws,ids,arg.parentId,name,bookmarks,arg.expectedTree??null);await save();await capture(id);notify(id);return result}
+    const saveSelection=async()=>{const result=await saveTabs(id,ws,ids,arg.parentId,name,bookmarks,arg.expectedTree??null,arg.source??null);await save();await capture(id);notify(id);return result}
     if(name||bookmarks.length||ids.length>1||bookmarkAttachmentPath(tabs,{tabIds:ids,bookmarkIds:bookmarks}).length||tabDescendants(tabs,ids).size>ids.length)return transaction('pin tab branch',saveSelection,null,[ws.id])
     return saveSelection()
   }
@@ -1769,7 +1746,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       case 'navigationDiagnostics': return navigationReport(id)
       case 'navigationSafeMode': {registry.navigationSafeMode=arg.enabled===true;if(safeMode())routeCandidates.clear();await save();notifyRegistry();return true}
       case 'saveDiagnostics': {
-        const report=saveDiagnostics.get(id)??{version:api.runtime.getManifest?.().version??'0.29.0',stage:'no-save-command'}
+        const report=saveDiagnostics.get(id)??{version:api.runtime.getManifest?.().version??'0.30.0',stage:'no-save-command'}
         const active=(await tabsFor(id,ws)).find(t=>t.active), nodes=(await treeFor(ws)).nodes
         const activeTab=active?{url:bookmarkUrlKind(active.url,setupUrl),nativePinned:!!active.pinned,attached:!!active.bookmarkId,savedUrl:bookmarkUrlKind(nodes.get(active.bookmarkId)?.url,setupUrl)}:null
         return {text:JSON.stringify({...report,activeTab},null,2)}
@@ -1866,7 +1843,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         // Toggle actual bookmark membership, without touching the live tab,
         // its navigation history, its children, or any containing folder.
         if (tab.bookmarkId) await removeLiveBookmark(ws, tab)
-        else return pinTabs(id,ws,{tabIds:[tab.id]})
+        else return pinTabs(id,ws,{tabIds:[tab.id],source:'shortcut'})
         break
       }
       case 'removeBookmark': {
@@ -1935,10 +1912,24 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         const tabs = await tabsFor(id, ws), byId = new Map(tabs.map(t => [t.id, t]))
         const tab = byId.get(arg.tabId), parent = byId.get(arg.parentId)
         if (!tab || tab.bookmarkId || (arg.parentId != null && !parent)) throw Error('Invalid tab move.')
-        const seen = new Set([tab.id]); let ancestor = parent
+        const seen = new Set([tab.id]); let ancestor = parent, inBookmarks=false
         while (ancestor) {
+          if(ancestor.bookmarkId)inBookmarks=true
           if (seen.has(ancestor.id)) throw Error('Cannot move a tab into its own branch.')
           seen.add(ancestor.id); ancestor = byId.get(ancestor.parentId)
+        }
+        // A drop onto an unsaved child displayed inside the bookmark shelf
+        // is a tree move, not a native bookmark save. Do not let this path
+        // make a privileged page appear to have been pinned.
+        if(inBookmarks){
+          for(const tid of tabDescendants(tabs,[tab.id])){
+            const child=byId.get(tid);if(child?.bookmarkId)continue
+            const live=await tabInWindow(tid)
+            if(bookmarkTarget(child,setupUrl).kind==='restricted'||bookmarkTarget(live,setupUrl).kind==='restricted'){
+              saveDiagnostics.set(id,{version:api.runtime.getManifest?.().version??'0.30.0',source:'sidebar-drop',stage:'restricted-tree-move',queryUrl:bookmarkUrlKind(child.url,setupUrl),getUrl:bookmarkUrlKind(live.url,setupUrl)})
+              throw Error('Cannot move this Firefox or non-web page into bookmarks. Only HTTP(S) pages can be saved.')
+            }
+          }
         }
         const value = { parentId: parent?.id ?? null, folded: tab.folded }
         await setTree(id,tab.id,value,[])
@@ -2046,28 +2037,6 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     api.tabs.onAttached.addListener((_, info) => { tabsChanged(info.newWindowId); void refresh(info.newWindowId).catch(warn) })
     api.tabs.onDetached.addListener((_, info) => { tabsChanged(info.oldWindowId); void refresh(info.oldWindowId).catch(warn) })
     let bookmarkNotifyTimer
-    api.bookmarks.onCreated.addListener((id,node)=>{
-      if(typeof node?.url!=='string'||canSaveBookmarkUrl(node.url))return
-      newNonWebBookmarks.add(id)
-      void enqueue(()=>enforceNewNativeBookmark(id)).catch(warn)
-    })
-    // Native bookmark dialogs can initially create outside the requested
-    // folder, then move the item. Apply the same check to these new IDs.
-    api.bookmarks.onMoved.addListener((id,info)=>{
-      if(!newNonWebBookmarks.size)return
-      if(newNonWebBookmarks.has(id)){void enqueue(()=>enforceNewNativeBookmark(id)).catch(warn);return}
-      // Bookmark All Tabs can move the newly created containing folder as
-      // one unit. Only inspect a moved folder when there are tracked entries.
-      if(info?.parentId===info?.oldParentId)return
-      void enqueue(async()=>{
-        if(!newNonWebBookmarks.size)return
-        const node=await getNode(id)
-        if(!node||typeof node.url==='string'||node.type==='separator'||!await managedBookmarkParent(node.parentId))return
-        const moved=flattenBookmarks((await api.bookmarks.getSubTree(id))[0])
-        for(const bid of newNonWebBookmarks)if(moved.has(bid))await enforceNewNativeBookmark(bid)
-      }).catch(warn)
-    })
-    api.bookmarks.onRemoved.addListener(id=>{newNonWebBookmarks.delete(id);restoredLegacyBookmarks.delete(id)})
     for (const event of [api.bookmarks.onCreated, api.bookmarks.onRemoved, api.bookmarks.onMoved, api.bookmarks.onChanged]) {
       event.addListener(() => {trees.clear();clearTimeout(bookmarkNotifyTimer);bookmarkNotifyTimer=setTimeout(()=>{for(const id of windows.keys())notify(id)},80)})
     }

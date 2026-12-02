@@ -1465,62 +1465,49 @@ test('workspace consolidation cannot manufacture restricted bookmarks from ordin
   assert.deepEqual((await f.state(id)).root,before.root);assert.deepEqual((await f.state(dest.id)).root,beforeDest.root);assert.ok(f.tabs.has(a.id));assert.equal((await f.state(id)).transactions.length,0)
 })
 
-test('native Firefox bookmark creation cannot add new restricted pages to any workspace depth',async()=>{
-  const f=await fixture(),id=f.first.id,s=await f.state(id),a=s.tabs[0]
-  const outer=await f.api.bookmarks.create({parentId:s.root.id,title:'Outer'})
-  const nested=await f.api.bookmarks.create({parentId:outer.id,title:'Nested'})
-  const legacy=f.seedLegacyBookmark({parentId:nested.id,title:'Existing browser page',url:'about:config'})
-  const ordinary=await f.api.bookmarks.create({parentId:nested.id,title:'Research',url:'https://example.org/'})
-  await f.settle()
-  const blocked=[]
-  for(const [i,url] of ['about:debugging#/runtime/this-firefox','about:config','about:addons','about:blank','file:///tmp/local.html'].entries()){
-    blocked.push(await f.api.bookmarks.create({parentId:i%2?nested.id:s.root.id,title:'Native browser bookmark',url}))
-  }
-  await f.settle()
-  for(const b of blocked){const actual=f.nodes.get(b.id);assert.equal(actual.parentId,'unfiled_____');assert.equal(actual.url,b.url);assert.equal(actual.title,b.title)}
-  assert.equal(f.nodes.get(legacy.id).parentId,nested.id)
-  assert.equal(f.nodes.get(ordinary.id).parentId,nested.id)
-  const after=await f.state(id);assert.equal(after.tabs[0].id,a.id);assert.equal(after.tabs[0].bookmarkId,null)
-  assert.deepEqual(after.root.children[0].children[0].children.map(n=>n.id),[legacy.id,ordinary.id])
-  const report=JSON.parse((await f.cmd(id,'saveDiagnostics')).text);assert.equal(report.stage,'native-bookmark-relocated');assert.equal(report.source,'native-bookmark-event');assert.ok(!JSON.stringify(report).includes('about:'))
+test('native bookmark changes are not intercepted or relocated by Arcbery',async()=>{
+  const f=await fixture(),id=f.first.id,s=await f.state(id)
+  const folder=await f.api.bookmarks.create({parentId:s.root.id,title:'Native folder'})
+  const bookmark=await f.api.bookmarks.create({parentId:folder.id,title:'Native bookmark',url:'about:config'})
+  await f.settle();assert.equal(f.nodes.get(bookmark.id).parentId,folder.id)
+  const backup=await f.cmd(id,'exportBackup');await f.cmd(id,'importBackup',{text:backup.text});await f.settle()
+  assert.equal([...f.nodes.values()].filter(n=>n.url==='about:config').length,2)
+  assert.equal(f.nodes.get(bookmark.id).parentId,folder.id)
 })
 
-test('native dialog creation then move into a workspace is guarded; old bookmarks and unrelated native bookmarks are preserved',async()=>{
-  const f=await fixture(),id=f.first.id,s=await f.state(id)
-  const outside=await f.api.bookmarks.create({parentId:'unfiled_____',title:'Personal bookmarks'})
-  const untouched=await f.api.bookmarks.create({parentId:outside.id,title:'Outside',url:'about:config'})
-  const delayed=await f.api.bookmarks.create({parentId:outside.id,title:'New browser bookmark',url:'about:debugging'})
-  await f.settle();assert.equal(f.nodes.get(delayed.id).parentId,outside.id)
-  await f.api.bookmarks.move(delayed.id,{parentId:s.root.id});await f.settle()
-  assert.equal(f.nodes.get(delayed.id).parentId,'unfiled_____');assert.equal(f.nodes.get(untouched.id).parentId,outside.id)
-  const legacy=f.seedLegacyBookmark({parentId:s.root.id,title:'Old page',url:'about:config'})
-  const folder=await f.api.bookmarks.create({parentId:s.root.id,title:'Legacy folder'})
-  await f.api.bookmarks.move(legacy.id,{parentId:folder.id});await f.settle();assert.equal(f.nodes.get(legacy.id).parentId,folder.id)
+test('save menu rejects mixed branches containing restricted unsaved descendants',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0],cid=f.identity.cookieStoreId
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'about:config',openerTabId:a.id,active:false})
+  await f.settle();const s=await f.state(id)
+  for(const tabIds of [[a.id],[a.id,b.id],[b.id]])assert.equal(bookmarkSaveMode(s.tabs,s.root,{tabIds}).mode,'none')
 })
 
-test('explicit backup restoration of legacy URLs is exempt even when native creation events arrive late',async()=>{
-  const f=await fixture(),id=f.first.id,s=await f.state(id)
-  const legacy=f.seedLegacyBookmark({parentId:s.root.id,title:'Old page',url:'about:config'})
-  const backup=await f.cmd(id,'exportBackup')
-  const event=f.api.bookmarks.onCreated,emit=event.emit.bind(event),delayed=[]
-  event.emit=(id,node)=>{if(node.url==='about:config')delayed.push([id,node]);else emit(id,node)}
-  await f.cmd(id,'importBackup',{text:backup.text});await f.settle()
-  event.emit=emit;for(const args of delayed)emit(...args);await f.settle()
-  const copies=[...f.nodes.values()].filter(n=>n.url==='about:config');assert.equal(copies.length,2)
-  for(const b of copies){assert.notEqual(b.parentId,'unfiled_____');assert.ok([...Object.values(f.storage[STORAGE_KEY].workspaces)].some(w=>w.folderId===b.parentId))}
-  assert.equal(f.nodes.get(legacy.id).parentId,s.root.id)
+test('a restricted page cannot be dropped onto an ordinary child of a live bookmark',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0],cid=f.identity.cookieStoreId
+  await f.cmd(id,'saveActiveTab');await f.settle()
+  const child=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://child.example/',openerTabId:a.id,active:false})
+  const restricted=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'about:config',active:false})
+  await f.settle();const before=await f.state(id)
+  await assert.rejects(f.cmd(id,'moveTab',{tabId:restricted.id,parentId:child.id}),/Only HTTP\(S\)/);f.errors.length=0
+  const after=await f.state(id);assert.deepEqual(after.root,before.root);assert.equal(after.tabs.find(t=>t.id===restricted.id).parentId,null)
+  assert.equal(after.tabs.find(t=>t.id===restricted.id).bookmarkId,null)
 })
 
+test('navigation to a privileged page during bookmark creation rolls back instead of attaching stale web bookmark',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0],before=await f.state(id)
+  const create=f.api.bookmarks.create
+  f.api.bookmarks.create=async opts=>{const b=await create(opts);if(opts.url)await f.api.tabs.update(a.id,{url:'about:config',status:'complete'});return b}
+  await assert.rejects(f.cmd(id,'saveSelection',{tabIds:[a.id],source:'sidebar-drop',parentId:before.root.id}),/Only HTTP\(S\)/);f.errors.length=0
+  await f.settle();const after=await f.state(id);assert.deepEqual(after.root,before.root);assert.equal(after.tabs[0].bookmarkId,null);assert.equal(after.tabs[0].url,'about:config')
+  const report=JSON.parse((await f.cmd(id,'saveDiagnostics')).text);assert.equal(report.source,'sidebar-drop');assert.equal(report.stage,'rolled-back')
+})
 
-test('moving a native bulk-bookmark folder into a workspace checks new restricted descendants without relocating valid links',async()=>{
-  const f=await fixture(),id=f.first.id,s=await f.state(id)
-  const bulk=await f.api.bookmarks.create({parentId:'unfiled_____',title:'Bookmark all tabs'})
-  const nested=await f.api.bookmarks.create({parentId:bulk.id,title:'Nested'})
-  const b=await f.api.bookmarks.create({parentId:nested.id,title:'Browser page',url:'about:debugging'})
-  const web=await f.api.bookmarks.create({parentId:nested.id,title:'Web page',url:'https://example.org/'})
-  await f.settle();assert.equal(f.nodes.get(b.id).parentId,nested.id)
-  await f.api.bookmarks.move(bulk.id,{parentId:s.root.id});await f.settle()
-  assert.equal(f.nodes.get(b.id).parentId,'unfiled_____');assert.equal(f.nodes.get(web.id).parentId,nested.id);assert.equal(f.nodes.get(bulk.id).parentId,s.root.id)
+test('restricted URL in query cannot be overridden by an outdated web URL from tabs.get',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0]
+  await f.api.tabs.update(a.id,{url:'about:config',status:'complete'});await f.settle();const before=await f.state(id)
+  const get=f.api.tabs.get;f.api.tabs.get=async tid=>({...await get(tid),url:'https://stale.example/'})
+  await assert.rejects(f.cmd(id,'saveSelection',{tabIds:[a.id],source:'sidebar-menu'}),/Only HTTP\(S\)/);f.errors.length=0
+  assert.deepEqual((await f.state(id)).root,before.root)
 })
 
 test('redacted diagnostics distinguish native pinned tabs and legacy attachments even without an Arcbery save command',async()=>{

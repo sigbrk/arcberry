@@ -211,6 +211,9 @@ export function bookmarkSaveMode(tabs, root, {tabIds=[],bookmarkIds=[]}={}) {
   const keyForBookmark=id=>tabByBookmark.has(id)?tabKey(tabByBookmark.get(id)):bookmarkKey(id)
   const keys=new Set([...tabIds.filter(id=>byTab.has(id)).map(tabKey),...bookmarkIds.filter(id=>nodes.has(id)&&id!==root?.id).map(keyForBookmark)])
   const hasNew=tabIds.some(id=>byTab.has(id)&&!byTab.get(id).bookmarkId)
+  // A known restricted unsaved page anywhere in the selected branch must
+  // disable saving, even if other selected descendants are web pages.
+  if(bookmarkSaveIntent(tabs,root,{tabIds,bookmarkIds}).some(({id})=>{const t=byTab.get(id);return t&&!t.bookmarkId&&bookmarkTarget(t).kind==='restricted'}))return {mode:'none',hasNew:false,roots:0,extend:false}
   // Hide save actions for branches with no eligible new pages. Unresolved
   // URLs still reach the fresh background preflight (the UI can be stale).
   const canAttempt=t=>t&&!t.bookmarkId&&!['blank','restricted'].includes(bookmarkTarget(t).kind)
