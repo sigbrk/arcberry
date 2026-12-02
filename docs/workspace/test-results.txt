@@ -1,15 +1,15 @@
-Arcbery v0.28 — local validation
+Arcbery v0.29 — local validation
 
 Node controller and manifest tests
-1..151
-# tests 151
+1..157
+# tests 157
 # suites 0
-# pass 151
+# pass 157
 # fail 0
 # cancelled 0
 # skipped 0
 # todo 0
-# duration_ms 872.652042
+# duration_ms 763.783425
 
 Mocked Chromium sidebar scenarios
 PASS: minimal layout, larger rows, tree guides, prominent folder icons and divider
@@ -65,11 +65,12 @@ PASS: focused saved restricted bookmark shortcut removes exact bookmark and undo
 PASS: closed restricted bookmark context-menu removal and undo
 PASS: immediate selection plus shortcut cancels deferred bookmark opening
 PASS: privileged unsaved tab has no save menu and actual keyboard command cannot create a bookmark
+PASS: direct native bookmark creation cannot bypass workspace restrictions; exact native IDs retained outside workspace
 
 Python migration tests
 ..........
 ----------------------------------------------------------------------
-Ran 10 tests in 4.383s
+Ran 10 tests in 4.818s
 
 OK
 
