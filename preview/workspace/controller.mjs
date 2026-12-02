@@ -1,7 +1,7 @@
 import { backupPaths, dayNumber, weekNumber, writeBackup } from './auto-backup.mjs'
 import { BACKUP_FORMAT, portableTree, sealBackup, verifyBackup, verifyImportedTree } from './backup.mjs'
 import { DEFAULT_CONTAINER, WINDOW_KEY, TAB_KEY, TREE_KEY, STORAGE_KEY, isBlank, isManagedWindow,
-  flattenBookmarks, validBinding, collapsedClosures, matchingTab, canAutoReopen, untitledWorkspaceNumber, domainOf, markdownLinks, inSplitView, isManagementPage, matchesIdentity, faviconOrigin, normalizeAppearance, parseLinkImport, tabDescendants, bookmarkSaveMode, bookmarkSaveIntent, bookmarkAttachmentPath, bookmarkTarget, bookmarkUrlKind, titleLooksLikeAddress } from './core.mjs'
+  flattenBookmarks, validBinding, collapsedClosures, matchingTab, canAutoReopen, untitledWorkspaceNumber, domainOf, markdownLinks, inSplitView, isManagementPage, matchesIdentity, faviconOrigin, normalizeAppearance, parseLinkImport, tabDescendants, bookmarkSaveMode, bookmarkSaveIntent, bookmarkAttachmentPath, bookmarkTarget, bookmarkUrlKind, titleLooksLikeAddress, canSaveBookmarkUrl } from './core.mjs'
 
 // A single background writer serializes events and commands across all windows.
 export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(), warn = console.warn } = {}) {
@@ -463,6 +463,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       dest = folder.id
     }
     if (saved || !plan.skip?.(tab)) {
+      if(!saved&&!canSaveBookmarkUrl(tab.url))throw Error('Cannot bookmark this Firefox or non-web page. Only HTTP(S) pages can be saved.')
       const bookmark = saved ?? await plan.create({parentId:dest,title:tab.title||tab.url,url:tab.url})
       if (saved && saved.parentId !== dest) await plan.move(saved,dest)
       await plan.bind(tab,bookmark,dest)
@@ -471,7 +472,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   }
   async function saveTabs(id, ws, tabIds, parentId, folderName, bookmarkIds = [], expectedTree = null) {
     trees.delete(ws.id)
-    const diagnostics = {version:api.runtime.getManifest?.().version??'0.27.0',stage:'preflight',explicitTabCount:tabIds.length,explicitBookmarkCount:bookmarkIds.length,rows:[]}
+    const diagnostics = {version:api.runtime.getManifest?.().version??'0.28.0',stage:'preflight',explicitTabCount:tabIds.length,explicitBookmarkCount:bookmarkIds.length,rows:[]}
     saveDiagnostics.set(id,diagnostics)
     if(api.runtime.getBrowserInfo) { try{diagnostics.firefox=(await api.runtime.getBrowserInfo()).version}catch{} }
     const tabs = await tabsFor(id, ws), ids = new Set(tabIds)
@@ -522,7 +523,11 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       if(target.kind==='page'&&!t.bookmarkId)t.url=target.url
       if(!t.customTitle&&native.title)t.title=native.title
     }
-    diagnostics.counts={pages:selected.filter(t=>targets.get(t.id).kind==='page').length,blank:selected.filter(t=>targets.get(t.id).kind==='blank').length,unresolved:selected.filter(t=>targets.get(t.id).kind==='unresolved').length}
+    diagnostics.counts={pages:selected.filter(t=>targets.get(t.id).kind==='page').length,blank:selected.filter(t=>targets.get(t.id).kind==='blank').length,unresolved:selected.filter(t=>targets.get(t.id).kind==='unresolved').length,restricted:selected.filter(t=>targets.get(t.id).kind==='restricted').length}
+    if(diagnostics.counts.restricted){
+      diagnostics.stage='restricted-url'
+      throw Error('Cannot bookmark this Firefox or non-web page. Only HTTP(S) pages can be saved. Nothing changed.')
+    }
     if(diagnostics.counts.unresolved){
       diagnostics.stage='address-unavailable'
       if(selected.some(t=>targets.get(t.id).reason==='loading'))throw Error('A selected tab is still navigating and has no usable address. Nothing changed. Retry after navigation, or copy save diagnostics.')
@@ -638,7 +643,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     let name=arg.name?.trim()||undefined
     if(smart && arg.parentId==null){
       const {mode}=bookmarkSaveMode(tabs,(await treeFor(ws)).root,arg)
-      if(mode==='none')throw Error('Choose unsaved tabs or multiple independent items.')
+      if(mode==='none'&&!ids.some(tid=>tabs.some(t=>t.id===tid&&!t.bookmarkId)))throw Error('Choose unsaved tabs or multiple independent items.')
       if(mode==='group'&&!name)throw Error('Enter a folder name.')
       if(mode==='direct')name=undefined // never wrap a single tree in another folder
     }
@@ -776,7 +781,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     if(!n||n.id===ws.folderId||n.type==='separator')throw Error('Choose a workspace bookmark or folder.')
     const change={},previous={}
     if(typeof arg.title==='string') {if(!arg.title.trim())throw Error('Title is required.');change.title=arg.title.trim();previous.title=n.title}
-    if(arg.url!==undefined) {if(!n.url||!canAutoReopen(arg.url))throw Error('Enter an HTTP or HTTPS URL.');change.url=arg.url;previous.url=n.url}
+    if(arg.url!==undefined) {if(!n.url||!canSaveBookmarkUrl(arg.url))throw Error('Enter an HTTP or HTTPS URL.');change.url=arg.url;previous.url=n.url}
     if(!Object.keys(change).length)return
     await api.bookmarks.update(n.id,change);trees.delete(ws.id)
     pushUndo({kind:'bookmarkEdit',source:ws.id,bookmarkId:n.id,previous,change})
@@ -898,7 +903,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const oldTabs = await requireEmpty(id, from)
     if (!await identityExists(target.containerId)) throw Error('The saved container no longer exists.')
     await folderFor(target)
-    const created = [], idMap = new Map(), protectedTabs=[], recoveryCreated=[]
+    const created = [], idMap = new Map(), protectedTabs=[]
     try {
       for (const tab of target.snapshot ?? []) {
         // Retain unloaded attachments when reopening a saved workspace.
@@ -928,23 +933,15 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         await api.sessions.setTabValue(child, TREE_KEY, restoredTree.get(child))
         if (parent && !tab.pinned) await api.tabs.update(child, { openerTabId: parent }).catch(() => {})
       }
-      // Preserve restricted pages as saved recovery links rather than letting
-      // a single browser-internal URL block the entire workspace restoration.
+      // Never convert restricted session pages into new unusable bookmarks.
+      // Existing saved entries survive; native session restore is preferred.
       if(protectedTabs.length) {
-        const {nodes}=await treeFor(target)
-        const unsaved=protectedTabs.filter(t=>nodes.get(t.bookmarkId)?.url!==t.url)
-        if(unsaved.length) {
-          const folder=await api.bookmarks.create({parentId:target.folderId,title:'Recovered browser pages'});recoveryCreated.push(folder.id)
-          for(const tab of unsaved)await api.bookmarks.create({parentId:folder.id,title:tab.title||tab.url,url:tab.url})
-        }
-        target.restoreNotice=`${protectedTabs.length} browser page(s) could not reopen automatically. Their URLs remain saved in bookmarks; open them manually if needed.`
-        target.bookmarksVisible=true;trees.delete(target.id)
+        target.restoreNotice=`${protectedTabs.length} browser page(s) could not reopen automatically. Reopen them manually if needed. Existing bookmarks were preserved.`
       } else delete target.restoreNotice
       treeOverrides.set(id, restoredTree)
       await bindWindow(id, target)
     } catch (err) {
       if (created.length) await api.tabs.remove(created).catch(() => {})
-      for(const bid of recoveryCreated)await api.bookmarks.removeTree(bid).catch(warn)
       throw err
     }
     // Dispose only of the verified-empty, newly initialized placeholder.
@@ -1263,6 +1260,9 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     if(sourceId!==null&&original.some(t=>t.pendingUrl&&t.pendingUrl!==t.url))throw Error('Wait for pending source navigations to finish before merging.')
     const selected=original.filter(t=>!emptyUrl(t.url)||t.bookmarkId||t.pinned||t.protected).map(t=>({...t,url:t.url||'about:blank',bookmarkId:sourceNodes.get(t.bookmarkId)?.url?t.bookmarkId:null}))
     if(sourceId!==null&&selected.some(inSplitView))throw Error('Separate split views before merging the workspace.')
+    if(selected.some(t=>!t.bookmarkId&&!canSaveBookmarkUrl(t.url))||sourceId===null&&selected.some(t=>t.bookmarkId&&!canAutoReopen(t.url)&&!emptyUrl(t.url)&&sourceNodes.get(t.bookmarkId)?.url!==t.url)){
+      const err=Error('Cannot save Firefox or non-web pages during workspace consolidation. Close or remove those tabs from the source session first. Nothing changed.');err.arcberyNoMutation=true;throw err
+    }
     // Preserve live native tabs when possible. Restricted content in another
     // identity cannot safely be recreated; don't silently close it.
     if(sourceId!==null)for(const t of selected)if(t.cookieStoreId!==dest.containerId&&!isManagementPage(t.url))reopenOptions(t,sourceId,dest.containerId)
@@ -1316,7 +1316,6 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
           if(same)continue
           if(!canAutoReopen(t.url)&&!emptyUrl(t.url)){
             if(sourceId!==null)throw Error('A restricted page cannot be moved into the destination identity. Close it first.')
-            if(sourceNodes.get(t.bookmarkId)?.url!==t.url&&t.bookmarkId)await createBookmark({parentId:sourceRoot.id,title:(t.title||t.url)+' (recovered current page)',url:t.url})
             retainedPages++;continue
           }
           const next=await createRestoredTab({ ...reopenOptions(t,destId,dest.containerId),pinned:false },t,true)
@@ -1362,7 +1361,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       dest.fresh=false;dest.bookmarksVisible=true;dest.updated=Date.now()
       // Collapse the new outer folder by default; retain all inner expansion states.
       dest.expanded=[...new Set([...dest.expanded,...beforeSource.expanded.filter(bid=>bid!==sourceRoot.id&&actual.has(bid))])]
-      if(retainedPages)dest.restoreNotice=`${retainedPages} restricted browser page(s) were saved as bookmarks rather than reopened.`
+      if(retainedPages)dest.restoreNotice=`${retainedPages} restricted browser page(s) could not reopen. Their existing bookmarks were preserved.`
       trees.delete(source.id);trees.delete(dest.id)
       if(destId!==null){const all=await tabsFor(destId,dest),byTab=new Map(all.map(t=>[t.id,t]));if([...mapped].some(([old,tid])=>byTab.get(tid)?.bookmarkId!==bindings.get(old)))throw Error('Destination bookmark attachments could not be verified.');dest.snapshot=all.map(({favIconUrl,audible,loading,...t})=>t)}
       await save();committed=true

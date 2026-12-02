@@ -24,13 +24,17 @@ export function bookmarkUrlKind(value, setupUrl) {
     return 'other'
   } catch { return 'invalid' }
 }
+// Arcbery can reliably reopen HTTP(S) bookmarks through Firefox's tab API.
+// Native/legacy bookmarks may contain other schemes and are not migrated.
+export const canSaveBookmarkUrl = url => bookmarkUrlKind(url) === 'web'
 export function titleLooksLikeAddress(title) {
   return typeof title === 'string' && /^(?:https?:\/\/|(?:[a-z0-9-]+\.)+[a-z0-9-]+(?:[/:?#]|$))/i.test(title.trim())
 }
 export function bookmarkTarget(tab, setupUrl) {
   const current = bookmarkUrlKind(tab.url, setupUrl)
   const pending = bookmarkUrlKind(tab.pendingUrl, setupUrl)
-  if (current === 'web' || current === 'other') return { kind:'page', url:tab.url, source:'current' }
+  if (current === 'web') return { kind:'page', url:tab.url, source:'current' }
+  if (current === 'other') return { kind:'restricted', reason:'non-web-url' }
   if (current === 'error-page') {
     // Only extract the explicit target field from recognized Firefox error
     // pages. Do not use an arbitrary URL query parameter on ordinary sites.
@@ -38,7 +42,8 @@ export function bookmarkTarget(tab, setupUrl) {
     const url = params.get('u') || params.get('url')
     if (bookmarkUrlKind(url, setupUrl) === 'web') return { kind:'page', url, source:'error-target' }
   }
-  if (pending === 'web' || pending === 'other') return { kind:'page', url:tab.pendingUrl, source:'pending' }
+  if (pending === 'web') return { kind:'page', url:tab.pendingUrl, source:'pending' }
+  if (pending === 'other') return { kind:'restricted', reason:'non-web-url' }
   const loading = tab.status === 'loading' || tab.loading === true
   const nativeTitle = String(tab.nativeTitle ?? tab.title ?? '').trim()
   const suspiciousBlank = tab.url === 'about:blank' && nativeTitle && !/^(?:about:blank|new tab|blank page)$/i.test(nativeTitle)
@@ -206,9 +211,10 @@ export function bookmarkSaveMode(tabs, root, {tabIds=[],bookmarkIds=[]}={}) {
   const keyForBookmark=id=>tabByBookmark.has(id)?tabKey(tabByBookmark.get(id)):bookmarkKey(id)
   const keys=new Set([...tabIds.filter(id=>byTab.has(id)).map(tabKey),...bookmarkIds.filter(id=>nodes.has(id)&&id!==root?.id).map(keyForBookmark)])
   const hasNew=tabIds.some(id=>byTab.has(id)&&!byTab.get(id).bookmarkId)
-  // A confirmed blank leaf is not a savable page; leave it open and do not
-  // offer a pin. A blank ancestor can still have meaningful descendants.
-  if(tabIds.length===1&&!bookmarkIds.length&&hasNew&&[...tabDescendants(tabs,tabIds)].every(id=>bookmarkTarget(byTab.get(id)).kind==='blank'))return {mode:'none',hasNew:false,roots:1,extend:false}
+  // Hide save actions for branches with no eligible new pages. Unresolved
+  // URLs still reach the fresh background preflight (the UI can be stale).
+  const canAttempt=t=>t&&!t.bookmarkId&&!['blank','restricted'].includes(bookmarkTarget(t).kind)
+  if(tabIds.length&&!bookmarkIds.length&&hasNew&&[...tabDescendants(tabs,tabIds)].every(id=>!canAttempt(byTab.get(id))&&!byTab.get(id)?.bookmarkId))return {mode:'none',hasNew:false,roots:tabIds.length,extend:false}
   function covered(key) {
     const pending=[key],seen=new Set([key])
     while(pending.length){
@@ -225,7 +231,7 @@ export function bookmarkSaveMode(tabs, root, {tabIds=[],bookmarkIds=[]}={}) {
   // ordinary descendants since it was pinned. Only offer to save those
   // descendants, never a redundant generic pin command for the parent.
   const extend=roots===1&&!hasNew&&
-    bookmarkSaveIntent(tabs,root,{tabIds,bookmarkIds}).some(t=>!t.bookmarkId&&bookmarkTarget(byTab.get(t.id)).kind!=='blank')
+    bookmarkSaveIntent(tabs,root,{tabIds,bookmarkIds}).some(t=>canAttempt(byTab.get(t.id)))
   return {mode:roots>1?'group':roots===1&&(hasNew||extend)?'direct':'none',hasNew,roots,extend}
 
 }

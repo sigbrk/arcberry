@@ -260,8 +260,8 @@ test('restricted Firefox pages remain reachable after bookmark collapse; switchi
   const f=await fixture(), id=f.first.id, a=(await f.state(id)).tabs[0]
   const privileged='about:debugging#/runtime/this-firefox'
   await f.api.tabs.update(a.id,{url:privileged});await f.settle()
-  await f.cmd(id,'saveActiveTab');await f.settle()
-  const bookmark=(await f.state(id)).root.children[0]
+  const bookmark=await f.api.bookmarks.create({parentId:(await f.state(id)).root.id,title:'Legacy debugging bookmark',url:privileged});await f.settle()
+  await f.cmd(id,'openBookmark',{bookmarkId:bookmark.id});if(!(await f.state(id)).workspace.bookmarksVisible)await f.cmd(id,'toggle');await f.settle()
   const other=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://ordinary.example/',active:true});await f.settle()
   const create=f.api.tabs.create;f.api.tabs.create=async info=>{if(info.url===privileged)throw Error(`Illegal URL: ${privileged}`);return create(info)}
   await f.cmd(id,'toggle');await f.settle()
@@ -294,8 +294,8 @@ test('closed restricted bookmark explains the Firefox limitation and reattaches 
   const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0]
   const privileged='about:debugging#/runtime/this-firefox'
   await f.api.tabs.update(a.id,{url:privileged});await f.settle()
-  await f.cmd(id,'saveActiveTab');await f.settle()
-  const bookmark=(await f.state(id)).root.children[0]
+  const bookmark=await f.api.bookmarks.create({parentId:(await f.state(id)).root.id,title:'Legacy debugging bookmark',url:privileged});await f.settle()
+  await f.cmd(id,'openBookmark',{bookmarkId:bookmark.id});if(!(await f.state(id)).workspace.bookmarksVisible)await f.cmd(id,'toggle');await f.settle()
   await f.cmd(id,'newTab');await f.cmd(id,'closeTab',{tabId:a.id});await f.settle()
   const create=f.api.tabs.create;f.api.tabs.create=async info=>{if(info.url===privileged)throw Error(`Illegal URL: ${privileged}`);return create(info)}
   await assert.rejects(f.cmd(id,'openBookmark',{bookmarkId:bookmark.id}),/Remove the bookmark without opening it/)
@@ -542,8 +542,8 @@ test('identity changes preserve Firefox management tabs and migrate web tabs wit
   const b=(await f.state(id)).root.children[0]
   const url='about:debugging#/runtime/this-firefox'
   const debug=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url,active:true});await f.settle()
-  await f.cmd(id,'saveActiveTab');await f.settle()
-  const debugBookmark=(await f.state(id)).root.children.find(x=>x.url===url)
+  const debugBookmark=await f.api.bookmarks.create({parentId:(await f.state(id)).root.id,title:'Legacy debugging bookmark',url});await f.settle()
+  await f.cmd(id,'openBookmark',{bookmarkId:debugBookmark.id});await f.settle()
   const create=f.api.tabs.create;f.api.tabs.create=async info=>{if(info.url===url)throw Error('Illegal URL');return create(info)}
   await f.cmd(id,'changeIdentity',{containerId:'firefox-default'});await f.settle()
   let s=await f.state(id)
@@ -562,7 +562,7 @@ test('identity changes preserve Firefox management tabs and migrate web tabs wit
 
 test('creating a new identity with only management pages preserves native tabs and supports later new tabs',async()=>{
   const f=await fixture(),id=f.first.id,t=(await f.state(id)).tabs[0]
-  await f.api.tabs.update(t.id,{url:'about:addons'});await f.settle();await f.cmd(id,'saveActiveTab');await f.settle()
+  await f.api.tabs.update(t.id,{url:'about:addons'});await f.settle();const legacy=await f.api.bookmarks.create({parentId:(await f.state(id)).root.id,title:'Legacy add-ons bookmark',url:'about:addons'});await f.settle();await f.cmd(id,'openBookmark',{bookmarkId:legacy.id});await f.settle()
   await f.cmd(id,'changeIdentity',{name:'Second'});await f.settle()
   let s=await f.state(id);assert.notEqual(s.workspace.containerId,f.identity.cookieStoreId)
   assert.equal(s.tabs.length,1);assert.equal(s.tabs[0].id,t.id);assert.ok(s.tabs[0].bookmarkId)
@@ -871,13 +871,13 @@ test('state delta omits unchanged bookmark tree and reports identity mismatches'
   await f.cmd(id,'folder',{name:'Changed'});const updated=await f.cmd(id,'state',{knownTreeRevision:before.treeRevision})
   assert.ok(updated.root);assert.notEqual(updated.treeRevision,before.treeRevision)
 })
-test('URL fallback preserves protected pages in recovery bookmarks instead of blocking workspace restore',async()=>{
+test('URL fallback skips restricted pages without creating unusable bookmarks or blocking workspace restore',async()=>{
   const f=await fixture(),id=f.first.id,original=await f.state(id)
   await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'about:debugging',active:true});await f.settle()
   await f.cmd(id,'closeWorkspace');await f.settle();const fresh=f.addWindow();await f.settle()
   await f.cmd(fresh.id,'restore',{workspaceId:original.workspace.id});await f.settle();const s=await f.state(fresh.id)
   assert.ok(s.tabs.some(t=>t.url==='https://example.org/'));assert.ok(s.workspace.restoreNotice)
-  assert.equal(s.root.children.find(n=>n.title==='Recovered browser pages').children[0].url,'about:debugging')
+  assert.deepEqual(s.root,original.root);assert.match(s.workspace.restoreNotice,/Existing bookmarks were preserved/)
   await f.cmd(fresh.id,'dismissRestoreNotice');assert.equal((await f.state(fresh.id)).workspace.restoreNotice,undefined)
 })
 test('explicit workspace close prefers a recorded native window session and verifies the restored workspace marker',async()=>{
@@ -1407,4 +1407,60 @@ test('focused bookmark shortcut may ignore folder or editor selections without p
   f.api.commands.onCommand.emit('workspace_save_active_tab',t);await f.settle();assert.equal((await f.state(id)).root.children.length,0)
   f.api.runtime.sendMessage=send
   f.api.commands.onCommand.emit('workspace_save_active_tab',t);await f.settle();assert.equal((await f.state(id)).tabs[0].bookmarkId,(await f.state(id)).root.children[0].id)
+})
+
+test('privileged and non-web tabs cannot become new bookmarks via any pin command',async()=>{
+  const f=await fixture(),id=f.first.id,t=(await f.state(id)).tabs[0]
+  const restricted=['about:debugging#/runtime/this-firefox','ABOUT:CONFIG','about:addons','about:preferences','chrome://browser/content/browser.xhtml','file:///tmp/report.html','moz-extension://another/page.html','data:text/html,hello','javascript:void(0)','blob:https://example.org/local','resource://gre/modules/Test.sys.mjs']
+  for(const url of restricted){
+    await f.api.tabs.update(t.id,{url,title:'Restricted',status:'complete'});await f.settle()
+    const before=await f.state(id)
+    assert.equal(bookmarkSaveMode(before.tabs,before.root,{tabIds:[t.id]}).mode,'none',url)
+    await assert.rejects(f.cmd(id,'saveActiveTab',{tabId:t.id}),/Only HTTP\(S\)/);f.errors.length=0
+    const after=await f.state(id)
+    assert.deepEqual(after.root,before.root);assert.equal(after.tabs[0].bookmarkId,null);assert.equal(after.tabs[0].url,url)
+  }
+  for(const [action,arg] of [['saveTab',{tabId:t.id}],['saveTabs',{tabIds:[t.id]}],['groupTabs',{tabIds:[t.id],name:'New folder'}],['saveBranch',{tabId:t.id}],['saveSelection',{tabIds:[t.id]}],['saveSelection',{tabIds:[t.id],parentId:(await f.state(id)).root.id}]]){
+    await assert.rejects(f.cmd(id,action,arg),/Only HTTP\(S\)/);f.errors.length=0
+    const s=await f.state(id);assert.equal(s.root.children.length,0);assert.equal(s.transactions.length,0)
+  }
+  await f.api.tabs.update(t.id,{url:'https://example.org/allowed'});await f.settle();await f.cmd(id,'saveActiveTab');await f.settle();assert.equal((await f.state(id)).root.children[0].url,'https://example.org/allowed')
+})
+
+test('mixed tree save with restricted descendants refuses atomically, including stale query URLs',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0],cid=f.identity.cookieStoreId
+  await f.cmd(id,'saveActiveTab');await f.settle()
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://research.example/',openerTabId:a.id,active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'about:debugging',openerTabId:b.id,active:false})
+  await f.settle();const before=await f.state(id)
+  const query=f.api.tabs.query;f.api.tabs.query=async opts=>(await query(opts)).map(t=>t.id===c.id?{...t,url:'https://old.example/'}:t)
+  for(const [action,arg] of [['saveSelection',{tabIds:[a.id]}],['saveSelection',{tabIds:[b.id],parentId:before.root.id}],['groupTabs',{tabIds:[b.id,c.id],name:'Research'}]]){
+    await assert.rejects(f.cmd(id,action,arg),/Only HTTP\(S\)/);f.errors.length=0
+    const after=await f.state(id);assert.deepEqual(after.root,before.root);assert.deepEqual(after.tabs.map(t=>[t.id,t.bookmarkId]),before.tabs.map(t=>[t.id,t.bookmarkId]));assert.equal(after.transactions.length,0)
+    const report=JSON.parse((await f.cmd(id,'saveDiagnostics')).text);assert.equal(report.counts.restricted,1);assert.equal(report.stage,'restricted-url');assert.ok(!JSON.stringify(report).includes('about:debugging'))
+  }
+  f.api.tabs.query=query;await f.api.tabs.update(c.id,{url:'https://child.example/'});await f.settle();await f.cmd(id,'saveSelection',{tabIds:[a.id]});await f.settle();assert.ok((await f.state(id)).tabs.every(t=>t.bookmarkId))
+})
+
+test('legacy restricted bookmarks remain attachable and recoverable; new ones cannot be created by editing or pasting',async()=>{
+  const f=await fixture(),id=f.first.id,s=await f.state(id),a=s.tabs[0]
+  const legacy=await f.api.bookmarks.create({parentId:s.root.id,title:'Old browser page',url:'about:debugging'});await f.settle()
+  await f.api.tabs.update(a.id,{url:legacy.url});await f.settle();await f.cmd(id,'openBookmark',{bookmarkId:legacy.id});await f.settle()
+  assert.equal((await f.state(id)).tabs[0].bookmarkId,legacy.id)
+  await f.cmd(id,'saveActiveTab',{tabId:a.id});await f.settle();assert.equal((await f.state(id)).tabs[0].bookmarkId,null)
+  await f.cmd(id,'undo');await f.settle();assert.equal((await f.state(id)).tabs[0].bookmarkId,legacy.id)
+  await assert.rejects(f.cmd(id,'editBookmark',{bookmarkId:legacy.id,url:'about:config'}),/HTTP or HTTPS/);f.errors.length=0
+  await assert.rejects(f.cmd(id,'bulkImport',{text:'https://safe.example/\nabout:config'}),/Invalid HTTP/);f.errors.length=0
+  assert.deepEqual((await f.state(id)).root.children.map(n=>[n.id,n.url]),[[legacy.id,legacy.url]])
+  const backup=await f.cmd(id,'exportBackup');const result=await f.cmd(id,'importBackup',{text:backup.text});assert.equal(result.count,1);await f.settle()
+  assert.deepEqual((await f.state(id)).root.children.map(n=>[n.id,n.url]),[[legacy.id,legacy.url]])
+  assert.equal([...f.nodes.values()].filter(n=>n.url===legacy.url).length,2)
+})
+
+test('workspace consolidation cannot manufacture restricted bookmarks from ordinary tabs',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0]
+  const dest=f.addWindow();await f.settle();const beforeDest=await f.state(dest.id)
+  await f.api.tabs.update(a.id,{url:'about:config',status:'complete'});await f.settle();const before=await f.state(id)
+  await assert.rejects(f.cmd(id,'mergeWorkspace',{workspaceId:beforeDest.workspace.id,confirmed:true}),/Cannot save Firefox or non-web/);f.errors.length=0;await f.settle()
+  assert.deepEqual((await f.state(id)).root,before.root);assert.deepEqual((await f.state(dest.id)).root,beforeDest.root);assert.ok(f.tabs.has(a.id));assert.equal((await f.state(id)).transactions.length,0)
 })

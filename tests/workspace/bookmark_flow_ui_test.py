@@ -183,5 +183,18 @@ with sync_playwright() as p:
     page.wait_for_timeout(350)
     assert page.evaluate('harness.restrictedAttempts')==1
     print('PASS: immediate selection plus shortcut cancels deferred bookmark opening')
+    # A new restricted ordinary tab is not a bookmark candidate. The actual
+    # keyboard command must reject it without modifying the saved tree.
+    new_restricted=page.evaluate("harness.addRaw({url:'about:config',title:'Advanced Preferences'})")
+    row(new_restricted['id']).wait_for()
+    row(new_restricted['id']).locator('.ws-main').click(button='right')
+    assert page.get_by_role('menuitem',name='Save to bookmarks',exact=False).count()==0
+    page.keyboard.press('Escape')
+    before_tree=page.evaluate('harness.tree()')
+    page.evaluate('tid=>harness.shortcut(tid)',new_restricted['id'])
+    page.locator('.ws-error').filter(has_text='Only HTTP(S) pages can be saved').wait_for()
+    assert page.evaluate('harness.tree()')==before_tree
+    assert bm(new_restricted['id']).count()==0
+    print('PASS: privileged unsaved tab has no save menu and actual keyboard command cannot create a bookmark')
     assert not errors,errors
     browser.close()
