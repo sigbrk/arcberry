@@ -18,3 +18,8 @@ test('toolbar action toggles the sidebar; palette and its permissions are remove
   assert.equal(typeof clicked,'function')
   await clicked();await clicked();assert.equal(toggles,2)
 })
+
+test('packaged Arcbery workspace modules match the tested sources',()=>{
+  const src=new URL('../../src/workspace/',import.meta.url)
+  for(const name of readdirSync(new URL('workspace/',preview)))assert.deepEqual(readFileSync(new URL('workspace/'+name,preview)),readFileSync(new URL(name,src)),name)
+})

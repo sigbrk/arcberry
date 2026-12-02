@@ -23,6 +23,13 @@ export function mockBrowser() {
     if(emit){winEvents.onCreated.emit(clone(win));winEvents.onFocusChanged.emit(win.id);tabEvents.onCreated.emit(clone(tab))}
     return clone(win)
   }
+  function seedLegacyBookmark(info) {
+    read(nodes,info.parentId)
+    const n={id:`b${seq++}`,...info};nodes.set(n.id,n)
+    // Simulate an already-existing native item, not a new bookmark event.
+    bookmarkEvents.onChanged.emit(n.id,{title:n.title})
+    return clone(n)
+  }
   const api = {
     storage:{local:{async get(key){return {[key]:clone(storage[key])}},async set(obj){Object.assign(storage,clone(obj))}}},
     alarms:{onAlarm:event(),create(){}}, runtime:{onMessage:event(),getURL(path){return 'moz-extension://workspace-test/'+path},async sendMessage(){}},commands:{onCommand:event()},sidebarAction:{async open(){},async setTitle(){}},
@@ -32,5 +39,5 @@ export function mockBrowser() {
     tabs:{...tabEvents,async discard(id){const t=read(tabs,id);if(t.active)throw Error("Active tab");t.discarded=true;tabEvents.onUpdated.emit(id,{discarded:true},clone(t));return clone(t)},async move(id,info){const t=read(tabs,id),old=t.windowId;read(wins,info.windowId);const destination=ordered(info.windowId).filter(x=>x.id!==id);t.windowId=info.windowId;destination.splice(info.index<0?destination.length:info.index,0,t);reindex(destination);if(old!==t.windowId)reindex(ordered(old)); if(old!==t.windowId){tabEvents.onDetached.emit(id,{oldWindowId:old});tabEvents.onAttached.emit(id,{newWindowId:t.windowId});if(t.active)active(t)}else tabEvents.onMoved.emit(id,{windowId:t.windowId});return clone(t)},async query({windowId}){return clone([...tabs.values()].filter(t=>t.windowId===windowId).sort((a,b)=>a.index-b.index))},async get(id){return clone(read(tabs,id))},async create(info){read(wins,info.windowId);const t={id:seq++,index:[...tabs.values()].filter(t=>t.windowId===info.windowId).length,title:info.url??'New tab',url:'about:newtab',pinned:false,active:false,...info};const siblings=ordered(info.windowId);siblings.splice(Math.max(0,t.index),0,t);tabs.set(t.id,t);reindex(siblings);tabEvents.onCreated.emit(clone(t));if(t.active)active(t);return clone(t)},async update(id,change){const t=read(tabs,id);Object.assign(t,change);if(change.active)active(t);if(Object.keys(change).some(k=>k!=='active'))tabEvents.onUpdated.emit(id,clone(change),clone(t));return clone(t)},async remove(ids){for(const id of Array.isArray(ids)?ids:[ids]){const t=read(tabs,id);closed.unshift({tab:{...clone(t),sessionId:`closed-${seq++}`},data:clone(sessionTabs.get(id)??{})});tabs.delete(id);reindex(ordered(t.windowId));tabEvents.onRemoved.emit(id,{windowId:t.windowId,isWindowClosing:false});if(t.active){const next=[...tabs.values()].find(x=>x.windowId===t.windowId);if(next)active(next)}}}},
     bookmarks:{...bookmarkEvents,async create(info){read(nodes,info.parentId);const n={id:`b${seq++}`,...info};nodes.set(n.id,n);bookmarkEvents.onCreated.emit(n.id,clone(n));return clone(n)},async get(id){return [clone(read(nodes,id))]},async getTree(){return[subtree('unfiled_____')]},async getSubTree(id){return[subtree(id)]},async getChildren(id){return subtree(id).children??[]},async update(id,info){const n=read(nodes,id);Object.assign(n,info);bookmarkEvents.onChanged.emit(id,info);return clone(n)},async move(id,info){const n=read(nodes,id);Object.assign(n,info);bookmarkEvents.onMoved.emit(id,info);return clone(n)},async remove(id){if(subtree(id).children?.length)throw Error('Folder not empty');nodes.delete(id);bookmarkEvents.onRemoved.emit(id,{})},async removeTree(id){const walk=n=>{for(const child of n.children??[])walk(child);nodes.delete(n.id);bookmarkEvents.onRemoved.emit(n.id,{})};walk(subtree(id))}},
   }
-  return { api, addWindow, storage, tabs, wins, nodes, sessionWindows, sessionTabs, identities }
+  return { api, addWindow, seedLegacyBookmark, storage, tabs, wins, nodes, sessionWindows, sessionTabs, identities }
 }

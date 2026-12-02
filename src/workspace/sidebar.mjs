@@ -503,7 +503,7 @@ function init() {
       }
     }
     if(ws.restoreNotice){footer.append(btn('⚠',`Some pages were not reopened. ${ws.restoreNotice} Click to dismiss.`,()=>run('dismissRestoreNotice'),'ws-identity-mismatch ws-restore-notice'))}
-    if (error) {const notice=h('p','ws-error',error);if(/save diagnostics|No (new )?pages to save|tab tree changed|bookmark hierarchy|descendant is outside|live bookmark could not be attached/i.test(error))notice.append(' ',btn('Copy diagnostics','Copy privacy-safe save diagnostics',copySaveDiagnostics));contents.push(notice)}
+    if (error) {const notice=h('p','ws-error',error);if(/save diagnostics|Only HTTP\(S\)|No (new )?pages to save|tab tree changed|bookmark hierarchy|descendant is outside|live bookmark could not be attached/i.test(error))notice.append(' ',btn('Copy diagnostics','Copy privacy-safe save diagnostics',copySaveDiagnostics));contents.push(notice)}
     if(status&&!status.startsWith('Folder deleted.')) contents.push(h('p','ws-note',status))
     const doomed = deleteTarget === ws.id ? ws : workspaces.find(w=>w.id===deleteTarget)
     if (doomed) {

@@ -23,13 +23,15 @@ const state=()=>controller.command(win.id,'state');
 const a=(await state()).tabs[0];await controller.command(win.id,'renameTab',{tabId:a.id,title:'A'});
 const add=async(title,parent)=>{const tab=await api.tabs.create({windowId:win.id,cookieStoreId:'firefox-default',url:`https://${title.toLowerCase()}.example/`,title,openerTabId:parent,active:false});await controller.idle();return tab};
 const b=await add('B',a.id),c=await add('C',b.id),d=await add('D',c.id);
+const nativeCreateTab=api.tabs.create;
 window.harness={state,add,errors,clipboard:'',
-  addRaw:async(info,parent)=>{const tab=await api.tabs.create({windowId:win.id,cookieStoreId:'firefox-default',openerTabId:parent,active:false,...info});await controller.idle();return tab},
+  addRaw:async(info,parent)=>{const tab=await nativeCreateTab({windowId:win.id,cookieStoreId:'firefox-default',openerTabId:parent,active:false,...info});await controller.idle();return tab},
   staleQuery:ids=>{const query=api.tabs.query;api.tabs.query=async opts=>(await query(opts)).map(t=>ids.includes(t.id)?{...t,url:'about:blank'}:t)},ids:{a:a.id,b:b.id,c:c.id,d:d.id},
   command:async(action,arg)=>controller.command(win.id,action,arg),
   shortcut:async tid=>{await api.tabs.update(tid,{active:true});await controller.idle();api.commands.onCommand.emit('workspace_save_active_tab',await api.tabs.get(tid));await controller.idle()},
   tree:async()=>{const s=await state();return (await api.bookmarks.getSubTree(s.root.id))[0]},
-  addRestrictedBookmark:async(parentId,title)=>{const b=await api.bookmarks.create({parentId,title,url:'about:debugging#/runtime/this-firefox'});await controller.idle();return b},
+  nativeSave:async(parentId,url)=>{const node=await api.bookmarks.create({parentId,title:'Native browser page',url});await controller.idle();await controller.idle();return await api.bookmarks.get(node.id)},
+  addRestrictedBookmark:async(parentId,title)=>{const b=mock.seedLegacyBookmark({parentId,title,url:'about:debugging#/runtime/this-firefox'});await controller.idle();return b},
   blockRestrictedOpens:()=>{const create=api.tabs.create;harness.restrictedAttempts=0;api.tabs.create=async opts=>{if(opts.url?.startsWith('about:debugging')){harness.restrictedAttempts++;throw Error('Illegal URL')}return create(opts)}},
   actualShortcut:async()=>{const t=(await api.tabs.query({windowId:win.id})).find(t=>t.active);api.commands.onCommand.emit('workspace_save_active_tab',t);await controller.idle()}};
 Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{harness.clipboard=text}}});
@@ -185,16 +187,28 @@ with sync_playwright() as p:
     print('PASS: immediate selection plus shortcut cancels deferred bookmark opening')
     # A new restricted ordinary tab is not a bookmark candidate. The actual
     # keyboard command must reject it without modifying the saved tree.
-    new_restricted=page.evaluate("harness.addRaw({url:'about:config',title:'Advanced Preferences'})")
-    row(new_restricted['id']).wait_for()
-    row(new_restricted['id']).locator('.ws-main').click(button='right')
-    assert page.get_by_role('menuitem',name='Save to bookmarks',exact=False).count()==0
-    page.keyboard.press('Escape')
-    before_tree=page.evaluate('harness.tree()')
-    page.evaluate('tid=>harness.shortcut(tid)',new_restricted['id'])
-    page.locator('.ws-error').filter(has_text='Only HTTP(S) pages can be saved').wait_for()
-    assert page.evaluate('harness.tree()')==before_tree
-    assert bm(new_restricted['id']).count()==0
+    for url in ['about:debugging#/runtime/this-firefox','about:config','about:addons']:
+        new_restricted=page.evaluate("url=>harness.addRaw({url,title:'Firefox settings'})",url)
+        row(new_restricted['id']).wait_for()
+        row(new_restricted['id']).locator('.ws-main').click(button='right')
+        assert page.get_by_role('menuitem',name='Save to bookmarks',exact=False).count()==0
+        page.keyboard.press('Escape')
+        before_tree=page.evaluate('harness.tree()')
+        page.evaluate('tid=>harness.shortcut(tid)',new_restricted['id'])
+        page.locator('.ws-error').filter(has_text='Only HTTP(S) pages can be saved').wait_for()
+        assert page.evaluate('harness.tree()')==before_tree
+        assert bm(new_restricted['id']).count()==0
     print('PASS: privileged unsaved tab has no save menu and actual keyboard command cannot create a bookmark')
+    # A direct native Firefox write is not an Arcbery command, but must not
+    # appear as a new workspace bookmark. The original ID and URL are retained.
+    nested_id=page.evaluate('harness.tree().then(t=>t.children.find(n=>n.children)?.id??t.id)')
+    before_tree=page.evaluate('harness.tree()')
+    for url in ['about:debugging#/runtime/this-firefox','about:config','about:addons']:
+        result=page.evaluate('([id,url])=>harness.nativeSave(id,url)',[nested_id,url])[0]
+        assert result['parentId']=='unfiled_____' and result['url']==url
+        page.locator('.ws-error').filter(has_text='Firefox bookmark kept in Other Bookmarks').wait_for()
+        assert page.evaluate('harness.tree()')==before_tree
+        assert page.locator(f'[data-bookmark-id="{result["id"]}"]').count()==0
+    print('PASS: direct native bookmark creation cannot bypass workspace restrictions; exact native IDs retained outside workspace')
     assert not errors,errors
     browser.close()
