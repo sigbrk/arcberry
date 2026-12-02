@@ -418,7 +418,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         tab = await createTab({ windowId: id, cookieStoreId: ws.containerId, url: bookmark.url, active: true })
       } catch (err) {
         if (!canAutoReopen(bookmark.url) && /illegal url|privileged|not allowed|access denied/i.test(String(err.message ?? err))) {
-          throw Error(`Firefox cannot reopen this page from an extension: ${bookmark.url}. Open it manually in this workspace, then click its bookmark to attach the tab.`)
+          throw Error('Firefox cannot reopen this saved browser page. Remove the bookmark without opening it, or open the page manually.')
         }
         throw err
       }
@@ -471,7 +471,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   }
   async function saveTabs(id, ws, tabIds, parentId, folderName, bookmarkIds = [], expectedTree = null) {
     trees.delete(ws.id)
-    const diagnostics = {version:api.runtime.getManifest?.().version??'0.26.0',stage:'preflight',explicitTabCount:tabIds.length,explicitBookmarkCount:bookmarkIds.length,rows:[]}
+    const diagnostics = {version:api.runtime.getManifest?.().version??'0.27.0',stage:'preflight',explicitTabCount:tabIds.length,explicitBookmarkCount:bookmarkIds.length,rows:[]}
     saveDiagnostics.set(id,diagnostics)
     if(api.runtime.getBrowserInfo) { try{diagnostics.firefox=(await api.runtime.getBrowserInfo()).version}catch{} }
     const tabs = await tabsFor(id, ws), ids = new Set(tabIds)
@@ -1819,6 +1819,18 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         else return pinTabs(id,ws,{tabIds:[tab.id]})
         break
       }
+      case 'removeBookmark': {
+        // A selected saved entry is a bookmark ID, not the browser's active
+        // tab. Never try to open its URL just to remove it.
+        if (arg.workspaceId !== ws.id) throw Error('The selected workspace changed. Select the bookmark again.')
+        trees.delete(ws.id)
+        const b=(await treeFor(ws)).nodes.get(arg.bookmarkId)
+        if (!b?.url || b.type==='separator') throw Error('Select a saved bookmark in this workspace.')
+        const attached=(await tabsFor(id,ws)).find(t=>t.bookmarkId===b.id)
+        if(attached)await removeLiveBookmark(ws,attached)
+        else await deleteFolder(id,ws,b.id,true)
+        break
+      }
       case 'removeLiveBookmark': {
         trees.delete(ws.id)
         const tab = (await tabsFor(id, ws)).find(t => t.id === arg.tabId)
@@ -2018,15 +2030,26 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     api.commands.onCommand.addListener((name, tab) => {
       if (!['workspace_toggle_bookmarks','workspace_save_active_tab','workspace_undo','workspace_mru'].includes(name)) return
       if (tab?.incognito) return
-      // Open while the keyboard gesture is still live. If already open this is a no-op.
-      try { if(name!=='workspace_mru')Promise.resolve(api.sidebarAction.open()).catch(warn) } catch (err) { warn(err) }
+      // Ask the existing sidebar for its selection without changing focus.
+      // Only a focused sidebar can claim the shortcut. A webpage-focused
+      // shortcut must continue to operate on Firefox's active tab.
+      const selection = name==='workspace_save_active_tab' && Number.isInteger(tab?.windowId)
+        ? api.runtime.sendMessage({workspaceBookmarkShortcut:true,windowId:tab.windowId}).catch(()=>undefined)
+        : null
+      // Do not open/focus the sidebar during a bookmark toggle: that could
+      // make a stale sidebar selection override a webpage-focused shortcut.
+      // The separate sidebar and shelf commands remain available.
+      try { if(!['workspace_mru','workspace_save_active_tab'].includes(name))Promise.resolve(api.sidebarAction.open()).catch(warn) } catch (err) { warn(err) }
       void enqueue(async () => {
         // Firefox supplies the tab active at keypress; use its window rather than
         // a later focused window, with a fallback for older browser versions.
         const win = Number.isInteger(tab?.windowId) ? await getWindow(tab.windowId) : await api.windows.getLastFocused()
         if (!isManagedWindow(win) || !current(win.id)) return
         try {
-          await command(win.id, name === 'workspace_save_active_tab' ? 'saveActiveTab' : name==='workspace_undo'?'undo':name==='workspace_mru'?'mru':'toggle', { tabId: tab?.id })
+          const target=await (selection ?? (name==='workspace_save_active_tab'?api.runtime.sendMessage({workspaceBookmarkShortcut:true,windowId:win.id}).catch(()=>undefined):undefined))
+          if(target?.ignore)return
+          if(target?.bookmarkId)await command(win.id,'removeBookmark',{workspaceId:target.workspaceId,bookmarkId:target.bookmarkId})
+          else await command(win.id, name === 'workspace_save_active_tab' ? 'saveActiveTab' : name==='workspace_undo'?'undo':name==='workspace_mru'?'mru':'toggle', { tabId: tab?.id })
           void api.runtime.sendMessage({ workspaceCommandResult: true, windowId: win.id, error: '' }).catch(() => {})
         } catch (err) {
           void api.runtime.sendMessage({ workspaceCommandResult: true, windowId: win.id, error: String(err.message ?? err) }).catch(() => {})

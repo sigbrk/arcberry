@@ -133,12 +133,12 @@ test('bookmark shortcut toggles nested live bookmarks without closing or navigat
   const f=await fixture(), id=f.first.id;let s=await f.state(id);const t=await f.api.tabs.get(s.tabs[0].id)
   let opened=0;f.api.sidebarAction.open=async()=>{opened++}
   f.api.commands.onCommand.emit('workspace_save_active_tab',t);await f.settle();s=await f.state(id)
-  assert.equal(opened,1);assert.equal(s.workspace.bookmarksVisible,true);assert.equal(s.tabs.length,1)
+  assert.equal(opened,0);assert.equal(s.workspace.bookmarksVisible,true);assert.equal(s.tabs.length,1)
   const bookmarkId=s.root.children[0].id;assert.equal(s.tabs[0].bookmarkId,bookmarkId)
   await f.cmd(id,'groupTabs',{tabIds:[t.id],name:'Nested'});await f.cmd(id,'toggle')
   await f.api.tabs.update(t.id,{url:'https://example.org/navigated'});await f.settle()
   f.api.commands.onCommand.emit('workspace_save_active_tab',t);await f.settle();s=await f.state(id)
-  assert.equal(opened,2);assert.equal(s.workspace.bookmarksVisible,false);assert.equal(s.root.children.length,1)
+  assert.equal(opened,0);assert.equal(s.workspace.bookmarksVisible,false);assert.equal(s.root.children.length,1)
   assert.equal(s.root.children[0].title,'Nested');assert.equal(s.root.children[0].children.length,0)
   assert.equal(f.nodes.get(bookmarkId).parentId,f.storage[STORAGE_KEY].deletedFoldersId);assert.equal(s.tabs[0].bookmarkId,null)
   assert.equal(s.tabs[0].id,t.id);assert.equal(s.tabs[0].url,'https://example.org/navigated')
@@ -298,7 +298,7 @@ test('closed restricted bookmark explains the Firefox limitation and reattaches 
   const bookmark=(await f.state(id)).root.children[0]
   await f.cmd(id,'newTab');await f.cmd(id,'closeTab',{tabId:a.id});await f.settle()
   const create=f.api.tabs.create;f.api.tabs.create=async info=>{if(info.url===privileged)throw Error(`Illegal URL: ${privileged}`);return create(info)}
-  await assert.rejects(f.cmd(id,'openBookmark',{bookmarkId:bookmark.id}),/Open it manually in this workspace/)
+  await assert.rejects(f.cmd(id,'openBookmark',{bookmarkId:bookmark.id}),/Remove the bookmark without opening it/)
   const manual=await create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:privileged,active:true})
   await f.controller.idle();await f.cmd(id,'openBookmark',{bookmarkId:bookmark.id});await f.controller.idle()
   const s=await f.state(id);assert.equal(s.tabs.find(t=>t.active).id,manual.id);assert.equal(s.tabs.find(t=>t.id===manual.id).bookmarkId,bookmark.id)
@@ -1365,4 +1365,46 @@ test('navigation diagnostics pause automatic actions and redact browsing data',a
   assert.equal(report.safeMode,true);assert.equal(report.recording,true);assert.ok(report.events.some(e=>e.event==='tab-updated'&&e.url==='web'));assert.ok(!/private\.example|SECRET|Private title/.test(JSON.stringify(report)))
   await f.cmd(id,'navigationTraceStop');report=JSON.parse((await f.cmd(id,'navigationDiagnostics')).text);assert.equal(report.recording,false);assert.deepEqual(report.events,[])
   await f.cmd(id,'navigationSafeMode',{enabled:false});assert.equal((await f.state(id)).navigationSafeMode,false)
+})
+
+test('focused saved-bookmark shortcut removes a closed privileged bookmark without opening it or mutating the active tab, and undo restores exact ID',async()=>{
+  const f=await fixture(),id=f.first.id,s=await f.state(id),active=s.tabs[0],url='about:debugging#/runtime/this-firefox'
+  const folder=await f.api.bookmarks.create({parentId:s.root.id,title:'Nested'})
+  const b=await f.api.bookmarks.create({parentId:folder.id,title:'Debugging',url})
+  const duplicate=await f.api.bookmarks.create({parentId:s.root.id,title:'Other copy',url})
+  await f.settle()
+  let attempted=0;const create=f.api.tabs.create
+  f.api.tabs.create=async opts=>{if(opts.url===url){attempted++;throw Error('Illegal URL')}return create(opts)}
+  await assert.rejects(f.cmd(id,'openBookmark',{bookmarkId:b.id}),/cannot reopen this saved browser page/)
+  f.errors.splice(0)
+  assert.equal(attempted,1)
+  const send=f.api.runtime.sendMessage;f.api.runtime.sendMessage=async m=>m.workspaceBookmarkShortcut?{workspaceId:s.workspace.id,bookmarkId:b.id}:send(m)
+  f.api.commands.onCommand.emit('workspace_save_active_tab',await f.api.tabs.get(active.id));await f.settle()
+  let after=await f.state(id)
+  assert.equal(attempted,1);assert.deepEqual(after.tabs.map(t=>[t.id,t.url,t.bookmarkId,t.active]),[[active.id,active.url,null,true]])
+  assert.equal(after.root.children.find(n=>n.id===folder.id).children.length,0)
+  assert.equal(after.root.children.find(n=>n.id===duplicate.id).url,url)
+  assert.equal(f.nodes.get(b.id).parentId,f.storage[STORAGE_KEY].deletedFoldersId)
+  await f.cmd(id,'undo');await f.settle();after=await f.state(id)
+  assert.equal(after.root.children.find(n=>n.id===folder.id).children[0].id,b.id);assert.equal(attempted,1)
+})
+
+test('remove saved bookmark rejects stale workspace, and removes a newly attached tab by exact bookmark ID without navigation',async()=>{
+  const f=await fixture(),id=f.first.id,s=await f.state(id),t=s.tabs[0]
+  await f.cmd(id,'saveTab',{tabId:t.id});await f.settle()
+  const b=(await f.state(id)).root.children[0]
+  await assert.rejects(f.cmd(id,'removeBookmark',{workspaceId:'stale-workspace',bookmarkId:b.id}),/selected workspace changed/)
+  f.errors.splice(0)
+  assert.equal((await f.state(id)).tabs[0].bookmarkId,b.id)
+  await f.cmd(id,'removeBookmark',{workspaceId:s.workspace.id,bookmarkId:b.id});await f.settle()
+  const after=await f.state(id);assert.equal(after.tabs[0].id,t.id);assert.equal(after.tabs[0].url,t.url);assert.equal(after.tabs[0].bookmarkId,null)
+  await f.cmd(id,'undo');await f.settle();assert.equal((await f.state(id)).tabs[0].bookmarkId,b.id)
+})
+
+test('focused bookmark shortcut may ignore folder or editor selections without pinning the active tab',async()=>{
+  const f=await fixture(),id=f.first.id,s=await f.state(id),t=await f.api.tabs.get(s.tabs[0].id)
+  const send=f.api.runtime.sendMessage;f.api.runtime.sendMessage=async m=>m.workspaceBookmarkShortcut?{ignore:true}:send(m)
+  f.api.commands.onCommand.emit('workspace_save_active_tab',t);await f.settle();assert.equal((await f.state(id)).root.children.length,0)
+  f.api.runtime.sendMessage=send
+  f.api.commands.onCommand.emit('workspace_save_active_tab',t);await f.settle();assert.equal((await f.state(id)).tabs[0].bookmarkId,(await f.state(id)).root.children[0].id)
 })

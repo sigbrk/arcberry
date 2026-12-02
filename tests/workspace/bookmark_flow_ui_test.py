@@ -28,7 +28,10 @@ window.harness={state,add,errors,clipboard:'',
   staleQuery:ids=>{const query=api.tabs.query;api.tabs.query=async opts=>(await query(opts)).map(t=>ids.includes(t.id)?{...t,url:'about:blank'}:t)},ids:{a:a.id,b:b.id,c:c.id,d:d.id},
   command:async(action,arg)=>controller.command(win.id,action,arg),
   shortcut:async tid=>{await api.tabs.update(tid,{active:true});await controller.idle();api.commands.onCommand.emit('workspace_save_active_tab',await api.tabs.get(tid));await controller.idle()},
-  tree:async()=>{const s=await state();return (await api.bookmarks.getSubTree(s.root.id))[0]}};
+  tree:async()=>{const s=await state();return (await api.bookmarks.getSubTree(s.root.id))[0]},
+  addRestrictedBookmark:async(parentId,title)=>{const b=await api.bookmarks.create({parentId,title,url:'about:debugging#/runtime/this-firefox'});await controller.idle();return b},
+  blockRestrictedOpens:()=>{const create=api.tabs.create;harness.restrictedAttempts=0;api.tabs.create=async opts=>{if(opts.url?.startsWith('about:debugging')){harness.restrictedAttempts++;throw Error('Illegal URL')}return create(opts)}},
+  actualShortcut:async()=>{const t=(await api.tabs.query({windowId:win.id})).find(t=>t.active);api.commands.onCommand.emit('workspace_save_active_tab',t);await controller.idle()}};
 Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{harness.clipboard=text}}});
 })()
 '''
@@ -145,4 +148,40 @@ with sync_playwright() as p:
     print('PASS: direct temporary-child pin retains native branch and leaves unrelated/blank children unsaved')
     assert not errors,errors
     warnings=page.evaluate('harness.errors'); assert len(warnings)==1 and 'no usable address' in warnings[0],warnings
+    # Reproduce the screenshot: a saved privileged page is selected, but its
+    # live tab no longer exists. Firefox reports Illegal URL on opening it.
+    page.evaluate('harness.blockRestrictedOpens()')
+    restricted=page.evaluate('parent=>harness.addRestrictedBookmark(parent,"Old debugging bookmark")',folder['id'])
+    closed_row=page.locator(f'[data-bookmark-id="{restricted["id"]}"]')
+    closed_row.locator('.ws-main').click()
+    page.locator('.ws-error').filter(has_text='cannot reopen this saved browser page').wait_for()
+    assert page.evaluate('document.hasFocus()')
+    assert closed_row.locator('.ws-main').count()==1
+    assert closed_row.get_attribute('data-tab-id') is None
+    before=page.evaluate('harness.state()')
+    page.evaluate('harness.actualShortcut()')
+    closed_row.wait_for(state='detached')
+    after=page.evaluate('harness.state()')
+    assert [(t['id'],t['url'],t['bookmarkId'],t['active']) for t in after['tabs']]==[(t['id'],t['url'],t['bookmarkId'],t['active']) for t in before['tabs']]
+    assert page.evaluate('harness.restrictedAttempts')==1
+    page.evaluate("harness.command('undo')")
+    closed_row.wait_for()
+    print('PASS: focused saved restricted bookmark shortcut removes exact bookmark and undo restores it without reopening or changing active tab')
+    # The context-menu action must also work independently of keyboard focus.
+    closed_row.locator('.ws-main').click(button='right')
+    page.get_by_role('menuitem',name='Remove bookmark',exact=True).click()
+    closed_row.wait_for(state='detached')
+    assert page.evaluate('harness.restrictedAttempts')==1
+    page.evaluate("harness.command('undo')")
+    closed_row.wait_for()
+    print('PASS: closed restricted bookmark context-menu removal and undo')
+    # A quick click immediately followed by the shortcut must cancel the
+    # pending bookmark open, not navigate or pin an unrelated active tab.
+    page.evaluate(f'''()=>{{const el=document.querySelector('[data-bookmark-id="{restricted["id"]}"] .ws-main');el.focus();el.dispatchEvent(new MouseEvent('click',{{bubbles:true,detail:1}}))}}''')
+    page.evaluate('harness.actualShortcut()')
+    closed_row.wait_for(state='detached')
+    page.wait_for_timeout(350)
+    assert page.evaluate('harness.restrictedAttempts')==1
+    print('PASS: immediate selection plus shortcut cancels deferred bookmark opening')
+    assert not errors,errors
     browser.close()

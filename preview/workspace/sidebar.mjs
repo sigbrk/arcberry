@@ -8,7 +8,7 @@ function init() {
   let state, error = '', status = '', timer, loading = false, refreshAgain = false, lastKey = '', launcher = false, editing = false
   let classicMode = false, drag = null, menu = null, deleteTarget = null
   let pendingTransfer = null, pendingMerge = null, pendingIdentity = null, renameOpen = false, routingOpen = false
-  let selected = new Set(), anchor = null, visibleOrder = []
+  let selected = new Set(), anchor = null, visibleOrder = [], pendingBookmarkOpen = null
   let backupOpen=false, backupText=null, backupName='', backupBusy=false
   let previousActive=null, previousWorkspace=null, previousPanelKey='', pendingTitleClicks=0
   let appearanceOpen=false, appearanceDraft=null, bulkTarget=null, bulkText='', bulkBusy=false, backupValidation=null
@@ -28,6 +28,7 @@ function init() {
   }
   const msg = (action, arg) => browser.runtime.sendMessage({ workspaceCommand: 1, windowId: win.id, workspaceAction: action, arg })
   async function run(action, arg) {
+    if(action==='removeBookmark'&&pendingBookmarkOpen?.bookmarkId===arg?.bookmarkId){pendingBookmarkOpen.cancel();pendingBookmarkOpen=null}
     error = ''; status = ''
     let ok = false
     if(['closeTab','closeTabs'].includes(action)&&state?.tabs.some(t=>t.protected&&tabDescendants(state.tabs,arg?.tabIds??[arg?.tabId]).has(t.id))) {
@@ -230,13 +231,14 @@ function init() {
   // A live page switches on the first click. Keep its DOM row stable long
   // enough for a double-click to rename, without delaying native activation.
   // Unopened bookmarks/folders still defer navigation/toggling for renaming.
-  function titleClick(main,activate,rename,immediate=false) {
+  function titleClick(main,activate,rename,immediate=false,prepare=null) {
     let clickTimer
     const cancel=()=>{if(clickTimer!==undefined){clearTimeout(clickTimer);clickTimer=undefined;pendingTitleClicks--;schedule()}}
     main.addEventListener('click',e=>{
       cancel()
       if(e.detail===0||e.shiftKey||e.ctrlKey||e.metaKey||e.altKey){activate(e);return}
       if(e.detail!==1)return
+      prepare?.(e,cancel)
       pendingTitleClicks++
       clickTimer=setTimeout(()=>{cancel();if(!immediate&&main.isConnected)activate(e)},immediate?500:260)
       if(immediate)activate(e)
@@ -285,7 +287,7 @@ function init() {
     if(!b.url&&bookmarkSaveMode(state.tabs,state.root,{bookmarkIds:[b.id]}).extend)items.push(['Save child tabs',()=>groupSelected({tabIds:[],bookmarkIds:[b.id]})])
     items.push(...bookmarkActions(b))
     if(!b.url)items.push(['Folder color…',()=>contextMenu(e,folderColors.map(([label,color])=>[label,()=>run('folderColor',{folderId:b.id,color})]))],['Create nested folder…',()=>folderForm(b.id)],['Import links…',()=>openBulk(b.id)],['Unload folder tabs',async()=>{try{const r=await msg('unloadFolder',{folderId:b.id});if(r?.error)throw Error(r.error);report(`Unloaded ${r.unloaded} tabs · ${r.remaining} retained${Object.keys(r.reasons??{}).length?' ('+Object.entries(r.reasons).map(([reason,n])=>`${n} ${reason}`).join(', ')+')':''}.`);lastKey='';schedule()}catch(err){error=String(err.message??err);lastKey='';schedule()}}],['Turn into new workspace',()=>offerTransfer({folderId:b.id,newOnly:true})],['Move folder to workspace…',()=>offerTransfer({folderId:b.id})],['Copy folder links as Markdown',()=>copyMarkdown({bookmarkId:b.id})],['Delete folder',()=>deleteFolder(b.id)])
-    else items.push(['Move bookmark to workspace…',()=>offerTransfer({bookmarkId:b.id})],['Copy link as Markdown',()=>copyMarkdown({bookmarkId:b.id})],['Delete bookmark',()=>run('deleteBookmark',{bookmarkId:b.id})])
+    else items.push(['Move bookmark to workspace…',()=>offerTransfer({bookmarkId:b.id})],['Copy link as Markdown',()=>copyMarkdown({bookmarkId:b.id})],['Remove bookmark',()=>run('removeBookmark',{workspaceId:state.workspace.id,bookmarkId:b.id})])
     contextMenu(e,items)
   }
   async function deleteFolder(folderId) {
@@ -708,11 +710,16 @@ function init() {
         row.append(tabControl(t, children, true, {favIconUrl: state.favicons?.[faviconOrigin(b.url)]}))
         // Live rows activate the existing tab ID. Only unopened bookmarks use
         // the open-bookmark command (which may need to navigate a new tab).
-        const main = btn(b.title || b.url,b.url,()=>{},'ws-main');titleClick(main,e=>t?selectTab(e,t,()=>run('activate',{tabId:t.id,bookmarkId:b.id})):selectItem(e,bookmarkKey(b.id),()=>run('openBookmark',{bookmarkId:b.id})),()=>editBookmark(b,'title',row),!!t)
+        const main = btn(b.title || b.url,b.url,()=>{},'ws-main');titleClick(main,e=>t?selectTab(e,t,()=>run('activate',{tabId:t.id,bookmarkId:b.id})):selectItem(e,bookmarkKey(b.id),()=>run('openBookmark',{bookmarkId:b.id})),()=>editBookmark(b,'title',row),!!t,t?null:(_e,cancel)=>{
+          // Selection is immediate even though opening waits for a possible
+          // double-click. The bookmark shortcut can cancel that pending open.
+          pendingBookmarkOpen?.cancel();pendingBookmarkOpen={bookmarkId:b.id,cancel}
+          selected=new Set([bookmarkKey(b.id)]);anchor=bookmarkKey(b.id);updateSelection()
+        })
         if (t?.active) main.setAttribute('aria-current','page')
         row.append(main); markIdentity(row, t); appendTabStatus(row,t)
         if(t) row.append(btn('×', 'Close live bookmark tab', e=>{e.stopPropagation();run('closeTab',{tabId:t.id})}, 'ws-tab-close'))
-        else {row.addEventListener('contextmenu',e=>bookmarkContext(e,b,folderForm));row.append(btn('×','Delete bookmark',e=>{e.stopPropagation();run('deleteBookmark',{bookmarkId:b.id})},'ws-tab-close'))}
+        else {row.addEventListener('contextmenu',e=>bookmarkContext(e,b,folderForm));row.append(btn('×','Remove bookmark',e=>{e.stopPropagation();run('removeBookmark',{workspaceId:state.workspace.id,bookmarkId:b.id})},'ws-tab-close'))}
         dropOn(row,(item,e)=>dropBookmarkRow(row,b,item,e))
         main.draggable = true
       }
@@ -816,6 +823,18 @@ function init() {
   shell.addEventListener('keydown',e=>{if(e.key==='Escape'&&!editing){if(launcher){e.preventDefault();launcher=false;deleteTarget=null;pendingMerge=null;render()}else{selected.clear();anchor=null;updateSelection()}}e.stopPropagation()})
   browser.runtime.onMessage.addListener(m=>{
     if(m?.windowId!==win.id)return
+    if(m.workspaceBookmarkShortcut){
+      if(!state||classicMode||shell.hidden||!document.hasFocus())return
+      if(editing||document.activeElement?.closest('input,textarea,select,[contenteditable=true]'))return Promise.resolve({ignore:true})
+      const saved=[...selected].filter(k=>k.startsWith('b:'))
+      if(!saved.length)return
+      // Multi-selection or a selected folder cannot be interpreted as a
+      // single unpin. Do not fall through and mutate an unrelated active tab.
+      if(selected.size!==1||!visibleOrder.includes(saved[0]))return Promise.resolve({ignore:true})
+      const bookmarkId=saved[0].slice(2),b=flattenBookmarks(state.root).get(bookmarkId)
+      if(pendingBookmarkOpen?.bookmarkId===bookmarkId){pendingBookmarkOpen.cancel();pendingBookmarkOpen=null}
+      return Promise.resolve(b?.url?{workspaceId:state.workspace.id,bookmarkId}:{ignore:true})
+    }
     if(m.workspaceCommandResult){error=m.error??'';lastKey='';schedule()}
     else if(m.workspaceChanged)schedule()
   })
