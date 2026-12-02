@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Arcbery",
-  "version": "0.26.0",
+  "version": "0.27.0",
   "description": "Arcbery development preview: window-based workspaces, tree tabs and live bookmarks. Based on Sidebery.",
   "browser_specific_settings": {
     "gecko": {
@@ -47,7 +47,7 @@
         "default": "Alt+Shift+D",
         "mac": "MacCtrl+Shift+D"
       },
-      "description": "Toggle active tab in workspace bookmarks"
+      "description": "Toggle active tab or remove selected saved bookmark"
     },
     "workspace_toggle_bookmarks": {
       "suggested_key": {
