@@ -179,14 +179,14 @@ with sync_playwright() as p:
     page.evaluate("harness.command('undo')")
     closed_row.wait_for()
     print('PASS: closed restricted bookmark context-menu removal and undo')
-    # A quick click immediately followed by the shortcut must cancel the
-    # pending bookmark open, not navigate or pin an unrelated active tab.
+    # The first click now opens immediately; a following shortcut must
+    # still target the selected bookmark, not the unrelated active tab.
     page.evaluate(f'''()=>{{const el=document.querySelector('[data-bookmark-id="{restricted["id"]}"] .ws-main');el.focus();el.dispatchEvent(new MouseEvent('click',{{bubbles:true,detail:1}}))}}''')
     page.evaluate('harness.actualShortcut()')
     closed_row.wait_for(state='detached')
     page.wait_for_timeout(350)
-    assert page.evaluate('harness.restrictedAttempts')==1
-    print('PASS: immediate selection plus shortcut cancels deferred bookmark opening')
+    assert page.evaluate('harness.restrictedAttempts')==2
+    print('PASS: immediate bookmark open plus shortcut removes selected bookmark')
     # A new restricted ordinary tab is not a bookmark candidate. The actual
     # keyboard command must reject it without modifying the saved tree.
     for url in ['about:debugging#/runtime/this-firefox','about:config','about:addons']:
@@ -250,5 +250,63 @@ with sync_playwright() as p:
     result=page.evaluate('id=>harness.nativeSave(id,"about:config")',nested_id)[0]
     assert result['parentId']==nested_id
     print('PASS: no unsolicited relocation of externally created bookmarks')
+    # Use actual Chromium mouse-driven HTML5 drag events (not synthesized
+    # drop handlers), then inspect native bookmark order and attachment state.
+    page.set_viewport_size({'width':420,'height':1800})
+    page.locator('#workspace-content').evaluate('(e)=>e.scrollTop=0')
+    rid=page.evaluate('harness.tree().then(t=>t.id)')
+    anchor_b=page.evaluate('id=>harness.nativeSave(id,"https://root-anchor.example/")',rid)[0]
+    ordinary=page.evaluate("harness.add('Ordinary target')")
+    candidate=page.evaluate("harness.add('Root drag')")
+    row(candidate['id']).wait_for()
+    def mouse_drop(source,target,fraction,inside=False):
+        source=page.locator(source);target=page.locator(target)
+        source.scroll_into_view_if_needed();target.scroll_into_view_if_needed()
+        a=source.bounding_box();b=target.bounding_box()
+        assert a and b,(source,target)
+        sx=a['x']+min(55,a['width']/2);sy=a['y']+a['height']/2
+        tx=b['x']+min(90,b['width']/2);ty=b['y']+b['height']*fraction
+        page.mouse.move(sx,sy);page.mouse.down();page.mouse.move(sx+12,sy,steps=3)
+        try:
+            page.mouse.move(tx,ty,steps=12);page.mouse.move(tx+1,ty);page.mouse.move(tx,ty)
+            if inside:assert target.evaluate('(e)=>e.classList.contains("ws-drop-inside")')
+            else:
+                line=page.locator('.ws-insertion-line');line.wait_for()
+                assert line.evaluate('(e)=>getComputedStyle(e).height')=='3px'
+                assert page.locator('.ws-drop').count()==0
+        finally:page.mouse.up()
+        page.locator('.ws-insertion-line').wait_for(state='detached')
+    def leaf(bid):return f'[data-bookmark-id="{bid}"]'
+    def ordinary_row(tid):return f'#workspace-tabs [data-tab-id="{tid}"]'
+    mouse_drop(f'[data-tab-id="{candidate["id"]}"] .ws-main',leaf(anchor_b['id']),.1)
+    bm(candidate['id']).wait_for();s=page.evaluate('harness.state()');bid=next(t['bookmarkId'] for t in s['tabs'] if t['id']==candidate['id'])
+    root_children=page.evaluate('harness.tree().then(t=>t.children.map(n=>n.id))');assert root_children.index(bid)==root_children.index(anchor_b['id'])-1
+    print('PASS: real pointer drag ordinary tab to top-level bookmark insertion line')
+    mouse_drop(f'{leaf(bid)} .ws-main',ordinary_row(ordinary['id']),.1)
+    page.locator(ordinary_row(candidate['id'])).wait_for();s=page.evaluate('harness.state()')
+    assert next(t for t in s['tabs'] if t['id']==candidate['id'])['bookmarkId'] is None
+    assert bid not in page.evaluate('harness.tree().then(t=>t.children.map(n=>n.id))')
+    assert next(t['index'] for t in s['tabs'] if t['id']==candidate['id'])==next(t['index'] for t in s['tabs'] if t['id']==ordinary['id'])-1
+    page.evaluate("harness.command('undo')");bm(candidate['id']).wait_for()
+    print('PASS: real pointer drag live bookmark back to ordinary list; original tab preserved; undo restores exact ID')
+    mouse_drop(f'{leaf(anchor_b["id"])} .ws-main',ordinary_row(ordinary['id']),.1)
+    page.wait_for_function("()=>!document.querySelector('[data-bookmark-id=\"'+"+json.dumps(anchor_b['id'])+"+'\"]')")
+    s=page.evaluate('harness.state()');opened=next(t for t in s['tabs'] if t['url']==anchor_b['url'])
+    assert opened['discarded'] and opened['bookmarkId'] is None
+    page.evaluate("harness.command('undo')");bm(opened['id']).wait_for()
+    print('PASS: real pointer drag unopened bookmark to ordinary tray without duplicate loading; undo restores saved ID')
+    fresh=page.evaluate("harness.add('Divider root')");row(fresh['id']).wait_for()
+    mouse_drop(f'[data-tab-id="{fresh["id"]}"] .ws-main','.ws-divider',.2)
+    bm(fresh['id']).wait_for();s=page.evaluate('harness.state()');saved=next(t['bookmarkId'] for t in s['tabs'] if t['id']==fresh['id'])
+    assert page.evaluate('harness.tree().then(t=>t.children.at(-1).id)')==saved
+    print('PASS: real pointer drop on divider appends to bookmark root')
+    await_folder=page.evaluate("harness.command('folder',{name:'Drag destination'}).then(()=>harness.tree()).then(t=>t.children.find(n=>n.title==='Drag destination'))")
+    to_folder=page.evaluate("harness.add('Nested drag')");row(to_folder['id']).wait_for()
+    mouse_drop(f'[data-tab-id="{to_folder["id"]}"] .ws-main',leaf(await_folder['id']),.5,inside=True)
+    bm(to_folder['id']).wait_for();s=page.evaluate('harness.state()');nested_bid=next(t['bookmarkId'] for t in s['tabs'] if t['id']==to_folder['id'])
+    assert page.evaluate('harness.tree().then(t=>t.children.find(n=>n.title==="Drag destination").children[0].id)')==nested_bid
+    mouse_drop(f'{leaf(nested_bid)} .ws-main',ordinary_row(ordinary['id']),.5,inside=True)
+    page.locator(ordinary_row(to_folder['id'])).wait_for();s=page.evaluate('harness.state()');assert next(t for t in s['tabs'] if t['id']==to_folder['id'])['parentId']==ordinary['id']
+    print('PASS: real pointer drop into nested folder and back into an ordinary tab tree')
     assert not errors,errors
     browser.close()

@@ -207,7 +207,7 @@ test('deleting a closed workspace recursively removes its bookmarks and snapshot
   const other=f.addWindow({url:'https://other.example/',cookieStoreId:f.identity.cookieStoreId});await f.settle();await f.cmd(other.id,'saveActiveTab');await f.settle();const keep=await f.state(other.id)
   await f.cmd(id,'closeWorkspace');await f.settle();await f.cmd(other.id,'deleteWorkspace',{workspaceId:s.workspace.id,confirmed:true});await f.settle()
   assert.equal(f.storage[STORAGE_KEY].workspaces[s.workspace.id],undefined);assert.ok(doomedIds.every(bid=>!f.nodes.has(bid)))
-  assert.deepEqual((await f.state(other.id)).root,keep.root);assert.ok(f.identities.has(f.identity.cookieStoreId));assert.equal((await f.state(other.id)).workspaces.length,0)
+  assert.deepEqual((await f.state(other.id)).root,{...keep.root,index:0});assert.ok(f.identities.has(f.identity.cookieStoreId));assert.equal((await f.state(other.id)).workspaces.length,0)
 })
 test('deleting the current workspace closes its window and removes its native folder and snapshot',async()=>{
   const f=await fixture(),id=f.first.id;await f.cmd(id,'saveActiveTab');await f.settle();const s=await f.state(id)
@@ -1518,4 +1518,57 @@ test('redacted diagnostics distinguish native pinned tabs and legacy attachments
   const legacy=f.seedLegacyBookmark({parentId:s.root.id,title:'Existing browser page',url:'about:debugging#/runtime/this-firefox'})
   await f.cmd(id,'openBookmark',{bookmarkId:legacy.id});await f.settle()
   report=JSON.parse((await f.cmd(id,'saveDiagnostics')).text);assert.deepEqual(report.activeTab,{url:'other',nativePinned:true,attached:true,savedUrl:'other'});assert.ok(!JSON.stringify(report).includes('about:debugging'))
+})
+
+test('shelf drops save and reorder at native root and nested sibling positions, with undo',async()=>{
+  const f=await fixture(),id=f.first.id;let s=await f.state(id),a=s.tabs[0].id,root=s.root.id
+  const b=await f.api.bookmarks.create({parentId:root,title:'B',url:'https://b.example/'})
+  const c=await f.api.bookmarks.create({parentId:root,title:'C',url:'https://c.example/'})
+  await f.settle()
+  await f.cmd(id,'saveSelection',{tabIds:[a],parentId:root,placement:{anchorBookmarkId:c.id,side:'before'},source:'sidebar-drop'});await f.settle()
+  s=await f.state(id);const saved=s.tabs.find(t=>t.id===a).bookmarkId
+  assert.deepEqual(s.root.children.map(n=>n.id),[b.id,saved,c.id])
+  await f.cmd(id,'moveBookmark',{bookmarkId:c.id,parentId:root,placement:{anchorBookmarkId:b.id,side:'before'}});await f.settle()
+  assert.deepEqual((await f.state(id)).root.children.map(n=>n.id),[c.id,b.id,saved])
+  await f.cmd(id,'undo');await f.settle();assert.deepEqual((await f.state(id)).root.children.map(n=>n.id),[b.id,saved,c.id])
+  await f.cmd(id,'undo');await f.settle();s=await f.state(id);assert.deepEqual(s.root.children.map(n=>n.id),[b.id,c.id]);assert.equal(s.tabs.find(t=>t.id===a).bookmarkId,null)
+})
+test('drop live nested bookmark into ordinary tray preserves tab ID, reorders and undo restores original bookmark',async()=>{
+  const f=await fixture(),id=f.first.id;let s=await f.state(id),a=s.tabs[0].id
+  await f.cmd(id,'groupTabs',{tabIds:[a],name:'Folder'});await f.settle();s=await f.state(id);const bid=s.tabs[0].bookmarkId,folder=s.root.children[0].id
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://b.example/',active:false});await f.settle()
+  await f.cmd(id,'dropToTabs',{bookmarkIds:[bid],targetTabId:b.id,side:'after'});await f.settle();s=await f.state(id)
+  assert.equal(s.tabs.find(t=>t.id===a).bookmarkId,null);assert.equal(s.tabs.find(t=>t.id===a).parentId,null);assert.equal(s.root.children[0].children.length,0)
+  assert.deepEqual(s.tabs.map(t=>t.id),[b.id,a]);assert.equal((await f.api.tabs.get(a)).url,'https://example.org/')
+  await f.cmd(id,'undo');await f.settle();s=await f.state(id);assert.equal(s.tabs.find(t=>t.id===a).bookmarkId,bid);assert.equal(s.root.children[0].id,folder);assert.equal(s.root.children[0].children[0].id,bid)
+})
+test('drop unopened web bookmark creates an unloaded ordinary tab and undo preserves bookmark identity',async()=>{
+  const f=await fixture(),id=f.first.id;let s=await f.state(id),a=s.tabs[0].id
+  const b=await f.api.bookmarks.create({parentId:s.root.id,title:'Saved',url:'https://saved.example/'});await f.settle()
+  await f.cmd(id,'dropToTabs',{bookmarkIds:[b.id],targetTabId:a,side:'before'});await f.settle();s=await f.state(id)
+  const t=s.tabs[0];assert.equal(t.url,b.url);assert.ok(t.discarded);assert.equal(t.bookmarkId,null);assert.equal(s.root.children.length,0)
+  await f.cmd(id,'undo');await f.settle();s=await f.state(id);assert.equal(s.root.children[0].id,b.id);assert.equal(s.tabs.find(x=>x.id===t.id).bookmarkId,b.id)
+})
+test('ordinary drag reorders siblings or nests and undo restores both parent and order',async()=>{
+  const f=await fixture(),id=f.first.id;const a=(await f.state(id)).tabs[0].id
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://b.example/',active:false});await f.settle()
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://c.example/',active:false});await f.settle()
+  const original=(await f.state(id)).tabs.map(t=>t.id)
+  await f.cmd(id,'dropToTabs',{tabIds:[a],targetTabId:c.id,side:'inside'});await f.settle();assert.equal((await f.state(id)).tabs.find(t=>t.id===a).parentId,c.id)
+  await f.cmd(id,'undo');await f.settle();assert.deepEqual((await f.state(id)).tabs.map(t=>t.id),original);assert.equal((await f.state(id)).tabs.find(t=>t.id===a).parentId,null)
+  await f.cmd(id,'dropToTabs',{tabIds:[a],targetTabId:b.id,side:'before'});await f.settle();const moved=(await f.state(id)).tabs;assert.equal(moved.find(t=>t.id===a).index,moved.find(t=>t.id===b.id).index-1)
+})
+test('failed native unpin drop rolls back bookmark and attachment and keeps tab open',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0].id;await f.cmd(id,'saveActiveTab');await f.settle();const before=await f.state(id),bid=before.tabs[0].bookmarkId
+  const move=f.api.tabs.move;let failed=false;f.api.tabs.move=async(t,opts)=>{if(!failed){failed=true;throw Error('Native move rejected')}return move(t,opts)}
+  await assert.rejects(f.cmd(id,'dropToTabs',{bookmarkIds:[bid],side:'before'}),/Native move rejected/)
+  const after=await f.state(id);assert.equal(after.root.children[0].id,bid);assert.equal(after.tabs.find(t=>t.id===a).bookmarkId,bid);assert.equal(after.transactions.length,0)
+})
+test('multi-selection unpin drops keep all live tabs and one undo restores both saved entries',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0].id
+  await f.cmd(id,'saveActiveTab');await f.settle()
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://b.example/',active:false});await f.settle();await f.cmd(id,'saveTab',{tabId:b.id});await f.settle()
+  const before=await f.state(id),ids=before.root.children.map(n=>n.id)
+  await f.cmd(id,'dropToTabs',{tabIds:[a,b.id],side:'before'});await f.settle();let s=await f.state(id);assert.equal(s.root.children.length,0);assert.ok(s.tabs.every(t=>!t.bookmarkId))
+  await f.cmd(id,'undo');await f.settle();s=await f.state(id);assert.deepEqual(s.root.children.map(n=>n.id),ids);assert.equal(s.tabs.find(t=>t.id===a).bookmarkId,before.tabs.find(t=>t.id===a).bookmarkId)
 })

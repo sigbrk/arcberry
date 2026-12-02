@@ -326,8 +326,10 @@ with sync_playwright() as p:
     folder_delete = parent.locator('.ws-folder-delete')
     assert folder_delete.evaluate('(e)=>getComputedStyle(e).opacity') == '0'
     width = parent.locator('.ws-main').bounding_box()['width']
+    # Wait for the completed transfer redraw before inspecting the hover state.
+    page.wait_for_timeout(150)
     parent.hover()
-    assert folder_delete.evaluate('(e)=>getComputedStyle(e).opacity') == '1'
+    page.wait_for_function("getComputedStyle(document.querySelector('[data-bookmark-id=folder] .ws-folder-delete')).opacity==='1'")
     assert parent.locator('.ws-main').bounding_box()['width'] == width
     folder_delete.click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='deleteFolder'&&c.arg.folderId==='folder')")
@@ -528,7 +530,10 @@ with sync_playwright() as p:
     # Live page switching must send the activation immediately on first click.
     pane.evaluate('(el)=>el.scrollTop=0')
     assert page.evaluate("""()=>{const before=harness.calls.length;document.querySelector('[data-tab-id="1"] .ws-main').dispatchEvent(new MouseEvent('click',{bubbles:true,detail:1}));return harness.calls.slice(before).some(c=>c.workspaceAction==='activate'&&c.arg.tabId===1)}""")
-    page.wait_for_timeout(550)
+    page.wait_for_timeout(150)
+    # Activation can now scroll immediately to the ordinary tab at the bottom.
+    pane.evaluate('(el)=>el.scrollTop=0')
+    page.locator('[data-tab-id="4"] .ws-temporary-status').wait_for()
     assert page.locator('[data-tab-id="4"] .ws-temporary-status').count()==1
     assert page.locator('[data-tab-id="3"] .ws-bookmark-status').count()==1
     print('PASS: immediate live-tab activation and distinct temporary child status')
@@ -538,8 +543,7 @@ with sync_playwright() as p:
     page.wait_for_timeout(250)
     pane.evaluate('(el)=>el.scrollTop=0')
     page.locator('[data-bookmark-id="folder"]').wait_for()
-    # Double-click live pages activates once immediately; unopened bookmarks
-    # and folders still rename without navigating/toggling.
+    # All title clicks act immediately; the second native click renames.
     pane.evaluate('(el)=>el.scrollTop=0')
     for selector, label, action, key, value in [
         ('[data-bookmark-id="folder"]','Rename bookmark','editBookmark','bookmarkId','folder'),
@@ -552,7 +556,7 @@ with sync_playwright() as p:
         row.locator('.ws-main').dblclick()
         editor=page.get_by_label(label,exact=True);editor.wait_for();editor.fill('Inline renamed '+str(value));editor.press('Enter')
         page.wait_for_function("([action,key,value])=>harness.calls.some(c=>c.workspaceAction===action&&c.arg[key]===value&&c.arg.title==='Inline renamed '+value)",arg=[action,key,value])
-        assert page.evaluate("harness.calls.filter(c=>['openBookmark','expand','activate'].includes(c.workspaceAction)).length")==before+(1 if value in ['root-live',1] else 0)
+        assert page.evaluate("harness.calls.filter(c=>['openBookmark','expand','activate'].includes(c.workspaceAction)).length")==before+1
     print('PASS: double-click inline rename for folders, unopened and attached bookmarks, and ordinary tabs')
     pane.evaluate('(el)=>el.scrollTop=el.scrollHeight')
     page.locator('.ws-identity').click(button='right');page.get_by_role('menuitem',name='Appearance…').click()
@@ -561,6 +565,14 @@ with sync_playwright() as p:
     assert page.locator('.ws-appearance').evaluate('(e)=>e.contains(document.activeElement)')
     page.get_by_role('button',name='Cancel appearance').click()
     pane.evaluate('(el)=>el.scrollTop=0')
+    # Double-click now includes the first click, which folded this folder.
+    # A retained active-tab peek may require one click to dismiss it before
+    # the next click expands the parent, as specified by the existing UX.
+    for _ in range(3):
+        if page.locator('[data-bookmark-id="nested"]').count():break
+        page.locator('[data-bookmark-id="folder"] .ws-folder-toggle').click()
+        page.wait_for_timeout(150)
+        pane.evaluate('(el)=>el.scrollTop=0')
     page.locator('[data-bookmark-id="nested"]').wait_for()
     assert page.locator('[data-bookmark-id="nested"]').evaluate("e=>getComputedStyle(e.querySelector('.ws-folder-toggle')).color===getComputedStyle(e.querySelector('.ws-main')).color")
     print('PASS: top-panel auto-scroll and focus; default folder matches text color')
