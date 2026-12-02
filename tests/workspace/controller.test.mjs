@@ -1200,7 +1200,7 @@ test('smart save: single leaf, single deep tree, overlapping selections, and mul
 })
 test('smart selection policy deduplicates explicit descendants of selected native folders',()=>{
   const root={id:'root',children:[{id:'folder',children:[{id:'nested',children:[{id:'b',url:'https://b.example/'}]}]},{id:'leaf',url:'https://leaf.example/'}]}
-  const tabs=[{id:1,bookmarkId:'b'},{id:2,parentId:1},{id:3}]
+  const tabs=[{id:1,bookmarkId:'b'},{id:2,parentId:1,url:'about:blank'},{id:3}]
   assert.equal(bookmarkSaveMode(tabs,root,{tabIds:[1]}).mode,'none')
   assert.equal(bookmarkSaveMode(tabs,root,{bookmarkIds:['folder','nested','b'],tabIds:[1]}).mode,'none')
   assert.equal(bookmarkSaveMode(tabs,root,{bookmarkIds:['folder'],tabIds:[2]}).mode,'direct')
@@ -1270,4 +1270,49 @@ test('do not silently skip a descendant whose initial URL is still loading',asyn
   const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'about:blank',status:'loading',openerTabId:a.id,active:false});await f.settle()
   await assert.rejects(f.cmd(id,'saveSelection',{tabIds:[a.id]}),/still navigating/);f.errors.length=0;assert.equal((await f.state(id)).root.children.length,0)
   await f.api.tabs.update(b.id,{url:'https://loaded.example/',status:'complete'});await f.settle();await f.cmd(id,'saveSelection',{tabIds:[a.id]});await f.settle();assert.equal((await f.state(id)).root.children[0].children[1].url,'https://loaded.example/')
+})
+
+test('save a native folder in place: convert all ordinary descendants even when tabs.query supplies stale blank URLs',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  await f.cmd(id,'folder',{name:'Outer'});let s=await f.state(id);const outer=s.root.children[0]
+  await f.cmd(id,'folder',{name:'Inner',parentId:outer.id});s=await f.state(id);const inner=s.root.children[0].children[0]
+  await f.cmd(id,'saveTab',{tabId:a.id,parentId:inner.id});await f.settle()
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://child.example/',title:'Child',openerTabId:a.id,active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://leaf.example/',title:'Leaf',openerTabId:b.id,active:false})
+  const d=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://sibling.example/',title:'Sibling',openerTabId:a.id,active:false})
+  await f.settle();const query=f.api.tabs.query;f.api.tabs.query=async opts=>(await query(opts)).map(t=>[b.id,c.id,d.id].includes(t.id)?{...t,url:'about:blank'}:t)
+  s=await f.state(id);assert.equal(bookmarkSaveMode(s.tabs,s.root,{bookmarkIds:[inner.id]}).extend,true)
+  const result=await f.cmd(id,'saveSelection',{bookmarkIds:[inner.id],expectedTree:bookmarkSaveIntent(s.tabs,s.root,{bookmarkIds:[inner.id]})})
+  await f.settle();s=await f.state(id);assert.equal(result.saved,4);assert.equal(result.skippedBlank,0)
+  const preserved=s.root.children[0].children[0];assert.equal(preserved.id,inner.id);assert.equal(s.root.children.length,1);const branch=preserved.children[0]
+  assert.equal(branch.children[0].url,a.url);assert.deepEqual(branch.children[1].children.map(n=>n.url),[b.url,c.url]);assert.equal(branch.children[2].url,d.url)
+  assert.ok(s.tabs.every(t=>t.bookmarkId));assert.equal(projectTabs(s.tabs).children.size,0)
+  const report=JSON.parse((await f.cmd(id,'saveDiagnostics')).text);assert.equal(report.stage,'complete');assert.equal(report.counts.unresolved,0);assert.equal(report.rows.filter(r=>r.queryUrl==='blank'&&r.getUrl==='web').length,3)
+})
+test('save uses committed URLs rather than blank pending URLs, and recovers explicit pending and network-error destinations',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://child.example/path?x=1#frag',pendingUrl:'about:blank',openerTabId:a.id,active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'about:blank',pendingUrl:'https://pending.example/path',status:'loading',openerTabId:b.id,active:false})
+  const failed='https://failed.example/path?x=1#frag';const d=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'about:neterror?e=dnsNotFound&u='+encodeURIComponent(failed),title:'Failed page',openerTabId:b.id,active:false})
+  await f.settle();const result=await f.cmd(id,'saveSelection',{tabIds:[a.id]});await f.settle();const s=await f.state(id)
+  const branch=s.root.children[0].children[1];assert.deepEqual(branch.children.map(n=>n.url),[b.url,c.pendingUrl,failed]);assert.equal(result.saved,4);assert.equal(result.skippedBlank,0)
+  assert.ok(s.tabs.every(t=>t.bookmarkId));assert.equal(f.tabs.get(c.id).url,'about:blank');assert.equal(f.tabs.get(d.id).url,d.url)
+  const report=JSON.parse((await f.cmd(id,'saveDiagnostics')).text);assert.equal(report.stage,'complete');assert.ok(report.rows.some(r=>r.source==='pending'));assert.ok(report.rows.some(r=>r.source==='error-target'))
+  assert.ok(!JSON.stringify(report).includes('example'));assert.ok(!JSON.stringify(report).includes('Failed page'))
+})
+test('an unresolved URL-like title prevents partial saving and diagnostics contain no addresses or titles',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  await f.cmd(id,'saveTab',{tabId:a.id});await f.settle();const before=(await f.state(id)).root
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'about:blank',title:'private.example/path?token=SECRET',status:'complete',openerTabId:a.id,active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://actual.example/',openerTabId:a.id,active:false});await f.settle()
+  await assert.rejects(f.cmd(id,'saveSelection',{tabIds:[a.id]}),/no usable address from Firefox/);f.errors.length=0;await f.settle();let s=await f.state(id)
+  assert.deepEqual(s.root,before);assert.equal(s.tabs.find(t=>t.id===c.id).bookmarkId,null);assert.equal(s.transactions.length,0)
+  const text=(await f.cmd(id,'saveDiagnostics')).text,report=JSON.parse(text);assert.equal(report.stage,'address-unavailable');assert.equal(report.counts.unresolved,1);assert.ok(report.rows.some(r=>r.titleLooksLikeAddress&&r.target==='unresolved'));assert.ok(!/private\.example|actual\.example|SECRET/.test(text))
+  await f.api.tabs.update(b.id,{url:'https://resolved.example/',status:'complete'});await f.settle();await f.cmd(id,'saveSelection',{tabIds:[a.id]});await f.settle();s=await f.state(id);assert.ok(s.tabs.every(t=>t.bookmarkId));assert.equal(s.root.children[0].children.length,3)
+})
+test('missing URL is not considered blank even when no title is exposed',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:undefined,title:'',openerTabId:a.id,active:false});await f.settle()
+  await assert.rejects(f.cmd(id,'saveSelection',{tabIds:[a.id]}),/no usable address from Firefox/);f.errors.length=0;assert.equal((await f.state(id)).root.children.length,0)
+  const report=JSON.parse((await f.cmd(id,'saveDiagnostics')).text);assert.equal(report.counts.unresolved,1);assert.equal(report.rows.find(r=>r.target==='unresolved').getUrl,'missing')
 })

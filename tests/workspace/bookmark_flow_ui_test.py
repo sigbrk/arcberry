@@ -2,6 +2,7 @@
 This catches UI/controller contract errors that the dispatch-only UI tests cannot.
 """
 import os
+import json
 import re
 import hashlib
 import uuid
@@ -22,10 +23,13 @@ const state=()=>controller.command(win.id,'state');
 const a=(await state()).tabs[0];await controller.command(win.id,'renameTab',{tabId:a.id,title:'A'});
 const add=async(title,parent)=>{const tab=await api.tabs.create({windowId:win.id,cookieStoreId:'firefox-default',url:`https://${title.toLowerCase()}.example/`,title,openerTabId:parent,active:false});await controller.idle();return tab};
 const b=await add('B',a.id),c=await add('C',b.id),d=await add('D',c.id);
-window.harness={state,add,errors,ids:{a:a.id,b:b.id,c:c.id,d:d.id},
+window.harness={state,add,errors,clipboard:'',
+  addRaw:async(info,parent)=>{const tab=await api.tabs.create({windowId:win.id,cookieStoreId:'firefox-default',openerTabId:parent,active:false,...info});await controller.idle();return tab},
+  staleQuery:ids=>{const query=api.tabs.query;api.tabs.query=async opts=>(await query(opts)).map(t=>ids.includes(t.id)?{...t,url:'about:blank'}:t)},ids:{a:a.id,b:b.id,c:c.id,d:d.id},
   command:async(action,arg)=>controller.command(win.id,action,arg),
   shortcut:async tid=>{await api.tabs.update(tid,{active:true});await controller.idle();api.commands.onCommand.emit('workspace_save_active_tab',await api.tabs.get(tid));await controller.idle()},
   tree:async()=>{const s=await state();return (await api.bookmarks.getSubTree(s.root.id))[0]}};
+Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{harness.clipboard=text}}});
 })()
 '''
 
@@ -88,6 +92,38 @@ with sync_playwright() as p:
     bm(ids['d']).wait_for()
     assert shape(page.evaluate('harness.tree()'))==shape(after)
     print('PASS: nested live bookmark keyboard unpin and undo through actual controller and rendered sidebar')
+    # Repair the existing C folder via its own menu, with Firefox's bulk
+    # tab snapshot lagging behind the address of the newly navigated children.
+    f=page.evaluate("harness.add('F',harness.ids.c)")
+    g=page.evaluate("parent=>harness.add('G',parent)",f['id'])
+    page.evaluate('ids=>harness.staleQuery(ids)',[f['id'],g['id']])
+    row(g['id']).wait_for()
+    folder=after['children'][0]['children'][1]['children'][1]
+    page.locator(f'[data-bookmark-id="{folder["id"]}"]').locator('.ws-main').click(button='right')
+    page.get_by_role('menuitem',name='Save child tabs',exact=True).click()
+    bm(g['id']).wait_for()
+    repaired=page.evaluate('harness.tree()')
+    saved=repaired['children'][0]['children'][1]['children'][1]
+    assert saved['id']==folder['id']
+    assert ('F',[('F','https://f.example/'),('G','https://g.example/')]) in [shape(n) for n in saved['children']],shape(saved)
+    print('PASS: nested folder repair saves stale-query descendants as native folders')
+    # A page-looking title on a blank tab must not silently disappear or
+    # be turned into a guessed bookmark. The diagnostic contains no titles.
+    h=page.evaluate("harness.addRaw({url:'about:blank',title:'private.example/path?token=SECRET'},harness.ids.c)")
+    row(h['id']).wait_for()
+    page.locator(f'[data-bookmark-id="{folder["id"]}"]').locator('.ws-main').click(button='right')
+    page.get_by_role('menuitem',name='Save child tabs',exact=True).click()
+    page.locator('.ws-error').filter(has_text='no usable address').wait_for()
+    assert shape(page.evaluate('harness.tree()'))==shape(repaired)
+    assert bm(h['id']).count()==0
+    page.get_by_role('button',name='Copy privacy-safe save diagnostics').click()
+    page.wait_for_function('harness.clipboard.length>0')
+    raw=page.evaluate('harness.clipboard')
+    report=json.loads(raw)
+    assert report['stage']=='address-unavailable',report
+    assert report['counts']['unresolved']==1
+    assert 'private.example' not in raw and 'SECRET' not in raw
+    print('PASS: unresolved descendant leaves bookmark tree unchanged and copies redacted diagnostics')
     assert not errors,errors
-    assert not page.evaluate('harness.errors'),page.evaluate('harness.errors')
+    warnings=page.evaluate('harness.errors'); assert len(warnings)==1 and 'no usable address' in warnings[0],warnings
     browser.close()

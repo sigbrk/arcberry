@@ -1,7 +1,7 @@
 import { backupPaths, dayNumber, weekNumber, writeBackup } from './auto-backup.mjs'
 import { BACKUP_FORMAT, portableTree, sealBackup, verifyBackup, verifyImportedTree } from './backup.mjs'
 import { DEFAULT_CONTAINER, WINDOW_KEY, TAB_KEY, TREE_KEY, STORAGE_KEY, isBlank, isManagedWindow,
-  flattenBookmarks, validBinding, collapsedClosures, matchingTab, canAutoReopen, untitledWorkspaceNumber, domainOf, markdownLinks, inSplitView, isManagementPage, matchesIdentity, faviconOrigin, normalizeAppearance, parseLinkImport, tabDescendants, bookmarkSaveMode, bookmarkSaveIntent } from './core.mjs'
+  flattenBookmarks, validBinding, collapsedClosures, matchingTab, canAutoReopen, untitledWorkspaceNumber, domainOf, markdownLinks, inSplitView, isManagementPage, matchesIdentity, faviconOrigin, normalizeAppearance, parseLinkImport, tabDescendants, bookmarkSaveMode, bookmarkSaveIntent, bookmarkTarget, bookmarkUrlKind, titleLooksLikeAddress } from './core.mjs'
 
 // A single background writer serializes events and commands across all windows.
 export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(), warn = console.warn } = {}) {
@@ -11,7 +11,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   // Persist only bookmark-ID-based recovery records; native tab IDs are session-local.
   const TITLE_KEY = 'arcbery.customTitle.v1', TREE_ID_KEY = 'arcbery.treeIdentity.v1'
   const undoLog = [], internalTabs = new Set(), routeCandidates = new Set()
-  const recent = new Map()
+  const recent = new Map(), saveDiagnostics = new Map()
   const faviconStorageKey='arcbery.favicons.v1'
   const faviconCache=new Map(), liveIcons=new Map();let faviconDirty=false,faviconRevision=0
   const inlineIcon=url=>typeof url==='string' && /^data:image\/[a-z0-9.+-]+[;,]/i.test(url) && url.length<=8*1024
@@ -28,7 +28,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   }
   async function persistIcons(){if(faviconDirty){await api.storage.local.set({[faviconStorageKey]:[...faviconCache]});faviconDirty=false}}
   function getIcon(tab){
-    observeIcon(tab);const seen=liveIcons.get(tab.id),native=tab.favIconUrl||(seen?.url===tab.url?seen.value:null),cached=faviconCache.get(iconKey(tab.cookieStoreId,tab.url))
+    observeIcon(tab);const seen=liveIcons.get(tab.id),native=tab.favIconUrl||(seen&&seen.url===tab.url?seen.value:null),cached=faviconCache.get(iconKey(tab.cookieStoreId,tab.url))
     // Do not turn scrolling through unloaded placeholders into icon network requests.
     return tab.discarded&&!inlineIcon(native)?cached:native||cached
   }
@@ -425,6 +425,9 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   }
   async function saveTabs(id, ws, tabIds, parentId, folderName, bookmarkIds = [], expectedTree = null) {
     trees.delete(ws.id)
+    const diagnostics = {version:api.runtime.getManifest?.().version??'0.25.0',stage:'preflight',explicitTabCount:tabIds.length,explicitBookmarkCount:bookmarkIds.length,rows:[]}
+    saveDiagnostics.set(id,diagnostics)
+    if(api.runtime.getBrowserInfo) { try{diagnostics.firefox=(await api.runtime.getBrowserInfo()).version}catch{} }
     const tabs = await tabsFor(id, ws), ids = new Set(tabIds)
     let writesStarted=false
     try {
@@ -447,10 +450,40 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const included = tabDescendants(tabs,seeds)
     const selected = tabs.filter(t=>included.has(t.id))
     const anchors = new Set(selected.filter(t=>insideFolder.has(t.bookmarkId)).map(t=>t.id))
-    const blank=t=>!t.bookmarkId&&emptyUrl(t.pendingUrl||t.url)
-    if (selected.some(t=>!blank(t)&&!matchesIdentity(t,ws.containerId,nodes.get(t.bookmarkId)?.url??t.url))) throw Error('Selected tabs use another identity. Repair the workspace identity first.')
-    if(selected.some(t=>!t.bookmarkId&&emptyUrl(t.url)&&(t.loading||t.pendingUrl&&!emptyUrl(t.pendingUrl))))throw Error('A selected tab is still navigating. Try saving after it loads.')
-    if(!roots.length&&selected.every(blank))throw Error('No pages to save. Blank tabs stay open.')
+    // Read each selected tab again at the moment of the operation. The
+    // sidebar snapshot and Firefox's bulk query may be behind navigation.
+    // Never treat an absent address as a blank page or invent one from a title.
+    diagnostics.stage='resolve'; diagnostics.selectedCount=selected.length
+    const ordinal=new Map(selected.map((t,i)=>[t.id,i+1])), targets=new Map()
+    for(const t of selected){
+      const native=await api.tabs.get(t.id).catch(()=>null)
+      if(!native||native.windowId!==id){diagnostics.stage='tab-changed';throw Error('A selected tab moved or closed. Retry the save. Nothing changed.')}
+      const actualBinding=validBinding(ws,native,await bindingOf(t.id),nodes)
+      if(actualBinding!==t.bookmarkId){diagnostics.stage='binding-changed';throw Error('A selected bookmark changed. Retry the save. Nothing changed.')}
+      // Save existing bookmarks by their original native bookmark IDs, even
+      // when their attached page is blank or is failing to navigate.
+      const target=t.bookmarkId?{kind:'page',url:nodes.get(t.bookmarkId).url,source:'bookmark'}:bookmarkTarget(native,setupUrl)
+      targets.set(t.id,target)
+      if(diagnostics.rows.length<250)diagnostics.rows.push({row:ordinal.get(t.id),parent:ordinal.get(t.parentId)??null,explicit:ids.has(t.id),attached:!!t.bookmarkId,queryUrl:bookmarkUrlKind(t.url,setupUrl),getUrl:bookmarkUrlKind(native.url,setupUrl),pending:bookmarkUrlKind(native.pendingUrl,setupUrl),loading:native.status==='loading',discarded:!!native.discarded,titleLooksLikeAddress:titleLooksLikeAddress(native.title),identityMatches:matchesIdentity(native,ws.containerId),target:target.kind,source:target.source??target.reason??null})
+      t.cookieStoreId=native.cookieStoreId
+      // Only the local save plan is updated, not Firefox's tab URL.
+      if(target.kind==='page'&&!t.bookmarkId)t.url=target.url
+      if(!t.customTitle&&native.title)t.title=native.title
+    }
+    diagnostics.counts={pages:selected.filter(t=>targets.get(t.id).kind==='page').length,blank:selected.filter(t=>targets.get(t.id).kind==='blank').length,unresolved:selected.filter(t=>targets.get(t.id).kind==='unresolved').length}
+    if(diagnostics.counts.unresolved){
+      diagnostics.stage='address-unavailable'
+      if(selected.some(t=>targets.get(t.id).reason==='loading'))throw Error('A selected tab is still navigating and has no usable address. Nothing changed. Retry after navigation, or copy save diagnostics.')
+      throw Error(`${diagnostics.counts.unresolved} selected tab(s) have no usable address from Firefox. Nothing changed. Open the affected pages and retry, or copy save diagnostics.`)
+    }
+    const blank=t=>targets.get(t.id)?.kind==='blank'
+    if (selected.some(t=>!blank(t)&&!matchesIdentity(t,ws.containerId,nodes.get(t.bookmarkId)?.url??t.url))){diagnostics.stage='identity-mismatch';throw Error('Selected tabs use another identity. Repair the workspace identity first.')}
+    if(!roots.length&&selected.every(blank)){diagnostics.stage='only-blank';throw Error('No pages to save. Blank tabs stay open.')}
+    // A folder-level repair must retain its existing native location; it is
+    // not a request to move the folder to the workspace root.
+    const repairFolder = title===null && parentId==null && roots.length===1 && !roots[0].url && !ids.size
+    if(title===null&&parentId==null&&(repairFolder||!roots.length&&ids.size===1&&explicitlySelected[0]?.bookmarkId)&&selected.every(t=>t.bookmarkId||blank(t))){diagnostics.stage='no-new-pages';throw Error('No new pages to save. Blank tabs stay open.')}
+    diagnostics.stage='plan'
     const byId = new Map(selected.map(t=>[t.id,t])), children = new Map(), treeRoots = []
     for (const t of selected) {
       if (anchors.has(t.id)||!byId.has(t.parentId)) treeRoots.push(t)
@@ -474,12 +507,13 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     }
     const undo=[],moves=[],added=[],bindings=new Map(),expectedParents=new Map(),bindingChanges=[],branchFolders=new Map()
     const expandedFolders=new Set()
-    const create=async options=>{writesStarted=true;const n=await api.bookmarks.create(options);undo.push(()=>api.bookmarks.remove(n.id));added.push({id:n.id,parentId:options.parentId,title:n.title,url:n.url});expectedParents.set(n.id,options.parentId);return n}
+    const create=async options=>{writesStarted=true;const n=await api.bookmarks.create(options);undo.push(()=>api.bookmarks.remove(n.id));added.push({id:n.id,parentId:options.parentId,title:n.title,url:n.url});expectedParents.set(n.id,options.parentId);if(options.url&&!n.url)throw Error('Firefox did not create the page bookmark.');return n}
     const move=async (n,dest)=>{if(n.parentId===dest)return;writesStarted=true;const previous={parentId:n.parentId,...(Number.isInteger(n.index)?{index:n.index}:{})};undo.push(()=>api.bookmarks.move(n.id,previous));moves.push({id:n.id,previous,afterParent:dest});await api.bookmarks.move(n.id,{parentId:dest});if((await api.bookmarks.get(n.id))[0]?.parentId!==dest)throw Error('Firefox did not move the bookmark.');expectedParents.set(n.id,dest)}
     let dest=parent
     try {
+      diagnostics.stage='write'
       if(title!==null)dest=await create({parentId:parent.id,title})
-      for(const node of roots)if(!node.url||!seenBookmarks.has(node.id))await move(node,dest.id)
+      for(const node of roots)if(!repairFolder&&(!node.url||!seenBookmarks.has(node.id)))await move(node,dest.id)
       // Explicit destination or multi-root grouping controls location. A
       // single previously saved branch stays where it is when adding children.
       const extending=title===null&&parentId==null&&treeRoots.length===1&&!!treeRoots[0].bookmarkId
@@ -497,6 +531,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       for(const t of treeRoots)await writeNativeTabBranch(t,dest.id,plan)
       // Verify the actual native hierarchy, not merely the presence of tabs
       // under the outer folder. A live tree must survive closing every tab.
+      diagnostics.stage='verify'
       const actual=flattenBookmarks((await api.bookmarks.getSubTree(dest.id))[0])
       if([...branch.keys()].some(bid=>!actual.has(bid)))throw Error('Not all selected bookmarks reached the folder.')
       for(const t of selected.filter(t=>!blank(t))){const binding=await bindingOf(t.id);if(binding?.workspaceId!==ws.id||binding.bookmarkId!==bindings.get(t.id)||!actual.get(binding.bookmarkId)?.url)throw Error('Not all selected tabs reached the folder.')}
@@ -518,7 +553,8 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
           if(!live||validBinding(ws,live,await bindingOf(t.id),actual)!==bid)throw Error('A live bookmark could not be attached. Retry saving the branch.')
         }
       }
-    } catch(err) {await rollbackChanges(undo);throw err}
+    } catch(err) {diagnostics.failureStage=diagnostics.stage;diagnostics.stage='rolled-back';await rollbackChanges(undo);throw err}
+    diagnostics.stage='complete';diagnostics.saved=bindings.size;diagnostics.nativeFolders=branchFolders.size
     ws.bookmarksVisible=true;ws.fresh=false
     ws.expanded=[...new Set([...ws.expanded,dest.id,parent.id,...expandedFolders,...added.filter(n=>!n.url).map(n=>n.id)])]
     trees.delete(ws.id)
@@ -1622,6 +1658,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       return tab
     }
     switch (action) {
+      case 'saveDiagnostics': {const report=saveDiagnostics.get(id);if(!report)throw Error('No save attempt in this window yet.');return {text:JSON.stringify(report,null,2)}}
       case 'exportBackup': return exportBackup()
       case 'autoBackupPolicy': {const before=registry.autoBackup?.enabled!==false;registry.autoBackup={...(registry.autoBackup??{}),enabled:arg.enabled===true};rememberEdit(ws,{edit:'autoBackupEnabled',before,after:registry.autoBackup.enabled});await save();notifyRegistry();return true}
       case 'autoBackupNow': return automaticBackup('scheduled',true)
@@ -1832,7 +1869,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     })
     api.windows.onFocusChanged.addListener(id => { if (windows.has(id)) lastFocused = id })
     api.windows.onRemoved.addListener(id => { void enqueue(async () => {
-      const ws = current(id); windows.delete(id); treeOverrides.delete(id); tabRevisions.delete(id); recent.delete(id)
+      const ws = current(id); windows.delete(id); treeOverrides.delete(id); tabRevisions.delete(id); recent.delete(id); saveDiagnostics.delete(id)
       if (ws) {
         ws.status = [...windows.values()].includes(ws.id) ? 'open' : 'closed'
         try { await cleanupEmptyClosed(ws) } catch (err) { warn(err) }

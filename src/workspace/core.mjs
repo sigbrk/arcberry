@@ -10,6 +10,42 @@ export const untitledWorkspaceNumber = name => {
   return Number.isSafeInteger(number) ? number : 0
 }
 export const isBlank = url => ['about:blank', 'about:newtab', 'about:home', ''].includes(url ?? '')
+// Bookmark targets are not the same as "empty workspace" detection. A
+// missing API field is not evidence that a page is blank. Never derive an
+// address from a title, and never prefer a blank pending navigation over a
+// real committed URL. Firefox error pages can carry the actual target URL.
+export function bookmarkUrlKind(value, setupUrl) {
+  if (typeof value !== 'string' || !value.trim()) return 'missing'
+  if (isBlank(value) || value === setupUrl) return 'blank'
+  if (/^about:(?:neterror|certerror|blocked|httpsonlyerror)(?:[?#]|$)/i.test(value)) return 'error-page'
+  try {
+    const u = new URL(value)
+    if (['http:', 'https:'].includes(u.protocol)) return u.hostname ? 'web' : 'invalid'
+    return 'other'
+  } catch { return 'invalid' }
+}
+export function titleLooksLikeAddress(title) {
+  return typeof title === 'string' && /^(?:https?:\/\/|(?:[a-z0-9-]+\.)+[a-z0-9-]+(?:[/:?#]|$))/i.test(title.trim())
+}
+export function bookmarkTarget(tab, setupUrl) {
+  const current = bookmarkUrlKind(tab.url, setupUrl)
+  const pending = bookmarkUrlKind(tab.pendingUrl, setupUrl)
+  if (current === 'web' || current === 'other') return { kind:'page', url:tab.url, source:'current' }
+  if (current === 'error-page') {
+    // Only extract the explicit target field from recognized Firefox error
+    // pages. Do not use an arbitrary URL query parameter on ordinary sites.
+    const params = new URL(tab.url).searchParams
+    const url = params.get('u') || params.get('url')
+    if (bookmarkUrlKind(url, setupUrl) === 'web') return { kind:'page', url, source:'error-target' }
+  }
+  if (pending === 'web' || pending === 'other') return { kind:'page', url:tab.pendingUrl, source:'pending' }
+  const loading = tab.status === 'loading' || tab.loading === true
+  const nativeTitle = String(tab.nativeTitle ?? tab.title ?? '').trim()
+  const suspiciousBlank = tab.url === 'about:blank' && nativeTitle && !/^(?:about:blank|new tab|blank page)$/i.test(nativeTitle)
+  const uncertain = loading || tab.discarded || suspiciousBlank || titleLooksLikeAddress(nativeTitle) || (pending !== 'missing' && pending !== 'blank')
+  if (current === 'blank' && !uncertain) return { kind:'blank' }
+  return { kind:'unresolved', reason:loading ? 'loading' : current === 'error-page' ? 'error-target-missing' : 'address-unavailable' }
+}
 export const isManagedWindow = win => win?.type === 'normal' && !win.incognito && Number.isInteger(win.id)
 export function flattenBookmarks(root) {
   const nodes = new Map()
@@ -168,8 +204,8 @@ export function bookmarkSaveMode(tabs, root, {tabIds=[],bookmarkIds=[]}={}) {
   // A saved leaf has no Save action. A live saved parent may have acquired
   // ordinary descendants since it was pinned. Only offer to save those
   // descendants, never a redundant generic pin command for the parent.
-  const extend=roots===1&&!hasNew&&!bookmarkIds.length&&tabIds.length>0&&
-    bookmarkSaveIntent(tabs,root,{tabIds,bookmarkIds}).some(t=>!t.bookmarkId&&!isBlank(byTab.get(t.id)?.url))
+  const extend=roots===1&&!hasNew&&
+    bookmarkSaveIntent(tabs,root,{tabIds,bookmarkIds}).some(t=>!t.bookmarkId&&bookmarkTarget(byTab.get(t.id)).kind!=='blank')
   return {mode:roots>1?'group':roots===1&&(hasNew||extend)?'direct':'none',hasNew,roots,extend}
 
 }

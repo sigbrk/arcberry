@@ -161,6 +161,14 @@ function init() {
     // Keep the form alive when focus moves from the input to its Save button.
     form.addEventListener('submit',async e=>{e.preventDefault();const name=input.value.trim();if(!name){input.focus();return}submit.disabled=true;const ok=await run('saveSelection',{...args,name});if(ok)clearSelection();cancel()})
   }
+  async function copySaveDiagnostics() {
+    try {
+      const result=await msg('saveDiagnostics')
+      if(result?.error)throw Error(result.error)
+      await navigator.clipboard.writeText(result.text)
+      report('Save diagnostics copied.');lastKey='';schedule()
+    }catch(err){error=String(err.message??err);lastKey='';schedule()}
+  }
   async function copyMarkdown(arg) {
     error='';status=''
     try {
@@ -253,6 +261,8 @@ function init() {
     selectForContext(bookmarkKey(b.id))
     if(selected.size>1){contextMenu(e,selectionMenu());return}
     const items=[]
+    // Repair live descendants of a saved folder without moving that folder.
+    if(!b.url&&bookmarkSaveMode(state.tabs,state.root,{bookmarkIds:[b.id]}).extend)items.push(['Save child tabs',()=>groupSelected({tabIds:[],bookmarkIds:[b.id]})])
     items.push(...bookmarkActions(b))
     if(!b.url)items.push(['Folder color…',()=>contextMenu(e,folderColors.map(([label,color])=>[label,()=>run('folderColor',{folderId:b.id,color})]))],['Create nested folder…',()=>folderForm(b.id)],['Import links…',()=>openBulk(b.id)],['Unload folder tabs',async()=>{try{const r=await msg('unloadFolder',{folderId:b.id});if(r?.error)throw Error(r.error);report(`Unloaded ${r.unloaded} tabs · ${r.remaining} retained${Object.keys(r.reasons??{}).length?' ('+Object.entries(r.reasons).map(([reason,n])=>`${n} ${reason}`).join(', ')+')':''}.`);lastKey='';schedule()}catch(err){error=String(err.message??err);lastKey='';schedule()}}],['Turn into new workspace',()=>offerTransfer({folderId:b.id,newOnly:true})],['Move folder to workspace…',()=>offerTransfer({folderId:b.id})],['Copy folder links as Markdown',()=>copyMarkdown({bookmarkId:b.id})],['Delete folder',()=>deleteFolder(b.id)])
     else items.push(['Move bookmark to workspace…',()=>offerTransfer({bookmarkId:b.id})],['Copy link as Markdown',()=>copyMarkdown({bookmarkId:b.id})],['Delete bookmark',()=>run('deleteBookmark',{bookmarkId:b.id})])
@@ -354,6 +364,7 @@ function init() {
       ['Delete workspace permanently…',()=>{deleteTarget=ws.id;render()}],
       ...(state.undoAvailable?[['Forget last undo action',()=>run('dismissUndo')]]:[]),
       ...(classic?[['Switch to classic Sidebery',switchClassic]]:[]),
+      ['Copy save diagnostics',()=>copySaveDiagnostics()],
       ['Appearance…',()=>{appearanceOpen=true;appearanceDraft=normalizeAppearance(state.appearance);appearanceDraft.folderColor=displayFolderColor(appearanceDraft.folderColor);render()}],
       ['Backup / import…',()=>{backupOpen=!backupOpen;render()}],
       ['Loaded-tab budget…',()=>footerSubmenu([0,30,50,100,150,200,300,500].map(cap=>[`${(state.loadedBudget??150)===cap?'✓ ':''}${cap?`${cap} loaded tabs`:'Unlimited'}`,()=>run('loadedBudget',{cap})]))],
@@ -465,7 +476,7 @@ function init() {
       }
     }
     if(ws.restoreNotice){footer.append(btn('⚠',`Some pages were not reopened. ${ws.restoreNotice} Click to dismiss.`,()=>run('dismissRestoreNotice'),'ws-identity-mismatch ws-restore-notice'))}
-    if (error) contents.push(h('p', 'ws-error', error))
+    if (error) {const notice=h('p','ws-error',error);if(/save diagnostics|No (new )?pages to save|tab tree changed|bookmark hierarchy|descendant is outside|live bookmark could not be attached/i.test(error))notice.append(' ',btn('Copy diagnostics','Copy privacy-safe save diagnostics',copySaveDiagnostics));contents.push(notice)}
     if(status&&!status.startsWith('Folder deleted.')) contents.push(h('p','ws-note',status))
     const doomed = deleteTarget === ws.id ? ws : workspaces.find(w=>w.id===deleteTarget)
     if (doomed) {
