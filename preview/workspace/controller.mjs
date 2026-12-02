@@ -493,7 +493,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   }
   async function saveTabs(id, ws, tabIds, parentId, folderName, bookmarkIds = [], expectedTree = null, source = null, placement = null) {
     trees.delete(ws.id)
-    const diagnostics = {version:api.runtime.getManifest?.().version??'0.31.0',stage:'preflight',source:['sidebar-menu','sidebar-drop','shortcut'].includes(source)?source:'command',explicitTabCount:tabIds.length,explicitBookmarkCount:bookmarkIds.length,rows:[]}
+    const diagnostics = {version:api.runtime.getManifest?.().version??'0.32.0',stage:'preflight',source:['sidebar-menu','sidebar-drop','shortcut'].includes(source)?source:'command',explicitTabCount:tabIds.length,explicitBookmarkCount:bookmarkIds.length,rows:[]}
     saveDiagnostics.set(id,diagnostics)
     if(api.runtime.getBrowserInfo) { try{diagnostics.firefox=(await api.runtime.getBrowserInfo()).version}catch{} }
     const tabs = await tabsFor(id, ws), ids = new Set(tabIds)
@@ -1851,7 +1851,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       case 'navigationDiagnostics': return navigationReport(id)
       case 'navigationSafeMode': {registry.navigationSafeMode=arg.enabled===true;if(safeMode())routeCandidates.clear();await save();notifyRegistry();return true}
       case 'saveDiagnostics': {
-        const report=saveDiagnostics.get(id)??{version:api.runtime.getManifest?.().version??'0.31.0',stage:'no-save-command'}
+        const report=saveDiagnostics.get(id)??{version:api.runtime.getManifest?.().version??'0.32.0',stage:'no-save-command'}
         const active=(await tabsFor(id,ws)).find(t=>t.active), nodes=(await treeFor(ws)).nodes
         const activeTab=active?{url:bookmarkUrlKind(active.url,setupUrl),nativePinned:!!active.pinned,attached:!!active.bookmarkId,savedUrl:bookmarkUrlKind(nodes.get(active.bookmarkId)?.url,setupUrl)}:null
         return {text:JSON.stringify({...report,activeTab},null,2)}
@@ -2031,7 +2031,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
             const child=byId.get(tid);if(child?.bookmarkId)continue
             const live=await tabInWindow(tid)
             if(bookmarkTarget(child,setupUrl).kind==='restricted'||bookmarkTarget(live,setupUrl).kind==='restricted'){
-              saveDiagnostics.set(id,{version:api.runtime.getManifest?.().version??'0.31.0',source:'sidebar-drop',stage:'restricted-tree-move',queryUrl:bookmarkUrlKind(child.url,setupUrl),getUrl:bookmarkUrlKind(live.url,setupUrl)})
+              saveDiagnostics.set(id,{version:api.runtime.getManifest?.().version??'0.32.0',source:'sidebar-drop',stage:'restricted-tree-move',queryUrl:bookmarkUrlKind(child.url,setupUrl),getUrl:bookmarkUrlKind(live.url,setupUrl)})
               throw Error('Cannot move this Firefox or non-web page into bookmarks. Only HTTP(S) pages can be saved.')
             }
           }

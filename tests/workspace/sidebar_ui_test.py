@@ -179,8 +179,11 @@ with sync_playwright() as p:
     page.mouse.move(0, 0)
     ordinary = page.locator('[data-tab-id="1"]')
     close = ordinary.locator('.ws-tab-close')
-    assert close.evaluate('(e)=>getComputedStyle(e).opacity') == '0'
-    assert close.evaluate('(e)=>getComputedStyle(e).pointerEvents') == 'none'
+    assert close.evaluate('(e)=>getComputedStyle(e).opacity') == '1'
+    assert close.evaluate('(e)=>getComputedStyle(e).pointerEvents') == 'auto'
+    inactive_close = page.locator('[data-tab-id="6"] .ws-tab-close')
+    assert inactive_close.evaluate('(e)=>getComputedStyle(e).opacity') == '0'
+    assert inactive_close.evaluate('(e)=>getComputedStyle(e).pointerEvents') == 'none'
     original_width = ordinary.locator('.ws-main').bounding_box()['width']
     ordinary.hover()
     assert close.evaluate('(e)=>getComputedStyle(e).opacity') == '1'
@@ -194,19 +197,47 @@ with sync_playwright() as p:
     live.locator('.ws-tab-close').click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='closeTab'&&c.arg.tabId===3)")
     assert page.locator('[data-bookmark-id="b3"] .ws-tab-close').count() == 1
-    print('PASS: hover-only close buttons on ordinary and live bookmark tabs, no row reflow')
+    print('PASS: visible active close button, hover-only inactive close buttons, no row reflow')
     page.locator('.ws-bookmark .ws-main').filter(has_text='Docs').click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='activate')")
     assert page.evaluate('harness.calls.at(-1).arg') == {'tabId':3,'bookmarkId':'b2'}
     assert not page.evaluate("harness.calls.some(c=>c.workspaceAction==='openBookmark')")
     page.wait_for_function("document.querySelector('[data-tab-id=\"3\"]')?.classList.contains('ws-active')")
     print('PASS: live bookmark activation')
+    # The exact same native-style pill applies to a clicked (also selected)
+    # live bookmark, ordinary tab, and the active bookmark in the collapsed tray.
+    active_row = page.locator('[data-tab-id="3"].ws-active')
+    def pill_style(row):
+        return row.evaluate('e=>{const s=getComputedStyle(e);return [s.backgroundColor,s.outlineColor,s.outlineWidth,s.borderRadius,s.boxShadow,s.color]}')
+    page.mouse.move(0, 0)
+    page.emulate_media(color_scheme='dark')
+    dark = pill_style(active_row)
+    assert dark[:5] == ['rgb(61, 30, 123)', 'rgb(164, 123, 235)', '1px', '999px', 'none'], dark
+    page.emulate_media(color_scheme='light')
+    light = pill_style(active_row)
+    assert light[:5] == ['rgb(237, 229, 255)', 'rgb(120, 80, 196)', '1px', '999px', 'none'], light
+    active_row.locator('.ws-main').hover()
+    assert active_row.locator('.ws-main').evaluate('e=>getComputedStyle(e).backgroundColor') == 'rgba(0, 0, 0, 0)'
+    assert pill_style(active_row) == light
+    assert active_row.locator('.ws-tab-close').evaluate('e=>getComputedStyle(e).opacity') == '1'
+    page.locator('[data-tab-id="6"] .ws-main').click(modifiers=['Control'])
+    assert pill_style(active_row)[4] != 'none'
+    assert page.locator('[data-tab-id="6"].ws-selected:not(.ws-active)').count() == 1
+    page.locator('[data-tab-id="6"] .ws-main').click(modifiers=['Control'])
+    assert pill_style(active_row) == light
+    active_row.evaluate('e=>e.classList.add("ws-drop-inside")')
+    assert pill_style(active_row)[0] == 'rgb(205, 221, 248)'
+    active_row.evaluate('e=>e.classList.remove("ws-drop-inside")')
+    assert pill_style(active_row) == light
+    page.mouse.move(0, 0)
+    print('PASS: light/dark active pills, hover, multiselection and drop-target precedence')
     page.evaluate('harness.toggle()')
     page.locator('#workspace-shell.ws-shelf-collapsed').wait_for()
     assert page.locator('.ws-search,.ws-bookmarks,.ws-divider,.ws-section-head').count() == 0
     assert page.locator('#workspace-shell > *').count() == 2
     assert page.locator('#workspace-tabs [data-tab-id]').first.get_attribute('data-tab-id') == '3'
     assert page.locator('#workspace-tabs [data-tab-id="2"]').count() == 1
+    assert pill_style(page.locator('#workspace-tabs [data-tab-id="3"]')) == light
     print('PASS: collapsed layout retains tabs and identity only')
     page.locator('.ws-identity').click(button='right')
     page.get_by_role('menuitem',name='Show bookmarks').click()

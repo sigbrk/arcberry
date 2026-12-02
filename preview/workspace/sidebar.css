@@ -199,3 +199,33 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 
 /* A hollow marker distinguishes a temporary child from a saved live bookmark. */
 .ws-temporary-status { position:absolute; left:-2px; bottom:-1px; width:7px; height:7px; border-radius:50%; background:light-dark(#f3f4f6,#202226); border:1px solid light-dark(#626d7b,#aeb6c2); }
+
+/* Firefox Nova-inspired current tab. Use a separate palette from selection:
+ * a normal click also selects the row, but only the current tab gets a pill.
+ * An inset outline preserves the exact height/width used by virtualization. */
+#workspace-shell {
+  --ws-current-fill: light-dark(#ede5ff,#3d1e7b);
+  --ws-current-stroke: light-dark(#7850c4,#a47beb);
+  --ws-current-text: light-dark(#321568,#ecdeff);
+}
+#workspace-shell .ws-line.ws-active:not(.ws-drop-inside) {
+  background: var(--ws-current-fill);
+  color: var(--ws-current-text);
+  border-radius: 999px;
+  outline: 1px solid var(--ws-current-stroke);
+  outline-offset: -1px;
+  box-shadow: none;
+}
+/* Keep a separate selection marker only for genuine multi-selection. The
+ * footer count includes selected rows outside the virtualized viewport. */
+#workspace-shell:has(.ws-selection-count:not([hidden])) .ws-line.ws-active.ws-selected:not(.ws-drop-inside) {
+  box-shadow: inset 3px 0 #719be9;
+}
+/* Do not paint a second hover rectangle over the active tab's pill. */
+#workspace-shell .ws-line.ws-active:not(.ws-drop-inside) .ws-main:hover { background: transparent; }
+#workspace-shell .ws-line.ws-active .ws-tab-close { color: inherit; opacity: 1; pointer-events: auto; }
+@media (forced-colors: active) {
+  #workspace-shell .ws-line.ws-active:not(.ws-drop-inside) {
+    outline-color: Highlight;
+  }
+}

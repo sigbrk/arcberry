@@ -441,7 +441,7 @@ function init() {
       [ws.bookmarksVisible?'Hide bookmarks':'Show bookmarks',()=>run('toggle')]]
     const manage = e=>contextMenu(e,actions(),{bottom:true})
     const savedCount=[...flattenBookmarks(root).values()].filter(n=>n.url).length
-    identity.title = `Arcbery ${browser.runtime.getManifest?.().version??'0.31.0'}\nChange identity · Right-click for workspace actions\n${tabs.filter(t=>!t.discarded).length} loaded / ${tabs.length} tabs · ${savedCount} bookmarks · ${tabs.filter(t=>t.protected).length} protected`;
+    identity.title = `Arcbery ${browser.runtime.getManifest?.().version??'0.32.0'}\nChange identity · Right-click for workspace actions\n${tabs.filter(t=>!t.discarded).length} loaded / ${tabs.length} tabs · ${savedCount} bookmarks · ${tabs.filter(t=>t.protected).length} protected`;
      identity.addEventListener('contextmenu',manage); footer.append(identity)
     footer.append(btn('', 'Selected items',e=>contextMenu(e,[...selectionMenu(),['Clear selection',clearSelection]]),'ws-selection-count'))
     if(state.navigationSafeMode)footer.append(btn('Paused','Automatic tab actions paused — resume',()=>run('navigationSafeMode',{enabled:false}),'ws-recovery'))
