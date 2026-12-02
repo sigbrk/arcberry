@@ -9,7 +9,7 @@ export const untitledWorkspaceNumber = name => {
   const number = match ? Number(match[1]) : 0
   return Number.isSafeInteger(number) ? number : 0
 }
-export const isBlank = url => ['about:blank', 'about:newtab', 'about:home', ''].includes(url ?? '')
+export const isBlank = url => url == null || url === '' || /^about:(?:blank|newtab|home)(?:[?#]|$)/i.test(url)
 // Bookmark targets are not the same as "empty workspace" detection. A
 // missing API field is not evidence that a page is blank. Never derive an
 // address from a title, and never prefer a blank pending navigation over a
@@ -175,10 +175,27 @@ export const displayFolderColor = color => legacyFolderColors[color?.toLowerCase
 // Native folders cover attached tabs as well as unopened bookmarks.
 // Snapshot the exact live forest that the sidebar is about to save. Includes
 // folded descendants and the live attachments of selected native folders.
+// A direct pin of an ordinary child already displayed under a live bookmark
+// should attach it to that bookmark's branch, not move it to the shelf root.
+// Include only the path to the nearest saved ancestor, not unrelated siblings.
+export function bookmarkAttachmentPath(tabs, {tabIds=[],bookmarkIds=[]}={}) {
+  const ids=[...new Set(tabIds)]
+  if(ids.length!==1||bookmarkIds.length)return []
+  const byId=new Map(tabs.map(t=>[t.id,t])),selected=byId.get(ids[0])
+  if(!selected||selected.bookmarkId)return []
+  const seen=new Set(ids),path=[];let p=byId.get(selected.parentId)
+  while(p&&!seen.has(p.id)){
+    path.push(p.id);seen.add(p.id)
+    if(p.bookmarkId)return path
+    p=byId.get(p.parentId)
+  }
+  return []
+}
 export function bookmarkSaveIntent(tabs, root, {tabIds=[],bookmarkIds=[]}={}) {
   const nodes=flattenBookmarks(root), selectedBookmarks=new Set()
   for(const id of bookmarkIds)for(const bid of flattenBookmarks(nodes.get(id)).keys())selectedBookmarks.add(bid)
   const ids=tabDescendants(tabs,[...tabIds,...tabs.filter(t=>selectedBookmarks.has(t.bookmarkId)).map(t=>t.id)])
+  for(const id of bookmarkAttachmentPath(tabs,{tabIds,bookmarkIds}))ids.add(id)
   return tabs.filter(t=>ids.has(t.id)).map(t=>({id:t.id,parentId:t.parentId??null,bookmarkId:t.bookmarkId??null})).sort((a,b)=>a.id-b.id)
 }
 export function bookmarkSaveMode(tabs, root, {tabIds=[],bookmarkIds=[]}={}) {
@@ -189,6 +206,9 @@ export function bookmarkSaveMode(tabs, root, {tabIds=[],bookmarkIds=[]}={}) {
   const keyForBookmark=id=>tabByBookmark.has(id)?tabKey(tabByBookmark.get(id)):bookmarkKey(id)
   const keys=new Set([...tabIds.filter(id=>byTab.has(id)).map(tabKey),...bookmarkIds.filter(id=>nodes.has(id)&&id!==root?.id).map(keyForBookmark)])
   const hasNew=tabIds.some(id=>byTab.has(id)&&!byTab.get(id).bookmarkId)
+  // A confirmed blank leaf is not a savable page; leave it open and do not
+  // offer a pin. A blank ancestor can still have meaningful descendants.
+  if(tabIds.length===1&&!bookmarkIds.length&&hasNew&&[...tabDescendants(tabs,tabIds)].every(id=>bookmarkTarget(byTab.get(id)).kind==='blank'))return {mode:'none',hasNew:false,roots:1,extend:false}
   function covered(key) {
     const pending=[key],seen=new Set([key])
     while(pending.length){

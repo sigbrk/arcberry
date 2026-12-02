@@ -124,6 +124,25 @@ with sync_playwright() as p:
     assert report['counts']['unresolved']==1
     assert 'private.example' not in raw and 'SECRET' not in raw
     print('PASS: unresolved descendant leaves bookmark tree unchanged and copies redacted diagnostics')
+    # Direct child saves must extend the saved ancestor without saving
+    # unrelated siblings, even when one sibling has an unresolved address.
+    j=page.evaluate("harness.add('J',harness.ids.c)")
+    row(j['id']).wait_for()
+    assert row(j['id']).locator('.ws-temporary-status').count()==1
+    row(j['id']).locator('.ws-main').click(button='right')
+    page.get_by_role('menuitem',name='Save to bookmarks',exact=True).click()
+    bm(j['id']).wait_for()
+    updated=page.evaluate('harness.tree()')['children'][0]['children'][1]['children'][1]
+    assert updated['id']==folder['id'] and ('J','https://j.example/') in [shape(n) for n in updated['children']]
+    assert bm(h['id']).count()==0 and row(h['id']).locator('.ws-temporary-status').count()==1
+    assert bm(j['id']).locator('.ws-temporary-status').count()==0
+    blank=page.evaluate("harness.addRaw({url:'about:newtab',title:'New Tab'},harness.ids.c)")
+    row(blank['id']).wait_for()
+    row(blank['id']).locator('.ws-main').click(button='right')
+    assert page.get_by_role('menuitem',name='Save to bookmarks',exact=False).count()==0
+    page.keyboard.press('Escape')
+    assert bm(blank['id']).count()==0
+    print('PASS: direct temporary-child pin retains native branch and leaves unrelated/blank children unsaved')
     assert not errors,errors
     warnings=page.evaluate('harness.errors'); assert len(warnings)==1 and 'no usable address' in warnings[0],warnings
     browser.close()

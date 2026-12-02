@@ -525,7 +525,21 @@ with sync_playwright() as p:
         row.locator('.ws-protection').click();page.wait_for_function(f"document.querySelector('[data-tab-id=\"{tid}\"] .ws-protection')?.getAttribute('aria-pressed')==='false'")
     assert page.evaluate("harness.calls.filter(c=>c.workspaceAction==='protectTab').map(c=>c.arg.protected)")==[True,False,True,False]
     print('PASS: hover-only unprotected lock and click-to-protect/unprotect ordinary and live bookmark rows')
-    # Double-click edits labels without opening a bookmark or toggling a folder.
+    # Live page switching must send the activation immediately on first click.
+    pane.evaluate('(el)=>el.scrollTop=0')
+    assert page.evaluate("""()=>{const before=harness.calls.length;document.querySelector('[data-tab-id="1"] .ws-main').dispatchEvent(new MouseEvent('click',{bubbles:true,detail:1}));return harness.calls.slice(before).some(c=>c.workspaceAction==='activate'&&c.arg.tabId===1)}""")
+    page.wait_for_timeout(550)
+    assert page.locator('[data-tab-id="4"] .ws-temporary-status').count()==1
+    assert page.locator('[data-tab-id="3"] .ws-bookmark-status').count()==1
+    print('PASS: immediate live-tab activation and distinct temporary child status')
+    # Switch to a top-of-tree bookmark before exercising inline edits. The
+    # previous test activated an ordinary tab after 20,000 bookmarks.
+    page.evaluate("()=>{harness.state.tabs.forEach(t=>t.active=t.id===3);harness.emit()}")
+    page.wait_for_timeout(250)
+    pane.evaluate('(el)=>el.scrollTop=0')
+    page.locator('[data-bookmark-id="folder"]').wait_for()
+    # Double-click live pages activates once immediately; unopened bookmarks
+    # and folders still rename without navigating/toggling.
     pane.evaluate('(el)=>el.scrollTop=0')
     for selector, label, action, key, value in [
         ('[data-bookmark-id="folder"]','Rename bookmark','editBookmark','bookmarkId','folder'),
@@ -538,7 +552,7 @@ with sync_playwright() as p:
         row.locator('.ws-main').dblclick()
         editor=page.get_by_label(label,exact=True);editor.wait_for();editor.fill('Inline renamed '+str(value));editor.press('Enter')
         page.wait_for_function("([action,key,value])=>harness.calls.some(c=>c.workspaceAction===action&&c.arg[key]===value&&c.arg.title==='Inline renamed '+value)",arg=[action,key,value])
-        assert page.evaluate("harness.calls.filter(c=>['openBookmark','expand','activate'].includes(c.workspaceAction)).length")==before
+        assert page.evaluate("harness.calls.filter(c=>['openBookmark','expand','activate'].includes(c.workspaceAction)).length")==before+(1 if value in ['root-live',1] else 0)
     print('PASS: double-click inline rename for folders, unopened and attached bookmarks, and ordinary tabs')
     pane.evaluate('(el)=>el.scrollTop=el.scrollHeight')
     page.locator('.ws-identity').click(button='right');page.get_by_role('menuitem',name='Appearance…').click()

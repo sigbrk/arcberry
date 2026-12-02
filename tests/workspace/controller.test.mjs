@@ -1316,3 +1316,53 @@ test('missing URL is not considered blank even when no title is exposed',async()
   await assert.rejects(f.cmd(id,'saveSelection',{tabIds:[a.id]}),/no usable address from Firefox/);f.errors.length=0;assert.equal((await f.state(id)).root.children.length,0)
   const report=JSON.parse((await f.cmd(id,'saveDiagnostics')).text);assert.equal(report.counts.unresolved,1);assert.equal(report.rows.find(r=>r.target==='unresolved').getUrl,'missing')
 })
+
+test('pin a temporary descendant of a saved bookmark in place without saving unrelated siblings',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const {root}=await f.state(id),outer=await f.api.bookmarks.create({parentId:root.id,title:'Research'})
+  await f.cmd(id,'saveTab',{tabId:a.id,parentId:outer.id});await f.settle()
+  const original=(await f.state(id)).tabs.find(t=>t.id===a.id).bookmarkId
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://middle.example/',title:'Middle',openerTabId:a.id,active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://leaf.example/',title:'Leaf',openerTabId:b.id,active:false})
+  const d=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://unrelated.example/',title:'Unrelated',openerTabId:a.id,active:false})
+  await f.settle();let s=await f.state(id)
+  const expected=bookmarkSaveIntent(s.tabs,s.root,{tabIds:[c.id]})
+  assert.deepEqual(expected.map(t=>t.id).sort((a,b)=>a-b),[a.id,b.id,c.id].sort((a,b)=>a-b))
+  await f.cmd(id,'saveSelection',{tabIds:[c.id],expectedTree:expected});await f.settle();s=await f.state(id)
+  assert.equal(s.root.children.length,1);assert.equal(s.root.children[0].id,outer.id)
+  const parent=s.root.children[0].children[0],middle=parent.children[1]
+  assert.equal(parent.children[0].id,original);assert.equal(middle.title,'Middle');assert.deepEqual(middle.children.map(n=>n.url),[b.url,c.url])
+  assert.equal(s.tabs.find(t=>t.id===d.id).bookmarkId,null)
+  await f.cmd(id,'saveActiveTab',{tabId:d.id});await f.settle();s=await f.state(id)
+  assert.equal(s.root.children[0].children[0].id,parent.id);assert.equal(s.root.children[0].children[0].children[2].url,d.url)
+  assert.ok(s.tabs.every(t=>t.bookmarkId))
+  await f.cmd(id,'undo');await f.settle();s=await f.state(id);assert.equal(s.tabs.find(t=>t.id===d.id).bookmarkId,null);assert.equal(s.root.children[0].children[0].children.length,2)
+})
+test('confirmed blank descendant stays unsaved and blank-only subbranches create no folders',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  await f.cmd(id,'saveTab',{tabId:a.id});await f.settle();const before=(await f.state(id)).root
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'about:newtab',title:'New Tab',openerTabId:a.id,active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'about:blank#empty',title:'New Tab',openerTabId:b.id,active:false})
+  await f.settle();let s=await f.state(id);assert.equal(bookmarkSaveMode(s.tabs,s.root,{tabIds:[b.id]}).mode,'none')
+  await assert.rejects(f.cmd(id,'saveActiveTab',{tabId:b.id}),/No pages to save/);f.errors.length=0;assert.deepEqual((await f.state(id)).root,before)
+  const d=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://research.example/',openerTabId:a.id,active:false})
+  await f.settle();const result=await f.cmd(id,'saveSelection',{tabIds:[a.id]});await f.settle();s=await f.state(id)
+  assert.equal(result.skippedBlank,2);assert.equal(s.root.children[0].children.length,2);assert.equal(s.root.children[0].children[1].url,d.url)
+  for(const t of [b,c])assert.equal(s.tabs.find(x=>x.id===t.id).bookmarkId,null)
+})
+test('late native navigation updates never replace a blank tab or destroy its original id',async()=>{
+  const f=await fixture(),id=f.first.id
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:'firefox-default',url:'about:blank',title:'New Tab',active:true,status:'loading'})
+  await f.settle();await f.api.tabs.update(b.id,{url:'about:newtab',title:'New Tab',status:'complete'});await f.settle()
+  assert.ok(f.tabs.has(b.id));await f.api.tabs.update(b.id,{url:'https://example.test/',status:'complete'});await f.settle();assert.equal(f.tabs.get(b.id).url,'https://example.test/')
+})
+test('navigation diagnostics pause automatic actions and redact browsing data',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId
+  await f.cmd(id,'navigationSafeMode',{enabled:true});await f.cmd(id,'navigationTraceStart')
+  const t=await f.api.tabs.create({windowId:id,cookieStoreId:'firefox-default',url:'about:newtab',active:true});await f.settle();assert.ok(f.tabs.has(t.id))
+  await f.api.tabs.update(t.id,{url:'https://private.example/path?secret=SECRET',title:'Private title',status:'complete'});await f.settle();assert.ok(f.tabs.has(t.id))
+  let report=JSON.parse((await f.cmd(id,'navigationDiagnostics')).text)
+  assert.equal(report.safeMode,true);assert.equal(report.recording,true);assert.ok(report.events.some(e=>e.event==='tab-updated'&&e.url==='web'));assert.ok(!/private\.example|SECRET|Private title/.test(JSON.stringify(report)))
+  await f.cmd(id,'navigationTraceStop');report=JSON.parse((await f.cmd(id,'navigationDiagnostics')).text);assert.equal(report.recording,false);assert.deepEqual(report.events,[])
+  await f.cmd(id,'navigationSafeMode',{enabled:false});assert.equal((await f.state(id)).navigationSafeMode,false)
+})

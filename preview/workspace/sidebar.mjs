@@ -34,7 +34,7 @@ function init() {
       if(!window.confirm('Close protected tab(s)?'))return false
       arg={...arg,confirmed:true}
     }
-    try { const result = await msg(action, arg); if (result?.error) throw Error(result.error); if(result?.skippedBlank)report(`${result.skippedBlank} blank tab(s) left open.`); if(result?.fallback)report(`${result.fallback} tab(s) restored from URL only.`); ok = true }
+    try { const result = await msg(action, arg); if (result?.error) throw Error(result.error); if(action==='activate'){for(const row of shell.querySelectorAll('[data-tab-id]')){const active=Number(row.dataset.tabId)===arg.tabId;row.classList.toggle('ws-active',active);const label=row.querySelector('.ws-main');if(active)label?.setAttribute('aria-current','page');else label?.removeAttribute('aria-current')}} if(result?.skippedBlank)report(`${result.skippedBlank} blank tab(s) left open.`); if(result?.fallback)report(`${result.fallback} tab(s) restored from URL only.`); ok = true }
     catch (err) { error = String(err.message ?? err) }
     lastKey = ''; schedule(); return ok
   }
@@ -61,7 +61,7 @@ function init() {
       if (!classicMode) { shell.hidden = false; document.body.classList.add('workspace-mode') }
       // Do not destroy controls on irrelevant session writes.
       const { snapshot, updated, ...workspace } = next.workspace
-      const key = JSON.stringify([workspace, next.tabs, next.treeRevision??next.root, next.identities, next.workspaces.map(({updated,...w})=>w), next.undoAvailable, next.domainRoutes, next.loadedBudget, next.automaticUnloadingPaused, next.autoBackup, next.appearance, next.folderColors, next.transactions, next.faviconRevision, error, status])
+      const key = JSON.stringify([workspace, next.tabs, next.treeRevision??next.root, next.identities, next.workspaces.map(({updated,...w})=>w), next.undoAvailable, next.domainRoutes, next.loadedBudget, next.automaticUnloadingPaused, next.navigationSafeMode, next.navigationRecording, next.autoBackup, next.appearance, next.folderColors, next.transactions, next.faviconRevision, error, status])
       if (key !== lastKey && !editing && !drag && !menu && !pendingTitleClicks) { lastKey = key; render() }
     } catch (err) {
       console.error('Workspace sidebar:', err)
@@ -169,6 +169,18 @@ function init() {
       report('Save diagnostics copied.');lastKey='';schedule()
     }catch(err){error=String(err.message??err);lastKey='';schedule()}
   }
+  async function startNavigationDiagnostics() {
+    // Firefox requires an actual click for the optional permission prompt.
+    try { await browser.permissions?.request({permissions:['webNavigation']}) } catch {}
+    try {
+      const r=await msg('navigationTraceStart');if(r?.error)throw Error(r.error)
+      report(r.webNavigation?'Navigation recording started.':'Recording tab events only.');lastKey='';schedule()
+    }catch(err){error=String(err.message??err);lastKey='';schedule()}
+  }
+  async function copyNavigationDiagnostics() {
+    try { const r=await msg('navigationDiagnostics');if(r?.error)throw Error(r.error);await navigator.clipboard.writeText(r.text);report('Navigation diagnostics copied.');lastKey='';schedule() }
+    catch(err){error=String(err.message??err);lastKey='';schedule()}
+  }
   async function copyMarkdown(arg) {
     error='';status=''
     try {
@@ -215,12 +227,20 @@ function init() {
     row??=[...shell.querySelectorAll('[data-tab-id]')].find(r=>Number(r.dataset.tabId)===t.id)
     inlineEdit(row,t.title,'Rename tab',title=>run('renameTab',{tabId:t.id,title}))
   }
-  // Delay only title clicks, not disclosure or keyboard activation. A double
-  // click must not navigate an unopened bookmark or toggle a folder twice.
-  function titleClick(main,activate,rename) {
+  // A live page switches on the first click. Keep its DOM row stable long
+  // enough for a double-click to rename, without delaying native activation.
+  // Unopened bookmarks/folders still defer navigation/toggling for renaming.
+  function titleClick(main,activate,rename,immediate=false) {
     let clickTimer
     const cancel=()=>{if(clickTimer!==undefined){clearTimeout(clickTimer);clickTimer=undefined;pendingTitleClicks--;schedule()}}
-    main.addEventListener('click',e=>{cancel();if(e.detail===0||e.shiftKey||e.ctrlKey||e.metaKey||e.altKey){activate(e);return}if(e.detail===1){pendingTitleClicks++;clickTimer=setTimeout(()=>{cancel();if(main.isConnected)activate(e)},260)}})
+    main.addEventListener('click',e=>{
+      cancel()
+      if(e.detail===0||e.shiftKey||e.ctrlKey||e.metaKey||e.altKey){activate(e);return}
+      if(e.detail!==1)return
+      pendingTitleClicks++
+      clickTimer=setTimeout(()=>{cancel();if(!immediate&&main.isConnected)activate(e)},immediate?500:260)
+      if(immediate)activate(e)
+    })
     main.addEventListener('dblclick',e=>{cancel();e.preventDefault();e.stopPropagation();rename()})
     main.addEventListener('dragstart',cancel)
   }
@@ -364,7 +384,11 @@ function init() {
       ['Delete workspace permanently…',()=>{deleteTarget=ws.id;render()}],
       ...(state.undoAvailable?[['Forget last undo action',()=>run('dismissUndo')]]:[]),
       ...(classic?[['Switch to classic Sidebery',switchClassic]]:[]),
-      ['Copy save diagnostics',()=>copySaveDiagnostics()],
+      ['Diagnostics…',()=>footerSubmenu([
+        ['Copy save diagnostics',()=>copySaveDiagnostics()],
+        ['Copy navigation diagnostics',()=>copyNavigationDiagnostics()],
+        [state.navigationRecording?'Stop navigation recording':'Start navigation recording…',()=>state.navigationRecording?run('navigationTraceStop'):startNavigationDiagnostics()],
+        [state.navigationSafeMode?'Resume automatic tab actions':'Pause automatic tab actions',()=>run('navigationSafeMode',{enabled:!state.navigationSafeMode})]])],
       ['Appearance…',()=>{appearanceOpen=true;appearanceDraft=normalizeAppearance(state.appearance);appearanceDraft.folderColor=displayFolderColor(appearanceDraft.folderColor);render()}],
       ['Backup / import…',()=>{backupOpen=!backupOpen;render()}],
       ['Loaded-tab budget…',()=>footerSubmenu([0,30,50,100,150,200,300,500].map(cap=>[`${(state.loadedBudget??150)===cap?'✓ ':''}${cap?`${cap} loaded tabs`:'Unlimited'}`,()=>run('loadedBudget',{cap})]))],
@@ -387,6 +411,7 @@ function init() {
     identity.title = `Change identity · Right-click for workspace actions\n${tabs.filter(t=>!t.discarded).length} loaded / ${tabs.length} tabs · ${savedCount} bookmarks · ${tabs.filter(t=>t.protected).length} protected`;
      identity.addEventListener('contextmenu',manage); footer.append(identity)
     footer.append(btn('', 'Selected items',e=>contextMenu(e,[...selectionMenu(),['Clear selection',clearSelection]]),'ws-selection-count'))
+    if(state.navigationSafeMode)footer.append(btn('Paused','Automatic tab actions paused — resume',()=>run('navigationSafeMode',{enabled:false}),'ws-recovery'))
     if(state.transactions?.length)footer.append(btn('Recovery',`${state.transactions.length} interrupted operation(s) — review recovery checkpoints`,()=>{backupOpen=true;render()},'ws-recovery'))
     if(state.identityMismatchCount) footer.append(btn(`⚠ ${state.identityMismatchCount}`, 'Tabs using a different identity — repair',()=>{pendingIdentity={containerId:ws.containerId,nameLabel:identityName(ws.containerId)};render()},'ws-identity-mismatch'))
     if(status.startsWith('Folder deleted.') && state.undoAvailable) footer.append(btn('Undo','Undo folder deletion',()=>run('undo'),'ws-undo-toast'))
@@ -607,27 +632,32 @@ function init() {
       if(t.audible||t.muted){const audio=btn('',t.muted?'Unmute tab':'Mute playing tab',e=>{e.stopPropagation();run('muteTab',{tabId:t.id})},'ws-audio');const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('fill','none');svg.setAttribute('stroke','currentColor');svg.setAttribute('stroke-width','1.8');const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',t.muted?'M3 9h4l5-4v14l-5-4H3z M16 9l5 6m0-6-5 6':'M3 9h4l5-4v14l-5-4H3z M16 9a5 5 0 0 1 0 6m3-9a9 9 0 0 1 0 12');svg.append(path);audio.append(svg);row.append(audio)}
       else if(t.loading){const mark=h('span','ws-loading','');mark.title='Loading';row.append(mark)}
     }
-    const makeTabRow = (t, path, children, peek = false) => {
+    const makeTabRow = (t, path, children, peek = false, inBookmarks = false) => {
       const row = h('div', `ws-line ws-tab${t.active ? ' ws-active' : ''}`)
       decorateTreeRow(row, path, peek || !t.folded && children.length > 0)
       registerTab(row,t)
       row.draggable = true; row.addEventListener('dragstart', e => startDrag(e, { kind:'tab', id:t.id }))
       row.append(tabControl(t, children))
-      const main = btn(t.title || t.url || 'New tab', t.url || 'New tab', ()=>{}, 'ws-main');titleClick(main,e=>selectTab(e,t,()=>run('activate',{tabId:t.id,...(t.bookmarkId?{bookmarkId:t.bookmarkId}:{})})),()=>editTab(t,row))
+      if(inBookmarks&&!t.bookmarkId){
+        row.classList.add('ws-temporary-child')
+        const slot=row.querySelector('.ws-page-icon')
+        if(slot){const mark=h('span','ws-temporary-status');mark.title='Unsaved child tab';mark.setAttribute('aria-label',mark.title);slot.append(mark)}
+      }
+      const main = btn(t.title || t.url || 'New tab', t.url || 'New tab', ()=>{}, 'ws-main');titleClick(main,e=>selectTab(e,t,()=>run('activate',{tabId:t.id,...(t.bookmarkId?{bookmarkId:t.bookmarkId}:{})})),()=>editTab(t,row),true)
       if (t.active) main.setAttribute('aria-current','page')
       main.draggable = true; row.append(main); markIdentity(row, t); appendTabStatus(row,t)
       row.append(btn('×', 'Close tab', e=>{e.stopPropagation();run('closeTab',{tabId:t.id})}, 'ws-tab-close'))
       dropOn(row, item => { if (item.kind === 'tab' && (item.ids?.length ?? 1) === 1 && item.id!==t.id) run('moveTab', {tabId:item.id,parentId:t.id}) })
       return row
     }
-    function collectTab(t,path,rows,seen=new Set()) {
+    function collectTab(t,path,rows,seen=new Set(),inBookmarks=false) {
       if(seen.has(t.id))return
       seen.add(t.id)
       const children=(projection.children.get(t.id)??[]).filter(child=>!seen.has(child.id))
       const reveal=t.folded&&active&&active.id!==t.id&&activeTabAncestors.has(t.id)&&!active.bookmarkId
-      rows.push({key:tabKey(t.id),make:()=>makeTabRow(t,path,children,reveal)})
-      if(!t.folded)children.forEach((child,i)=>collectTab(child,[...path,i<children.length-1],rows,seen))
-      else if(reveal&&!seen.has(active.id)){seen.add(active.id);rows.push({key:tabKey(active.id),make:()=>makeTabRow(active,[...path,false],[])})}
+      rows.push({key:tabKey(t.id),make:()=>makeTabRow(t,path,children,reveal,inBookmarks)})
+      if(!t.folded)children.forEach((child,i)=>collectTab(child,[...path,i<children.length-1],rows,seen,inBookmarks))
+      else if(reveal&&!seen.has(active.id)){seen.add(active.id);rows.push({key:tabKey(active.id),make:()=>makeTabRow(active,[...path,false],[],false,inBookmarks)})}
     }
     // A collapsed folder peeks only the active descendant, not the whole
     // ancestry. Keep the last peek until clicked after switching away.
@@ -678,7 +708,7 @@ function init() {
         row.append(tabControl(t, children, true, {favIconUrl: state.favicons?.[faviconOrigin(b.url)]}))
         // Live rows activate the existing tab ID. Only unopened bookmarks use
         // the open-bookmark command (which may need to navigate a new tab).
-        const main = btn(b.title || b.url,b.url,()=>{},'ws-main');titleClick(main,e=>t?selectTab(e,t,()=>run('activate',{tabId:t.id,bookmarkId:b.id})):selectItem(e,bookmarkKey(b.id),()=>run('openBookmark',{bookmarkId:b.id})),()=>editBookmark(b,'title',row))
+        const main = btn(b.title || b.url,b.url,()=>{},'ws-main');titleClick(main,e=>t?selectTab(e,t,()=>run('activate',{tabId:t.id,bookmarkId:b.id})):selectItem(e,bookmarkKey(b.id),()=>run('openBookmark',{bookmarkId:b.id})),()=>editBookmark(b,'title',row),!!t)
         if (t?.active) main.setAttribute('aria-current','page')
         row.append(main); markIdentity(row, t); appendTabStatus(row,t)
         if(t) row.append(btn('×', 'Close live bookmark tab', e=>{e.stopPropagation();run('closeTab',{tabId:t.id})}, 'ws-tab-close'))
@@ -698,9 +728,9 @@ function init() {
         // The bookmark may be buried several levels down, or be an ordinary
         // child of an attached tab. Render only that single live row here.
         const saved=peek.bookmarkId&&nodeIndex.get(peek.bookmarkId),p=[...path,false]
-        rows.push({key:tabKey(peek.id),make:()=>saved?makeBookmarkRow(saved,p,true):makeTabRow(peek,p,[])})
-      }else if(t&&!t.folded){const children=projection.children.get(t.id)??[];children.forEach((child,i)=>collectTab(child,[...path,i<children.length-1],rows))}
-      else if(t?.folded&&active&&active.id!==t.id&&activeTabAncestors.has(t.id)&&!active.bookmarkId)rows.push({key:tabKey(active.id),make:()=>makeTabRow(active,[...path,false],[])})
+        rows.push({key:tabKey(peek.id),make:()=>saved?makeBookmarkRow(saved,p,true):makeTabRow(peek,p,[],false,true)})
+      }else if(t&&!t.folded){const children=projection.children.get(t.id)??[];children.forEach((child,i)=>collectTab(child,[...path,i<children.length-1],rows,new Set(),true))}
+      else if(t?.folded&&active&&active.id!==t.id&&activeTabAncestors.has(t.id)&&!active.bookmarkId)rows.push({key:tabKey(active.id),make:()=>makeTabRow(active,[...path,false],[],false,true)})
     }
     // Use one scroll surface, but mount only visible rows in large sections.
     // Keep logical selection order independent of which rows are in the DOM.

@@ -1,7 +1,7 @@
 import { backupPaths, dayNumber, weekNumber, writeBackup } from './auto-backup.mjs'
 import { BACKUP_FORMAT, portableTree, sealBackup, verifyBackup, verifyImportedTree } from './backup.mjs'
 import { DEFAULT_CONTAINER, WINDOW_KEY, TAB_KEY, TREE_KEY, STORAGE_KEY, isBlank, isManagedWindow,
-  flattenBookmarks, validBinding, collapsedClosures, matchingTab, canAutoReopen, untitledWorkspaceNumber, domainOf, markdownLinks, inSplitView, isManagementPage, matchesIdentity, faviconOrigin, normalizeAppearance, parseLinkImport, tabDescendants, bookmarkSaveMode, bookmarkSaveIntent, bookmarkTarget, bookmarkUrlKind, titleLooksLikeAddress } from './core.mjs'
+  flattenBookmarks, validBinding, collapsedClosures, matchingTab, canAutoReopen, untitledWorkspaceNumber, domainOf, markdownLinks, inSplitView, isManagementPage, matchesIdentity, faviconOrigin, normalizeAppearance, parseLinkImport, tabDescendants, bookmarkSaveMode, bookmarkSaveIntent, bookmarkAttachmentPath, bookmarkTarget, bookmarkUrlKind, titleLooksLikeAddress } from './core.mjs'
 
 // A single background writer serializes events and commands across all windows.
 export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(), warn = console.warn } = {}) {
@@ -12,6 +12,52 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   const TITLE_KEY = 'arcbery.customTitle.v1', TREE_ID_KEY = 'arcbery.treeIdentity.v1'
   const undoLog = [], internalTabs = new Set(), routeCandidates = new Set()
   const recent = new Map(), saveDiagnostics = new Map()
+  // Debugging is explicitly enabled for one managed window, never persisted.
+  // Only categorical fields are retained, not actual URLs, titles or error text.
+  let navigationTrace = null, navigationListeners = []
+  const safeMode = () => registry.navigationSafeMode === true
+  const navigationKind = url => bookmarkUrlKind(url,setupUrl)
+  const traceFields = t => ({url:navigationKind(t.url),pending:navigationKind(t.pendingUrl),loading:t.status==='loading',discarded:!!t.discarded,active:!!t.active,titleLooksLikeAddress:titleLooksLikeAddress(t.title),identityMatches:t.cookieStoreId===current(t.windowId)?.containerId})
+  function traceEvent(windowId,tabId,event,fields={}){
+    const trace=navigationTrace
+    if(!trace||trace.windowId!==windowId||!current(windowId)||!Number.isInteger(tabId))return
+    if(!trace.labels.has(tabId))trace.labels.set(tabId,trace.labels.size+1)
+    trace.events.push({ms:Date.now()-trace.started,tab:trace.labels.get(tabId),event,...fields})
+    if(trace.events.length>300)trace.events.shift()
+  }
+  function stopNavigationListeners(){for(const [event,fn] of navigationListeners)event.removeListener(fn);navigationListeners=[]}
+  async function startNavigationTrace(id){
+    stopNavigationListeners()
+    const trace={windowId:id,started:Date.now(),events:[],labels:new Map(),webNavigation:false}
+    navigationTrace=trace
+    for(const t of await api.tabs.query({windowId:id}))traceEvent(id,t.id,'initial',traceFields(t))
+    // Optional read-only permission. It does not permit blocking requests.
+    if(await api.permissions?.contains({permissions:['webNavigation']}).catch(()=>false)){
+      const nav=api.webNavigation
+      if(nav){
+        for(const [event,name] of [[nav.onBeforeNavigate,'navigation-start'],[nav.onCommitted,'navigation-commit'],[nav.onCompleted,'navigation-complete'],[nav.onErrorOccurred,'navigation-error']]){
+          if(!event?.addListener)continue
+          const fn=d=>{
+            if(navigationTrace!==trace||d.frameId!==0||!Number.isInteger(d.tabId)||d.tabId<0)return
+            const fields={url:navigationKind(d.url)}
+            // Only a bounded internal error code, never arbitrary error text.
+            if(name==='navigation-error')fields.code=/^(?:NS_ERROR_[A-Z0-9_]+|NS_BINDING_ABORTED|NS_BINDING_REDIRECTED|SEC_ERROR_[A-Z0-9_]+|SSL_ERROR_[A-Z0-9_]+)$/.test(d.error??'')?d.error:'other'
+            // Known window mapping avoids a round trip on the usual path.
+            if(trace.labels.has(d.tabId))traceEvent(id,d.tabId,name,fields)
+            else void api.tabs.get(d.tabId).then(t=>{if(navigationTrace===trace&&!t.incognito&&t.windowId===id)traceEvent(id,d.tabId,name,fields)}).catch(()=>{})
+          }
+          event.addListener(fn);navigationListeners.push([event,fn])
+        }
+        trace.webNavigation=navigationListeners.length>0
+      }
+    }
+    return {webNavigation:trace.webNavigation}
+  }
+  async function navigationReport(id){
+    const trace=navigationTrace?.windowId===id?navigationTrace:null
+    const active=(await api.tabs.query({windowId:id})).find(t=>t.active)
+    return {text:JSON.stringify({version:1,recording:!!trace,webNavigation:!!trace?.webNavigation,safeMode:safeMode(),automaticUnloadingPaused:!!registry.automaticUnloadingPaused,domainRules:(registry.domainRoutes??[]).length,active:active?traceFields(active):null,events:trace?.events??[],save:saveDiagnostics.get(id)??null},null,2)}
+  }
   const faviconStorageKey='arcbery.favicons.v1'
   const faviconCache=new Map(), liveIcons=new Map();let faviconDirty=false,faviconRevision=0
   const inlineIcon=url=>typeof url==='string' && /^data:image\/[a-z0-9.+-]+[;,]/i.test(url) && url.length<=8*1024
@@ -108,7 +154,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     tabRevisions.set(id, (tabRevisions.get(id) ?? 0) + 1)
     const ws = current(id); if (ws) ws.emptyOnClose = false
   }
-  const isEmptyTab = t => !!t.url && emptyUrl(t.url) && (!t.pendingUrl || emptyUrl(t.pendingUrl)) && !t.pinned && !t.bookmarkId
+  const isEmptyTab = t => !!t.url && !titleLooksLikeAddress(t.title) && emptyUrl(t.url) && (!t.pendingUrl || emptyUrl(t.pendingUrl)) && !t.pinned && !t.bookmarkId
   const getNode = async id => { try { return (await api.bookmarks.get(id))[0] } catch { return null } }
   const getWindow = async id => { try { return await api.windows.get(id) } catch { return null } }
   const bindingOf = async id => { try { return await api.sessions.getTabValue(id, TAB_KEY) } catch { return null } }
@@ -285,25 +331,25 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   // Only offer setup on a newly opened, genuinely empty normal window. A URL
   // supplied by an external application or link is never replaced.
   async function prepareNewWindow(id, ws) {
-    if (!ws?.fresh || ws.setupOffered) return false
+    if (safeMode() || !ws?.fresh || ws.setupOffered) return false
     const tabs = await api.tabs.query({ windowId: id })
     if (tabs.some(t => t.url === setupUrl)) { ws.setupOffered = true; return true }
     if (tabs.length !== 1) return false
     const t = tabs[0]
-    if (!['about:newtab', 'about:home'].includes(t.url) || t.pinned || t.openerTabId ||
+    if (!['about:newtab', 'about:home'].includes(t.url) || titleLooksLikeAddress(t.title) || t.pinned || t.openerTabId ||
         (t.pendingUrl && t.pendingUrl !== t.url)) return false
     if (!await identityExists(ws.containerId)) return false
     const live = await api.tabs.get(t.id).catch(() => null)
-    if (!live || live.status==='loading' || live.url !== t.url || (live.pendingUrl && live.pendingUrl !== live.url)) return false
+    if (!live || titleLooksLikeAddress(live.title) || live.status==='loading' || live.url !== t.url || (live.pendingUrl && live.pendingUrl !== live.url)) return false
     // Always create the replacement before closing the original; avoid racing
     // native navigation and preserve it if the user has already started browsing.
     if (live.cookieStoreId === ws.containerId) {
-      await api.tabs.update(live.id, { url: setupUrl })
+      traceEvent(id,live.id,'arcbery-setup');await api.tabs.update(live.id, { url: setupUrl })
     } else {
-      const replacement = await createTab({ windowId: id, index: live.index,
+      traceEvent(id,live.id,'arcbery-setup-replace');const replacement = await createTab({ windowId: id, index: live.index,
         active: false, cookieStoreId: ws.containerId, url: setupUrl })
       const latest = await api.tabs.get(live.id).catch(() => null)
-      if (latest?.url === live.url && latest.status!=='loading' && (!latest.pendingUrl || latest.pendingUrl === latest.url)) {
+      if (!safeMode() && latest?.url === live.url && !titleLooksLikeAddress(latest.title) && latest.status!=='loading' && (!latest.pendingUrl || latest.pendingUrl === latest.url)) {
         if(latest.active) await api.tabs.update(replacement.id,{active:true})
         await api.tabs.remove(live.id)
       } else if (latest) {
@@ -318,17 +364,17 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   }
   async function convertNativeBlank(tab, ws) {
     // Never reopen a nonblank URL automatically: that can repeat a request or destroy form state.
-    if (!ws || tab.cookieStoreId === ws.containerId || tab.pinned || tab.openerTabId ||
+    if (safeMode() || !ws || tab.cookieStoreId === ws.containerId || tab.pinned || tab.openerTabId || titleLooksLikeAddress(tab.title) ||
         !['about:newtab', 'about:home'].includes(tab.url) || tab.pendingUrl && tab.pendingUrl !== tab.url ||
         !await identityExists(ws.containerId)) return
     let live
     try { live = await api.tabs.get(tab.id) } catch { return }
-    if (live.status==='loading' || live.url !== tab.url || live.cookieStoreId === ws.containerId || live.windowId !== tab.windowId || (live.pendingUrl && live.pendingUrl !== live.url)) return
-    const replacement = await createTab({ windowId: tab.windowId, index: live.index,
+    if (titleLooksLikeAddress(live.title) || live.status==='loading' || live.url !== tab.url || live.cookieStoreId === ws.containerId || live.windowId !== tab.windowId || (live.pendingUrl && live.pendingUrl !== live.url)) return
+    traceEvent(tab.windowId,tab.id,'arcbery-identity-replace');const replacement = await createTab({ windowId: tab.windowId, index: live.index,
       active: false, cookieStoreId: ws.containerId })
     try {
       const latest = await api.tabs.get(tab.id)
-      if (latest.url === tab.url && latest.status!=='loading' && (!latest.pendingUrl || latest.pendingUrl === latest.url)) {
+      if (!safeMode() && latest.url === tab.url && !titleLooksLikeAddress(latest.title) && latest.status!=='loading' && (!latest.pendingUrl || latest.pendingUrl === latest.url)) {
         if(latest.active) await api.tabs.update(replacement.id,{active:true})
         await api.tabs.remove(tab.id)
       }
@@ -337,7 +383,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     return replacement
   }
   async function closeHidden(id, ws) {
-    if (registry.automaticUnloadingPaused || ws.bookmarksVisible) return
+    if (safeMode() || registry.automaticUnloadingPaused || ws.bookmarksVisible) return
     const tabs = await tabsFor(id, ws)
     const active = tabs.find(t => t.active)
     if (!active) return
@@ -347,7 +393,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     for (const tid of ids) {
       try {
         const t = await api.tabs.get(tid)
-        if(t.windowId===id && canDiscard(t)) await api.tabs.discard(tid)
+        if(t.windowId===id && canDiscard(t)){traceEvent(id,tid,'arcbery-collapse-discard');await api.tabs.discard(tid)}
       } catch {}
     }
   }
@@ -425,7 +471,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   }
   async function saveTabs(id, ws, tabIds, parentId, folderName, bookmarkIds = [], expectedTree = null) {
     trees.delete(ws.id)
-    const diagnostics = {version:api.runtime.getManifest?.().version??'0.25.0',stage:'preflight',explicitTabCount:tabIds.length,explicitBookmarkCount:bookmarkIds.length,rows:[]}
+    const diagnostics = {version:api.runtime.getManifest?.().version??'0.26.0',stage:'preflight',explicitTabCount:tabIds.length,explicitBookmarkCount:bookmarkIds.length,rows:[]}
     saveDiagnostics.set(id,diagnostics)
     if(api.runtime.getBrowserInfo) { try{diagnostics.firefox=(await api.runtime.getBrowserInfo()).version}catch{} }
     const tabs = await tabsFor(id, ws), ids = new Set(tabIds)
@@ -448,6 +494,12 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const insideFolder = new Set(selectedFolders.flatMap(n=>[...flattenBookmarks(n).keys()]))
     const seeds = [...ids, ...tabs.filter(t=>branch.has(t.bookmarkId)).map(t=>t.id)]
     const included = tabDescendants(tabs,seeds)
+    // When pinning one ordinary child directly, extend the closest saved
+    // ancestor in place. Explicit drop destinations and named groups still
+    // take precedence. Do not silently save its unrelated siblings.
+    const attachPath = title===null&&parentId==null ? bookmarkAttachmentPath(tabs,{tabIds,bookmarkIds}) : []
+    const originalIncluded=new Set(included)
+    for(const tid of attachPath)included.add(tid)
     const selected = tabs.filter(t=>included.has(t.id))
     const anchors = new Set(selected.filter(t=>insideFolder.has(t.bookmarkId)).map(t=>t.id))
     // Read each selected tab again at the moment of the operation. The
@@ -478,14 +530,20 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     }
     const blank=t=>targets.get(t.id)?.kind==='blank'
     if (selected.some(t=>!blank(t)&&!matchesIdentity(t,ws.containerId,nodes.get(t.bookmarkId)?.url??t.url))){diagnostics.stage='identity-mismatch';throw Error('Selected tabs use another identity. Repair the workspace identity first.')}
-    if(!roots.length&&selected.every(blank)){diagnostics.stage='only-blank';throw Error('No pages to save. Blank tabs stay open.')}
+    if(!roots.length&&selected.filter(t=>originalIncluded.has(t.id)).every(blank)){diagnostics.stage='only-blank';throw Error('No pages to save. Blank tabs stay open.')}
     // A folder-level repair must retain its existing native location; it is
     // not a request to move the folder to the workspace root.
     const repairFolder = title===null && parentId==null && roots.length===1 && !roots[0].url && !ids.size
     if(title===null&&parentId==null&&(repairFolder||!roots.length&&ids.size===1&&explicitlySelected[0]?.bookmarkId)&&selected.every(t=>t.bookmarkId||blank(t))){diagnostics.stage='no-new-pages';throw Error('No new pages to save. Blank tabs stay open.')}
     diagnostics.stage='plan'
-    const byId = new Map(selected.map(t=>[t.id,t])), children = new Map(), treeRoots = []
-    for (const t of selected) {
+    // Prune genuinely blank leaves and entirely blank subtrees. A blank
+    // intermediate node is represented only by a folder if it leads to a
+    // meaningful page; never create a bookmark for the blank page itself.
+    const allById=new Map(selected.map(t=>[t.id,t])), retained=new Set()
+    for(const t of selected.filter(t=>!blank(t))){let p=t;while(p&&!retained.has(p.id)){retained.add(p.id);p=allById.get(p.parentId)}}
+    const forest=selected.filter(t=>retained.has(t.id))
+    const byId = new Map(forest.map(t=>[t.id,t])), children = new Map(), treeRoots = []
+    for (const t of forest) {
       if (anchors.has(t.id)||!byId.has(t.parentId)) treeRoots.push(t)
       else { const list=children.get(t.parentId)??[]; list.push(t); children.set(t.parentId,list) }
     }
@@ -494,14 +552,14 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const planned = new Set()
     function visit(t){if(planned.has(t.id))throw Error('Tab branch contains a cycle.');planned.add(t.id);for(const child of children.get(t.id)??[])visit(child)}
     for (const t of treeRoots) visit(t)
-    if (planned.size!==selected.length) throw Error('Tab branch contains a cycle.')
+    if (planned.size!==forest.length) throw Error('Tab branch contains a cycle.')
     const seenBookmarks = new Set(), existing = new Map()
     // Two distinct open tabs can have the same URL. Preserve both when
     // grouping; only reuse an unbound native bookmark once.
     const occupied=new Map(tabs.filter(t=>t.bookmarkId).map(t=>[t.bookmarkId,t.id]))
-    for (const t of selected) {
+    for (const t of forest) {
       const attached=nodes.get(t.bookmarkId)
-      const reused=title===null&&!children.get(t.id)?.length&&!byId.has(t.parentId)?parent.children?.find(b=>b.url===t.url&&!branch.has(b.id)&&!seenBookmarks.has(b.id)&&(!occupied.has(b.id)||occupied.get(b.id)===t.id)):null
+      const reused=!blank(t)&&title===null&&!children.get(t.id)?.length&&!byId.has(t.parentId)?parent.children?.find(b=>b.url===t.url&&!branch.has(b.id)&&!seenBookmarks.has(b.id)&&(!occupied.has(b.id)||occupied.get(b.id)===t.id)):null
       const b=attached??reused
       if(b){if(seenBookmarks.has(b.id)||occupied.has(b.id)&&occupied.get(b.id)!==t.id)throw Error('Bookmark is attached to another tab.');seenBookmarks.add(b.id);existing.set(t.id,b)}
     }
@@ -585,7 +643,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       if(mode==='direct')name=undefined // never wrap a single tree in another folder
     }
     const saveSelection=async()=>{const result=await saveTabs(id,ws,ids,arg.parentId,name,bookmarks,arg.expectedTree??null);await save();await capture(id);notify(id);return result}
-    if(name||bookmarks.length||ids.length>1||tabDescendants(tabs,ids).size>ids.length)return transaction('pin tab branch',saveSelection,null,[ws.id])
+    if(name||bookmarks.length||ids.length>1||bookmarkAttachmentPath(tabs,{tabIds:ids,bookmarkIds:bookmarks}).length||tabDescendants(tabs,ids).size>ids.length)return transaction('pin tab branch',saveSelection,null,[ws.id])
     return saveSelection()
   }
   // Include all descendants even when a branch is folded, offscreen, or has
@@ -1427,7 +1485,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     try {
       const live = await api.tabs.get(tabId)
       if (live.windowId!==id || !canDiscard(live) || (cutoff!==Infinity && (!Number.isFinite(live.lastAccessed)||live.lastAccessed>cutoff))) return false
-      await api.tabs.discard(tabId)
+      traceEvent(id,tabId,'arcbery-discard');await api.tabs.discard(tabId)
       return !!(await api.tabs.get(tabId)).discarded
     } catch { return false }
   }
@@ -1461,7 +1519,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     for (const tab of await api.tabs.query({windowId:id})) if(canDiscard(tab)) await discardIfEligible(id,tab.id)
   }
   async function unloadIdle(now=Date.now()) {
-    if(registry.automaticUnloadingPaused)return
+    if(safeMode() || registry.automaticUnloadingPaused)return
     let loaded=0; const eligible=[]
     // Global soft cap: protected and otherwise ineligible tabs consume the
     // budget but are never evicted. The cap may be exceeded when necessary.
@@ -1491,8 +1549,11 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   }
   async function maybeRoute(tabId) {
     if(!routeCandidates.has(tabId)) return
+    if(safeMode()){routeCandidates.delete(tabId);return}
     const tab = await api.tabs.get(tabId).catch(()=>null)
     if(!tab) {routeCandidates.delete(tabId);return}
+    // Do not transfer tabs while navigation is still in progress.
+    if(tab.status==='loading')return
     const host = domainOf(tab.url)
     if(!host) {if(!isBlank(tab.url)) routeCandidates.delete(tabId);return}
     routeCandidates.delete(tabId)
@@ -1502,7 +1563,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     // routing to the current cookie store; never silently cross login identities.
     const rules = (registry.domainRoutes??[]).filter(r=>(host===r.domain || host.endsWith('.'+r.domain)) && r.containerId===ws.containerId && registry.workspaces[r.workspaceId]?.containerId===ws.containerId).sort((a,b)=>b.domain.length-a.domain.length)
     const target = rules[0]?.workspaceId
-    if(target && target!==ws.id) await transfer(tab.windowId,ws,{workspaceId:target,tabIds:[tab.id]},null,true)
+    if(target && target!==ws.id){traceEvent(tab.windowId,tab.id,'arcbery-route');await transfer(tab.windowId,ws,{workspaceId:target,tabIds:[tab.id]},null,true)}
   }
   async function exportBackup(scope=null) {
     for(const id of windows.keys()) if(!scope||scope.includes(current(id)?.id)) await capture(id)
@@ -1641,7 +1702,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const [{ root, nodes, revision }, tabs, identities] = await Promise.all([treeFor(ws), tabsFor(id, ws), api.contextualIdentities.query({})])
     const {snapshot,...workspace}=ws
     const iconRevision=`${ws.containerId}:${faviconRevision}`
-    return { workspace, ...(knownTreeRevision===revision?{}:{root}), treeRevision:revision, tabs, identities, identityMismatchCount:tabs.filter(t=>!matchesIdentity(t,ws.containerId)).length, loadedBudget:loadedBudget(), automaticUnloadingPaused:!!registry.automaticUnloadingPaused, autoBackup:{enabled:true,...registry.autoBackup}, appearance:normalizeAppearance(registry.appearance), folderColors:Object.fromEntries(Object.entries(registry.folderColors??{}).filter(([id])=>nodes.has(id))), transactions:transactions.filter(t=>t.phase!=='committed').map(({id,kind,startedAt,phase,error,input,createdRoots,completedWorkspaces})=>({id,kind,startedAt,phase,error,hasInput:!!input,createdRoots,completedWorkspaces})), faviconRevision:iconRevision, ...(knownTreeRevision===revision&&knownFaviconRevision===iconRevision?{}:{favicons:bookmarkIcons(ws,nodes)}), undoAvailable: !!lastUndo(ws), domainRoutes: registry.domainRoutes ?? [],
+    return { workspace, ...(knownTreeRevision===revision?{}:{root}), treeRevision:revision, tabs, identities, identityMismatchCount:tabs.filter(t=>!matchesIdentity(t,ws.containerId)).length, loadedBudget:loadedBudget(), automaticUnloadingPaused:!!registry.automaticUnloadingPaused, navigationSafeMode:safeMode(), navigationRecording:navigationTrace?.windowId===id, autoBackup:{enabled:true,...registry.autoBackup}, appearance:normalizeAppearance(registry.appearance), folderColors:Object.fromEntries(Object.entries(registry.folderColors??{}).filter(([id])=>nodes.has(id))), transactions:transactions.filter(t=>t.phase!=='committed').map(({id,kind,startedAt,phase,error,input,createdRoots,completedWorkspaces})=>({id,kind,startedAt,phase,error,hasInput:!!input,createdRoots,completedWorkspaces})), faviconRevision:iconRevision, ...(knownTreeRevision===revision&&knownFaviconRevision===iconRevision?{}:{favicons:bookmarkIcons(ws,nodes)}), undoAvailable: !!lastUndo(ws), domainRoutes: registry.domainRoutes ?? [],
       workspaces: Object.values(registry.workspaces).filter(w => w.id !== ws.id).map(w => ({
         id: w.id, name: w.name, status: [...windows.values()].includes(w.id) ? 'open' : (w.status === 'archived' ? 'archived' : 'closed'), containerId: w.containerId, updated: w.updated })) }
   }
@@ -1658,6 +1719,10 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       return tab
     }
     switch (action) {
+      case 'navigationTraceStart': {const result=await startNavigationTrace(id);notify(id);return result}
+      case 'navigationTraceStop': {stopNavigationListeners();navigationTrace=null;notifyRegistry();return true}
+      case 'navigationDiagnostics': return navigationReport(id)
+      case 'navigationSafeMode': {registry.navigationSafeMode=arg.enabled===true;if(safeMode())routeCandidates.clear();await save();notifyRegistry();return true}
       case 'saveDiagnostics': {const report=saveDiagnostics.get(id);if(!report)throw Error('No save attempt in this window yet.');return {text:JSON.stringify(report,null,2)}}
       case 'exportBackup': return exportBackup()
       case 'autoBackupPolicy': {const before=registry.autoBackup?.enabled!==false;registry.autoBackup={...(registry.autoBackup??{}),enabled:arg.enabled===true};rememberEdit(ws,{edit:'autoBackupEnabled',before,after:registry.autoBackup.enabled});await save();notifyRegistry();return true}
@@ -1776,7 +1841,10 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
           // activate an unrelated tab or silently navigate to a saved URL.
           throw Error('This live bookmark has changed. Click its updated row to reopen it.')
         }
-        await api.tabs.update(tab.id, { active: true }); await closeHidden(id, ws); break
+        traceEvent(id,tab.id,'arcbery-activate');await api.tabs.update(tab.id, { active: true });
+        // Native onActivated schedules capture and collapsed-bookmark maintenance.
+        // Do not hold up a click with a second full workspace traversal.
+        return true
       }
       case 'closeTabs': {
         const ids = [...new Set(arg.tabIds ?? [])]
@@ -1835,14 +1903,15 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     await save(); await capture(id); notify(id); return true
   }
   const pendingRefresh = new Map()
-  function refresh(id, fn = async () => {}) {
+  function refresh(id, fn = async () => {}, collapse = false) {
     const pending=pendingRefresh.get(id)
-    if(pending){pending.tasks.push(fn);return pending.promise}
-    const batch={tasks:[fn],promise:null};pendingRefresh.set(id,batch)
+    if(pending){pending.tasks.push(fn);pending.collapse ||= collapse;return pending.promise}
+    const batch={tasks:[fn],promise:null,collapse};pendingRefresh.set(id,batch)
     batch.promise=enqueue(async()=>{
       pendingRefresh.delete(id)
       if(!current(id))return
       for(const task of batch.tasks)await task()
+      if(batch.collapse&&current(id))await closeHidden(id,current(id))
       await capture(id);notify(id)
     });return batch.promise
   }
@@ -1869,7 +1938,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     })
     api.windows.onFocusChanged.addListener(id => { if (windows.has(id)) lastFocused = id })
     api.windows.onRemoved.addListener(id => { void enqueue(async () => {
-      const ws = current(id); windows.delete(id); treeOverrides.delete(id); tabRevisions.delete(id); recent.delete(id); saveDiagnostics.delete(id)
+      const ws = current(id); if(navigationTrace?.windowId===id){stopNavigationListeners();navigationTrace=null} windows.delete(id); treeOverrides.delete(id); tabRevisions.delete(id); recent.delete(id); saveDiagnostics.delete(id)
       if (ws) {
         ws.status = [...windows.values()].includes(ws.id) ? 'open' : 'closed'
         try { await cleanupEmptyClosed(ws) } catch (err) { warn(err) }
@@ -1878,6 +1947,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     }).catch(warn) })
     api.tabs.onCreated.addListener(tab => {
       const existing = !!current(tab.windowId)
+      if(!tab.incognito)traceEvent(tab.windowId,tab.id,'tab-created',traceFields(tab))
       tabsChanged(tab.windowId)
       void refresh(tab.windowId, async () => {
         const internal = internalTabs.delete(tab.id)
@@ -1885,29 +1955,31 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         const replacement = internal||restored?null:await handleNewTab(tab,current(tab.windowId))
         if(existing && !internal && !restored && !tab.pinned) {
           const candidate=replacement?.id??tab.id
-          if(!current(tab.windowId)?.fresh)await placeNativeRootFirst(replacement??tab)
+          if(!safeMode()&&!current(tab.windowId)?.fresh)await placeNativeRootFirst(replacement??tab)
           routeCandidates.add(candidate);await maybeRoute(candidate)
         }
       }).catch(warn)
     })
-    api.tabs.onActivated.addListener(({ windowId,tabId }) => { touch(windowId,tabId); void refresh(windowId, async () => { await closeHidden(windowId, current(windowId)) }).catch(warn) })
+    api.tabs.onActivated.addListener(({ windowId,tabId }) => { touch(windowId,tabId); traceEvent(windowId,tabId,'tab-activated'); void refresh(windowId, undefined, true).catch(warn) })
     api.tabs.onUpdated.addListener((_, change, tab) => {
       if (change.url !== undefined || change.pendingUrl !== undefined || change.title !== undefined || change.pinned !== undefined || change.openerTabId !== undefined || change.discarded !== undefined || change.favIconUrl !== undefined || change.splitViewId !== undefined || change.audible !== undefined || change.mutedInfo !== undefined || change.autoDiscardable !== undefined || change.status !== undefined) {
         if (change.url !== undefined || change.pendingUrl !== undefined || change.pinned !== undefined) tabsChanged(tab.windowId)
+        if(!tab.incognito&&(change.url!==undefined||change.pendingUrl!==undefined||change.status!==undefined||change.discarded!==undefined))traceEvent(tab.windowId,tab.id,'tab-updated',traceFields(tab))
         void refresh(tab.windowId, async () => {
           const ws = current(tab.windowId);
           if(change.url && liveIcons.get(tab.id)?.url!==change.url)liveIcons.delete(tab.id)
           if(change.favIconUrl)observeIcon(tab,change.favIconUrl)
           if (change.url && !emptyUrl(change.url)) ws.fresh = false
-          else if ((change.url && change.url !== setupUrl) || (change.status==='complete' && isBlank(tab.url))) {
-            const replacement=await handleNewTab(tab, ws)
-            if(replacement && routeCandidates.delete(tab.id))routeCandidates.add(replacement.id)
+          else if (ws.fresh && !ws.setupOffered && ((change.url && change.url !== setupUrl) || (change.status==='complete' && isBlank(tab.url)))) {
+            // Only finish initial window setup. Never replace an existing tab
+            // in response to later navigation updates (Firefox has no pendingUrl).
+            await prepareNewWindow(tab.windowId, ws)
           }
-          if(change.url) await maybeRoute(tab.id)
+          if(change.url || change.status==='complete') await maybeRoute(tab.id)
         }).catch(warn)
       }
     })
-    api.tabs.onRemoved.addListener((tabId, info) => { routeCandidates.delete(tabId);internalTabs.delete(tabId);liveIcons.delete(tabId);if(recent.has(info.windowId))recent.set(info.windowId,recent.get(info.windowId).filter(t=>t!==tabId)); if (!info.isWindowClosing) { tabsChanged(info.windowId); void refresh(info.windowId).catch(warn) } })
+    api.tabs.onRemoved.addListener((tabId, info) => { traceEvent(info.windowId,tabId,'tab-removed');routeCandidates.delete(tabId);internalTabs.delete(tabId);liveIcons.delete(tabId);if(recent.has(info.windowId))recent.set(info.windowId,recent.get(info.windowId).filter(t=>t!==tabId)); if (!info.isWindowClosing) { tabsChanged(info.windowId); void refresh(info.windowId).catch(warn) } })
     api.tabs.onMoved.addListener((_, info) => { void refresh(info.windowId).catch(warn) })
     api.tabs.onAttached.addListener((_, info) => { tabsChanged(info.newWindowId); void refresh(info.newWindowId).catch(warn) })
     api.tabs.onDetached.addListener((_, info) => { tabsChanged(info.oldWindowId); void refresh(info.oldWindowId).catch(warn) })

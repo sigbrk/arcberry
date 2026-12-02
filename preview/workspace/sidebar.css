@@ -192,3 +192,6 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 /* Uncolored folders match the ordinary text, including collapsed folders. */
 #workspace-shell .ws-folder-toggle{color:var(--ws-folder-color,currentColor)}
 #workspace-shell .ws-content:focus{outline:none}
+
+/* A hollow marker distinguishes a temporary child from a saved live bookmark. */
+.ws-temporary-status { position:absolute; left:-2px; bottom:-1px; width:7px; height:7px; border-radius:50%; background:light-dark(#f3f4f6,#202226); border:1px solid light-dark(#626d7b,#aeb6c2); }
