@@ -1,77 +1,17 @@
-Arcbery v0.29 — local validation
+Arcbery v0.51 — recorded local validation of the release
 
-Node controller and manifest tests
-1..157
-# tests 157
-# suites 0
-# pass 157
-# fail 0
-# cancelled 0
-# skipped 0
-# todo 0
-# duration_ms 763.783425
+Node controller/manifest tests: 210 passed, 0 failed.
+Chromium sidebar UI harness: 49 PASS groups, using mocked Firefox APIs.
+The inline-editor regression covers initial select-all, pointer caret placement,
+mouse text selection and restoration of row dragging.
 
-Mocked Chromium sidebar scenarios
-PASS: minimal layout, larger rows, tree guides, prominent folder icons and divider
-PASS: identical title alignment for all node types; children only add tree-depth indentation
-PASS: active descendant peeks through collapsed ancestors, switch-away click collapses peek, next click expands
-PASS: direct live bookmark remains visible without its siblings or children
-PASS: Done and Escape exit workspace management without changing workspace or tabs
-PASS: hover-only close buttons on ordinary and live bookmark tabs, no row reflow
-PASS: live bookmark activation
-PASS: collapsed layout retains tabs and identity only
-PASS: reopen shelf through identity context menu
-PASS: change identity through footer
-PASS: multiselect workspace transfer
-PASS: folder promotion
-PASS: unopened bookmark transfer
-PASS: folder-to-folder drag target
-PASS: reset bookmark context menu
-PASS: Markdown folder copy
-PASS: undo action menu
-PASS: per-workspace unloading settings
-PASS: domain routing menu
-PASS: remove-bookmark context action
-PASS: first Shift-click selects folder without opening, mixed selection groups folders/bookmarks/tabs
-PASS: group all selected ordinary tabs, live bookmarks and folders from ordinary-tab context menu
-PASS: mixed range selection transfers selected folder and visible rows
-PASS: hover-only folder delete and accessible Undo button
-PASS: Cmd/Ctrl+Z undo in sidebar, text-input undo unaffected
-PASS: bookmark and tab rows share one scroll pane, footer stays fixed
-PASS: sidebar zoom events cancelled without disabling normal scroll or bookmark shortcut
-PASS: preserved management page displays its actual identity
-PASS: workspace merge from current identity and saved workspace manager
-PASS: compact footer restore warning and conditional cross-identity notice
-PASS: backup download and confirmed import from a local file
-PASS: inline bookmark title and saved-URL editing
-PASS: appearance preferences apply exact row geometry and reset to defaults
-PASS: folder color, bulk import and recursive folder unloading controls
-PASS: smart bookmarking prompts only for independent roots; no save on already-saved items
-PASS: 20,000+ bookmark rows virtualized, far scrolling and offscreen range selection
-PASS: native favicons in live and ordinary tabs, fallback on load failure, no unsafe image schemes
-PASS: hover-only unprotected lock and click-to-protect/unprotect ordinary and live bookmark rows
-PASS: immediate live-tab activation and distinct temporary child status
-PASS: double-click inline rename for folders, unopened and attached bookmarks, and ordinary tabs
-PASS: top-panel auto-scroll and focus; default folder matches text color
+Reproduce from the repository root:
+  node --test tests/workspace/*.test.mjs
+  python3 tests/workspace/sidebar_ui_test.py
 
-Integrated sidebar/controller scenarios
-PASS: right-click save through real sidebar and controller creates exact four-level native hierarchy
-PASS: extending a saved branch persists new descendants without extra wrappers
-PASS: nested live bookmark keyboard unpin and undo through actual controller and rendered sidebar
-PASS: nested folder repair saves stale-query descendants as native folders
-PASS: unresolved descendant leaves bookmark tree unchanged and copies redacted diagnostics
-PASS: direct temporary-child pin retains native branch and leaves unrelated/blank children unsaved
-PASS: focused saved restricted bookmark shortcut removes exact bookmark and undo restores it without reopening or changing active tab
-PASS: closed restricted bookmark context-menu removal and undo
-PASS: immediate selection plus shortcut cancels deferred bookmark opening
-PASS: privileged unsaved tab has no save menu and actual keyboard command cannot create a bookmark
-PASS: direct native bookmark creation cannot bypass workspace restrictions; exact native IDs retained outside workspace
+See CONTRIBUTING.md for other migration, setup, startup and integrated tests.
+These are recorded release results, not continuous integration status.
+Native Firefox/macOS runtime, shortcut timing and signing remain unverified.
 
-Python migration tests
-..........
-----------------------------------------------------------------------
-Ran 10 tests in 4.818s
-
-OK
-
-Native Firefox/macOS runtime not tested.
+Historical v0.29 validation log:
+https://github.com/KRIEGER-04/arcberry/blob/64440bd0f2a370d51ae6f2bc1fcf6f9690b14678/docs/workspace/test-results.txt

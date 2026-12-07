@@ -1,60 +1,47 @@
-# Contributing
+# Contributing to Arcbery
 
-Thank you for your interest in contributing to this project! Here you can find options to help maintain and develop Sidebery.
+Report issues in [this repository](https://github.com/KRIEGER-04/arcberry/issues), including the Arcbery version, Firefox version, OS, reproduction steps and expected/actual behavior. For workspace, container or shortcut bugs, include the relevant identity configuration and keybindings. Use a disposable Firefox profile and redact URLs, titles and private data from logs. Do not upload real browser backups or session files.
 
+## Maintained source
 
-## Discussions
+- `preview/`: dependency-free, directly installable Firefox extension.
+- `preview/workspace/controller.mjs`: workspace lifecycle, commands, persistence, native tab/bookmark APIs.
+- `preview/workspace/core.mjs`: pure tree, selection and projection helpers.
+- `preview/workspace/sidebar.mjs` / `sidebar.css`: sidebar, editing, selection and layout.
+- `preview/workspace/setup.*`: new-window workspace picker.
+- `preview/workspace/backup.mjs` / `auto-backup.mjs`: validation and recovery/backup support.
+- `src/workspace/`: mirrored shared modules retained for the legacy source tree.
+- `tests/workspace/`: regression tests; `tools/`: packaging and offline migration utilities.
 
-You can ask/answer a question or start a general discussion related to Sidebery.
+Edit shared modules in both locations, or copy the modified shared file to its mirror. The package script rejects mismatches. The maintained preview does not need npm dependencies or the upstream Vue/Vite build. The retained upstream build/release scripts and workflows are not the Arcbery distribution path.
 
+## Test and package
 
-## Issues
+Use a recent Node.js LTS and Python 3.9+.
 
-You can open an issue to report a bug or request a feature. Note that the more detailed you describe the steps to reproduce the bug (even if you think they are obvious), the faster I can reproduce it and fix it.
+```sh
+node --test tests/workspace/*.test.mjs
+python3 tests/workspace/zen_import_test.py
+python3 tests/workspace/zen_anonymize_test.py
+```
 
+For optional browser-based UI tests, install Python Playwright and Chromium in your development environment:
 
-## Pull Requests
+```sh
+python3 -m pip install playwright
+python3 -m playwright install chromium
+python3 tests/workspace/sidebar_ui_test.py
+python3 tests/workspace/setup_ui_test.py
+python3 tests/workspace/sidebar_startup_ui_test.py
+python3 tests/workspace/bookmark_flow_ui_test.py
+```
 
-You can open a PR to fix a bug, change/create translation or add a new feature. A PR that address multiple bugs/feature requests at once will be closed. It may take some time to review changes, so thank you in advance for your patience.
+These tests use mocked Firefox APIs. For native behavior, load the preview in a disposable Firefox profile and verify shortcut dispatch, address-bar focus, window restoration, container routing and clipboard behavior on the relevant platform.
 
-### Translations
+```sh
+python3 tools/package-preview.py arcbery-install-v0.51.zip
+```
 
-To edit/add translation:
-- Open a dictionary file in `https://github.com/mbnuqw/sidebery/blob/v5/src/_locales`
-- Click on a pencil icon to edit the file.
-- Make some changes, e.g.:
-  ```ts
-  // Edit string value
-  'some.label.id': {
-    en: 'Value to edit',
-  },
+For a code release, update `preview/manifest.json`, the README and changelog; keep the extension ID and storage schema stable unless a deliberate migration is required. Keep root and packaged WORKSPACES.md synchronized. Add regression tests, commit focused changes, and avoid committing private sessions, generated backups, credentials or install artifacts. Document native-runtime limitations rather than presenting mocked tests as real Firefox verification.
 
-  // Edit translation with the countable value in context
-  'some.label.id': {
-    en: n => (n === 1 ? 'One' : 'Not one'),
-  },
-  'some.label.id': {
-    en: n => {
-      if (n === 0) return 'None'
-      if (n < 5) return 'Less than five'
-      if (n === 5) return 'Five'
-      return 'More than five'
-    },
-  }
-
-  // Add new translations
-  'some.label.id': {
-    en: 'Color',
-    en_GB: 'Colour',
-    fr: 'Couleur',
-  },
-  ```
-- Create pull request.
-
-All languages are optional and the fallback mechanism is (if user has the `pt_BR` UI language):  
-`pt_BR` > `pt` > `en` > `label ID`.
-
-
-## Donate
-
-You can also [donate to this project](./DONATE.md).
+See [LICENSE](LICENSE) for the retained MIT license and upstream copyright.

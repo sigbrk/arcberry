@@ -1,1 +1,1 @@
-Tabs tree, bookmarks and history in a highly configurable sidebar.
+Window-based workspaces, container identities, tree tabs and live bookmarks for Firefox.

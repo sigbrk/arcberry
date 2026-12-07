@@ -1,19 +1,12 @@
 name: Bug Report
-description: File a bug report
-labels: []
-projects: []
+description: Report an Arcbery problem
 body:
   - type: textarea
     id: repro
     attributes:
       label: Steps to reproduce
-      description: |
-        Include all steps needed to reproduce this bug, e.g.: Installing other addons, changing browser settings, changing `about:config` properties, changing Sidebery settings, etc...  
-        [How to open Firefox in a new profile](https://support.mozilla.org/en-US/kb/profile-manager-create-remove-switch-firefox-profiles)  
-      value: |
-        - Open Firefox in a new profile
-        - Install Sidebery
-        - 
+      description: Include relevant workspace, container, shortcut and Firefox settings. Use a disposable Firefox profile if possible.
+      placeholder: Load the Arcbery preview and describe the steps.
     validations:
       required: true
   - type: textarea
@@ -25,13 +18,12 @@ body:
   - type: textarea
     id: expected
     attributes:
-      label: Expected behavior, possible causes and additional notes
+      label: Expected behavior
     validations:
       required: true
   - type: input
     attributes:
-      label: System
-      description: "Name, version; e.g.: Windows 11, Manjaro Plasma 6.0 (Wayland) or macOS 14.4"
+      label: Operating system and version
     validations:
       required: true
   - type: input
@@ -41,20 +33,13 @@ body:
       required: true
   - type: input
     attributes:
-      label: Sidebery version
-      description: "To find it, open `about:addons`, click on Sidebery and check `version` field"
+      label: Arcbery version
+      description: Check about:addons or about:debugging.
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
-      label: Logs
-      description: |
-        - Open DevTools (open this url in new tab: `about:devtools-toolbox?id=%7B3c078156-979c-498b-8990-85f7987dd929%7D&type=extension`).
-        - Navigate to `console` tab.
-        - Click on the trash bin icon (at the top-left) to clear console.
-        - Then try to reproduce the issue.
-        - If messages appear, copy and paste them here inside this codeblock, replacing this text.
-      render: code
-    validations:
-      required: false
+      label: Redacted diagnostics or console errors
+      description: Use about:debugging → This Firefox → Arcbery → Inspect, or the workspace Diagnostics menu. Remove private URLs, titles and account data. Never attach real session files or backups.
+      render: text

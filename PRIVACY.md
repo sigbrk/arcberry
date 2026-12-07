@@ -1,27 +1,31 @@
-# Privacy Policy
-- Sidebery does not engage in ad targeting, data collection, or other activities that could compromise your privacy.
-- By default, all data is stored locally on your machine.
-- Sidebery sends data only when synchronization is enabled and only to chosen provider.
-- You can optionally enable one or more synchronization providers (third-party services) to sync your data across multiple devices.
+# Arcbery privacy
 
-## Synchronization providers
-- Firefox Sync privacy policy: https://www.mozilla.org/en-US/privacy/firefox/#sync
-- Google Drive privacy policy: https://policies.google.com/privacy
+This describes the maintained standalone Arcbery extension, not the retained upstream reference code.
 
-## Synchronized data
-You can choose what data will be synchronized (hence, sent to a third-party provider):
-- Sidebery settings
-- Sidebery context menu config
-- Sidebery keybindings
-- Custom styles for Sidebery
-- Selected tabs:
-  - Data that will be sent: Title, URL, site icon, container configs, custom color/title + technical data.
-  - You can check what data is used [here](https://github.com/mbnuqw/sidebery/blob/v5/src/services/tabs.fg.sync.ts).
+## Local data
 
-## Email
+Arcbery uses Firefox's native tab, bookmark, contextual identity and session APIs. It stores workspace identities, names, URLs, titles, tree relationships, bookmark associations, appearance/settings, cached site icons and recovery metadata locally. Saved bookmark trees are native Firefox bookmarks. The extension does not implement telemetry, advertising, remote synchronization or an external favicon lookup service. It uses site icons supplied by Firefox rather than querying a third-party favicon provider. The preview manifest declares no required data collection.
 
-If you email the developer for support or other feedback, the emails with email addresses will be retained for quality assurance purposes. The email addresses will be used only to reply to the concerns or suggestions raised and will never be used for any marketing purpose.
+Firefox's own features, such as bookmark synchronization, downloads, network requests and site storage, are governed by the browser's settings and the relevant services; they are not disabled by Arcbery.
 
-## Feedback
+## Permissions
 
-If you have any questions regarding this privacy policy, you can create a [Discussion](https://github.com/mbnuqw/sidebery/discussions/new/choose) or email me (maxbadryzlov@gmail.com).
+- Tabs and sessions: display, organize, activate, discard, close and restore tabs/windows, and preserve workspace metadata.
+- Bookmarks: save and manage native workspace bookmark trees.
+- Cookies and contextual identities: container-aware tab creation and identity management through Firefox.
+- Storage/unlimitedStorage: local registry, snapshots, settings and recovery records.
+- Alarms and downloads: scheduled local backup files and user-requested exports.
+- Clipboard write: copy URLs, Markdown links and requested diagnostics.
+- Optional webNavigation: user-enabled navigation diagnostics.
+
+Arcbery does not request network interception permissions. Correcting the container after a native tab is created cannot guarantee that Firefox's first request used the intended identity. Containers are not independent Firefox profiles.
+
+## Backups and migration
+
+Backup and recovery JSON, automatic downloads, and converted Zen sessions may contain private browsing URLs, workspace/container names and titles. They are not encrypted. Portable backups do not include login cookies, passwords or full browsing history. Automatic backups can be disabled in Backup / import. Store exports securely and delete them manually when no longer needed.
+
+The Zen migration and anonymization tools operate locally, without network access or source-profile writes. Share only reviewed, sanitized diagnostics or synthetic samples. Never post original sessions or migration backups in issue reports.
+
+## Questions
+
+Use the [project issue tracker](https://github.com/KRIEGER-04/arcberry/issues) for general questions without private information. See [SECURITY.md](SECURITY.md) for vulnerability reporting.

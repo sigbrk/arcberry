@@ -1,5 +1,1 @@
-blank_issues_enabled: false
-contact_links:
-  - name: Question
-    url: https://github.com/mbnuqw/sidebery/discussions
-    about: Ask a question.
+blank_issues_enabled: true
