@@ -35,7 +35,7 @@ fixture = {
              tab(5, 'Ordinary child', 'https://other.example/', parent=1),
              tab(6, 'Root tab', 'https://tab.example/'),
              tab(7, 'Root live bookmark', 'https://live.example/', bookmark='root-live')],
-    'undoAvailable': True, 'domainRoutes': [],
+    'undoAvailable': True, 'redoAvailable': True, 'domainRoutes': [],
     'identities': [{'name':'Work','cookieStoreId':'firefox-container-1','colorCode':'#4488ee'}], 'workspaces': [{'id':'other','name':'Research','status':'closed','containerId':identity,'updated':1}],
 }
 mock = r'''
@@ -46,7 +46,7 @@ const toggle = () => {
   state.workspace.bookmarksVisible = !state.workspace.bookmarksVisible;
   if (!state.workspace.bookmarksVisible) state.tabs.forEach(t=>{if(t.bookmarkId&&!t.active&&!t.url.startsWith('about:'))t.discarded=true});
 };
-window.harness = {calls, state, toggle:()=>{toggle();emit()}, emit, clipboard:''};
+window.harness = {calls, state, toggle:()=>{toggle();emit()}, emit, clipboard:'', closeShortcut:async(windowId=1)=>{for(const fn of listeners){const result=await fn({workspaceCloseShortcut:true,windowId});if(result!==undefined)return result}return null}, closeResult:m=>listeners.forEach(fn=>fn({workspaceCommandResult:true,windowId:1,error:'',...m}))};
 Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{harness.clipboard=text}}});
 const browser = {
   windows:{getCurrent:async()=>({id:1,type:'normal',incognito:false})},
@@ -59,9 +59,11 @@ const browser = {
       if(m.workspaceAction==='importBackup')return {count:2};
       if(m.workspaceAction==='verifyBackup')return {count:2,checksummed:true};
       if(m.workspaceAction==='appearance')state.appearance=m.arg;
+      if(m.workspaceAction==='rename')state.workspace.name=m.arg.name;
       if(m.workspaceAction==='folderColor'){state.folderColors??={};state.folderColors[m.arg.folderId]=m.arg.color}
       if(m.workspaceAction==='bulkImport')return {added:2,skipped:1};
       if(m.workspaceAction==='unloadFolder')return {unloaded:1,remaining:2};
+      if(m.workspaceAction==='closeSelection')return {closed:m.arg.tabIds.length,unloaded:1,remaining:0,reasons:{}};
       if(m.workspaceAction==='markdown')return {text:'- [Docs](<https://docs.example/>)'};
       if(m.workspaceAction==='protectTab')state.tabs.find(t=>t.id===m.arg.tabId).protected=m.arg.protected;
       if(m.workspaceAction==='unloadPolicy')state.workspace.unloadMinutes=m.arg.minutes;
@@ -87,6 +89,32 @@ with sync_playwright() as p:
     page.evaluate('async()=>{\n'+core+'\n'+mock+'\n'+sidebar+'\n}')
     page.locator('.ws-identity').wait_for()
     assert page.locator('.ws-header,.ws-title,.ws-search,.ws-section-head,.ws-row-action').count() == 0
+    assert page.locator('.ws-workspace-header .ws-workspace-name').inner_text()=='Project'
+    assert page.locator('.ws-workspace-header .ws-identity').count()==1
+    # Rename the header in place, not in a separate scrollable panel.
+    header=page.locator('.ws-workspace-header')
+    height=header.bounding_box()['height']
+    page.locator('button.ws-workspace-name').click()
+    editor=header.locator('input.ws-workspace-name')
+    assert editor.evaluate('e=>e===document.activeElement')
+    assert page.locator('.ws-rename-form').count()==0
+    assert abs(header.bounding_box()['height']-height)<1
+    editor.fill('Renamed Project');editor.press('Enter')
+    page.wait_for_function("document.querySelector('button.ws-workspace-name')?.textContent==='Renamed Project'")
+    page.locator('button.ws-workspace-name').click()
+    editor.fill('Cancelled');editor.press('Escape')
+    page.wait_for_function("document.querySelector('button.ws-workspace-name')?.textContent==='Renamed Project'")
+    assert not page.evaluate("harness.calls.some(c=>c.workspaceAction==='rename'&&c.arg.name==='Cancelled')")
+    page.locator('button.ws-workspace-name').click()
+    editor.fill('Project');page.locator('#workspace-content').focus()
+    page.wait_for_function("document.querySelector('button.ws-workspace-name')?.textContent==='Project'")
+    print('PASS: inline header rename, Enter/blur commit, Escape cancellation, stable header height')
+    page.get_by_role('button',name='Workspace options').click()
+    page.get_by_role('menuitem',name='Redo last Arcbery action').click()
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='redo')")
+    page.locator('#workspace-content').focus();page.keyboard.press('Control+Shift+Z')
+    page.wait_for_function("harness.calls.filter(c=>c.workspaceAction==='redo').length===2")
+    page.wait_for_timeout(120)
     assert page.locator('.ws-tab .ws-main').first.evaluate('(e)=>getComputedStyle(e).fontSize') == '15px'
     assert page.locator('.ws-tab').first.evaluate('(e)=>e.getBoundingClientRect().height') >= 34
     assert page.locator('.ws-tree-elbow').count() >= 5
@@ -97,6 +125,43 @@ with sync_playwright() as p:
     assert page.locator('.ws-folder-toggle[aria-expanded="true"]').count() == 2
     assert page.locator('.ws-divider').evaluate('(e)=>e.getBoundingClientRect().height') >= 3
     print('PASS: minimal layout, larger rows, tree guides, prominent folder icons and divider')
+    # Range selection on initial open, icons, blank row areas, disclosures.
+    def selected_keys():
+        return set(page.locator('[data-selection-key][aria-selected="true"]').evaluate_all('(rows)=>rows.map(r=>r.dataset.selectionKey)'))
+    page.locator('#workspace-content').focus();page.keyboard.press('Escape')
+    before=page.evaluate('harness.calls.length')
+    page.locator('[data-tab-id="6"] .ws-page-icon').click(modifiers=['Shift'])
+    assert selected_keys()=={'t:1','t:5','t:6'}, selected_keys()
+    page.locator('[data-tab-id="5"] .ws-main').click(modifiers=['Shift'])
+    assert selected_keys()=={'t:1','t:5'}, selected_keys()
+    page.locator('[data-tab-id="6"]').click(position={'x':2,'y':10},modifiers=['Meta'])
+    assert selected_keys()=={'t:1','t:5','t:6'}, selected_keys()
+    page.locator('[data-tab-id="1"] .ws-tab-toggle').click(modifiers=['Meta'])
+    assert selected_keys()=={'t:5','t:6'}, selected_keys()
+    page.locator('[data-tab-id="1"] .ws-tab-toggle').click(modifiers=['Meta','Shift'])
+    assert selected_keys()=={'t:1','t:5','t:6'}, selected_keys()
+    assert page.evaluate('harness.calls.length')==before
+    page.locator('[data-bookmark-id="folder"] .ws-folder-toggle').dblclick(modifiers=['Shift'])
+    assert page.locator('[data-bookmark-id="folder"]').get_attribute('aria-selected')=='true'
+    assert page.locator('[data-bookmark-id="folder"] .ws-folder-toggle').get_attribute('aria-expanded')=='true'
+    assert page.locator('.ws-inline-edit').count()==0
+    assert page.evaluate('harness.calls.length')==before
+    print('PASS: active-tab anchor, shrinking range, Cmd addition, row and disclosure selection without navigation')
+    page.locator('[data-tab-id="6"] .ws-page-icon').click()
+    page.locator('[data-tab-id="6"].ws-active').wait_for()
+    page.wait_for_timeout(150)
+    page.evaluate("()=>{harness.state.tabs.forEach(t=>t.active=t.id===1);harness.emit()}")
+    page.locator('[data-tab-id="1"].ws-active').wait_for()
+    assert selected_keys()=={'t:1'}, selected_keys()
+    page.locator('[data-tab-id="6"] .ws-main').click(modifiers=['Shift'])
+    assert selected_keys()=={'t:1','t:5','t:6'}, selected_keys()
+    page.evaluate("()=>{harness.state.tabs.forEach(t=>t.active=t.id===5);harness.emit()}")
+    page.locator('[data-tab-id="5"].ws-active').wait_for()
+    assert selected_keys()=={'t:1','t:5','t:6'}, selected_keys()
+    page.evaluate("()=>{harness.state.tabs.forEach(t=>t.active=t.id===1);harness.emit()}")
+    page.locator('[data-tab-id="1"].ws-active').wait_for()
+    page.locator('#workspace-content').focus();page.keyboard.press('Escape')
+    print('PASS: plain icon click, external activation anchor tracking, persistent explicit range')
     # Compare actual layout coordinates, not just declared padding. Root rows
     # with and without children, live or closed, must share one title axis.
     def title_x(selector):
@@ -114,6 +179,64 @@ with sync_playwright() as p:
     page.locator('[data-tab-id="1"] .ws-tab-toggle').click()
     page.locator('[data-tab-id="5"]').wait_for()
     print('PASS: identical title alignment for all node types; children only add tree-depth indentation')
+    # Measure the actual painted icon and title positions for every row kind,
+    # not just the slot. Switching selection or drop state must not move them.
+    def check_icon_geometry():
+        page.evaluate("""()=>{
+          const shell=document.querySelector('#workspace-shell');
+          const rows=[...shell.querySelectorAll('.ws-tree-row')];
+          const savedStyle=shell.style.cssText;
+          const geometry=row=>{
+            const r=row.getBoundingClientRect(),
+              i=row.querySelector('.ws-folder-icon,.ws-favicon:not([hidden]),.ws-favicon-fallback:not([hidden]),.ws-icon:not([hidden])').getBoundingClientRect(),
+              t=row.querySelector('.ws-main').getBoundingClientRect();
+            return {x:i.left+i.width/2-r.left,y:i.top+i.height/2-r.top,
+              title:t.left-r.left,right:i.right-r.left,height:r.height};
+          };
+          const near=(a,b,label)=>{if(Math.abs(a-b)>0.1)throw Error(`${label}: ${a} != ${b}`)};
+          try {
+            for(const height of [28,36,44,52]){
+              shell.style.setProperty('--ws-row-height',height+'px');
+              for(const step of [17,24]){
+                shell.style.setProperty('--ws-tree-step',step+'px');
+                const titles=new Map();
+                for(const row of rows){
+                  const depth=Number(row.style.getPropertyValue('--ws-depth'));
+                  const original=row.className;
+                  const folder=row.classList.contains('ws-folder-row');
+                  const states=folder?['','ws-selected','ws-active-branch','ws-selected ws-active-branch','ws-drop-inside']:['','ws-selected','ws-active','ws-active ws-selected','ws-active ws-drop-inside'];
+                  try {
+                    row.classList.remove('ws-selected','ws-active','ws-active-branch','ws-drop-inside');
+                    const baseClass=row.className;
+                    const base=geometry(row);
+                    for(const state of states){
+                      row.className=baseClass+(state?' '+state:'');
+                      const g=geometry(row);
+                      near(g.x,height/2+depth*step,'Icon center / pill cap');
+                      near(g.y,height/2,'Icon vertical center');
+                      if(depth){const left=parseFloat(getComputedStyle(row,'::before').insetInlineStart);near(left,depth*step,'Highlight indentation')}
+                      else if(row.classList.contains('ws-nested'))throw Error('Root row incorrectly indented');
+                      near(g.x,base.x,'Icon moved on state change');
+                      near(g.title,base.title,'Title moved on state change');
+                      if(g.title-g.right<5)throw Error('Insufficient icon/title clearance');
+                      const titleAxis=g.title-depth*step;
+                      if(titles.has(depth))near(titleAxis,titles.get(depth),'Title column');
+                      else titles.set(depth,titleAxis);
+                      const stem=row.querySelector('.ws-tree-stem');
+                      if(stem){const axis=stem.getBoundingClientRect().left-row.getBoundingClientRect().left;near(axis,g.x,'Tree guide axis')}
+                    }
+                  }finally{row.className=original}
+                }
+              }
+            }
+          }finally{shell.style.cssText=savedStyle}
+        }""")
+    icon_data='data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20width=%2216%22%20height=%2216%22%3E%3Crect%20width=%2216%22%20height=%2216%22%20fill=%22red%22/%3E%3C/svg%3E'
+    page.evaluate("""url=>{for(const id of [1,3,7])harness.state.tabs.find(t=>t.id===id).favIconUrl=url;harness.emit()}""",icon_data)
+    for id in [1,3,7]:
+        page.locator(f'[data-tab-id="{id}"] .ws-favicon:not([hidden])').wait_for()
+    check_icon_geometry()
+    print('PASS: shared icon/title alignment, exact root cap center, nesting, tree guides and selection invariance across row heights')
     # A parent with nested folders and live descendants must really collapse.
     # Activating an ordinary child of an attached tab must not force it open.
     page.evaluate("()=>{harness.state.tabs.forEach(t=>t.active=t.id===4);harness.emit()}")
@@ -184,10 +307,25 @@ with sync_playwright() as p:
     inactive_close = page.locator('[data-tab-id="6"] .ws-tab-close')
     assert inactive_close.evaluate('(e)=>getComputedStyle(e).opacity') == '0'
     assert inactive_close.evaluate('(e)=>getComputedStyle(e).pointerEvents') == 'none'
+    # Hidden controls no longer reserve trailing width. The label's left edge
+    # is unchanged, and visible actions still get their own space.
+    inactive = page.locator('[data-tab-id="6"]')
+    quiet = inactive.locator('.ws-main').bounding_box()
+    bounds = inactive.bounding_box()
+    assert bounds['x']+bounds['width']-quiet['x']-quiet['width'] <= 3
+    inactive.hover()
+    shown = inactive.locator('.ws-main').bounding_box()
+    assert abs(shown['x']-quiet['x']) < 1 and quiet['width']-shown['width'] >= 46
+    page.mouse.move(0, 0)
+    inactive_close.focus()
+    page.wait_for_function("getComputedStyle(document.activeElement).opacity==='1'")
+    page.locator('#workspace-content').focus()
     original_width = ordinary.locator('.ws-main').bounding_box()['width']
+    title_x_before = ordinary.locator('.ws-main').bounding_box()['x']
     ordinary.hover()
     assert close.evaluate('(e)=>getComputedStyle(e).opacity') == '1'
-    assert ordinary.locator('.ws-main').bounding_box()['width'] == original_width
+    assert original_width-ordinary.locator('.ws-main').bounding_box()['width'] >= 22
+    assert ordinary.locator('.ws-main').bounding_box()['x'] == title_x_before
     close.click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='closeTab'&&c.arg.tabId===1)")
     page.mouse.move(0, 0)
@@ -197,7 +335,7 @@ with sync_playwright() as p:
     live.locator('.ws-tab-close').click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='closeTab'&&c.arg.tabId===3)")
     assert page.locator('[data-bookmark-id="b3"] .ws-tab-close').count() == 1
-    print('PASS: visible active close button, hover-only inactive close buttons, no row reflow')
+    print('PASS: visible active close button, hover-only inactive close buttons, reclaimed title width, stable title alignment')
     page.locator('.ws-bookmark .ws-main').filter(has_text='Docs').click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='activate')")
     assert page.evaluate('harness.calls.at(-1).arg') == {'tabId':3,'bookmarkId':'b2'}
@@ -208,7 +346,13 @@ with sync_playwright() as p:
     # live bookmark, ordinary tab, and the active bookmark in the collapsed tray.
     active_row = page.locator('[data-tab-id="3"].ws-active')
     def pill_style(row):
-        return row.evaluate('e=>{const s=getComputedStyle(e);return [s.backgroundColor,s.outlineColor,s.outlineWidth,s.borderRadius,s.boxShadow,s.color]}')
+        # A queued sidebar refresh can replace a node between locator resolution
+        # and the style read. Wait for the connected replacement in that case.
+        for _ in range(5):
+            result=row.evaluate('e=>{if(!e.isConnected)return null;const s=getComputedStyle(e,e.classList.contains("ws-nested")?"::before":null);return [s.backgroundColor,s.outlineColor,s.outlineWidth,s.borderRadius,s.boxShadow,getComputedStyle(e).color]}')
+            if result and result[0]:return result
+            page.wait_for_timeout(60)
+        raise AssertionError('Could not measure active pill')
     page.mouse.move(0, 0)
     page.emulate_media(color_scheme='dark')
     dark = pill_style(active_row)
@@ -289,9 +433,9 @@ with sync_playwright() as p:
     print('PASS: undo action menu')
     page.locator('.ws-identity').click(button='right')
     labels=page.get_by_role('menuitem').all_text_contents()
-    assert labels[0]=='Delete workspace permanently…' and labels[-1]=='Hide bookmarks'
-    assert labels.index('Appearance…') < labels.index('Manage workspaces…')
-    assert page.evaluate('document.activeElement.textContent')==labels[-1]
+    assert labels[:3]==['Hide bookmarks','Close workspace','New bookmark folder…'] and labels[-1]=='Delete workspace permanently…'
+    assert labels.index('Appearance…') > labels.index('Manage workspaces…')
+    assert page.evaluate('document.activeElement.textContent')==labels[0]
     assert 'Unload workspace now' in labels
     page.get_by_role('menuitem',name='Automatic unloading…').click()
     page.get_by_role('menuitem',name='After 30 minutes').click()
@@ -351,7 +495,7 @@ with sync_playwright() as p:
     page.get_by_role('button',name='Confirm workspace transfer').click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='transfer'&&c.arg.bookmarkIds?.includes('nested'))")
     print('PASS: mixed range selection transfers selected folder and visible rows')
-    # Hover delete is reversible and reserves the same width as ordinary tabs.
+    # Hover delete is reversible and only consumes width when visible.
     page.mouse.move(0,0)
     parent = page.locator('[data-bookmark-id="folder"]')
     folder_delete = parent.locator('.ws-folder-delete')
@@ -361,7 +505,7 @@ with sync_playwright() as p:
     page.wait_for_timeout(150)
     parent.hover()
     page.wait_for_function("getComputedStyle(document.querySelector('[data-bookmark-id=folder] .ws-folder-delete')).opacity==='1'")
-    assert parent.locator('.ws-main').bounding_box()['width'] == width
+    assert width-parent.locator('.ws-main').bounding_box()['width'] >= 24
     folder_delete.click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='deleteFolder'&&c.arg.folderId==='folder')")
     page.get_by_role('button',name='Undo folder deletion').wait_for()
@@ -393,7 +537,7 @@ with sync_playwright() as p:
     footer_y = page.locator('.ws-footer').bounding_box()['y']
     page.locator('#workspace-content').evaluate('(e)=>e.scrollTop=e.scrollHeight')
     assert page.locator('[data-tab-id="129"]').is_visible()
-    assert page.locator('[data-tab-id="129"]').bounding_box()['y'] < footer_y
+    assert page.locator('[data-tab-id="129"]').evaluate('(e)=>e.getBoundingClientRect().bottom<=document.querySelector("#workspace-content").getBoundingClientRect().bottom+1')
     assert page.locator('.ws-footer').bounding_box()['y'] == footer_y
     assert page.locator('#workspace-bookmarks').bounding_box()['y'] < 0
     print('PASS: bookmark and tab rows share one scroll pane, footer stays fixed')
@@ -456,15 +600,22 @@ with sync_playwright() as p:
     page.get_by_role('menuitem',name='Appearance…').click()
     page.get_by_label('Font size',exact=True).select_option('19')
     page.get_by_label('Row height',exact=True).select_option('44')
+    page.get_by_label('Row spacing',exact=True).select_option('6')
+    page.get_by_label('Show workspace header').uncheck()
     page.get_by_label('Indentation',exact=True).select_option('24')
     page.get_by_label('Folder color',exact=True).select_option('#f6a823')
     page.get_by_label('Show tree lines').uncheck()
     page.get_by_role('button',name='Save appearance').click()
     page.wait_for_function("harness.state.appearance?.fontSize===19")
     assert page.locator('.ws-tree-row').first.evaluate('(e)=>e.getBoundingClientRect().height')==44
+    assert page.locator('.ws-workspace-header').count()==0
+    assert page.locator('#workspace-shell > .ws-footer .ws-identity').count()==1
+    assert page.locator('#workspace-bookmarks .ws-tree-row').first.evaluate('(e)=>e.nextElementSibling.getBoundingClientRect().top-e.getBoundingClientRect().bottom')==6
     assert page.locator('.ws-tree-row .ws-main').first.evaluate('(e)=>getComputedStyle(e).fontSize')=='19px'
     assert page.locator('#workspace-shell').evaluate("e=>e.classList.contains('ws-no-tree-lines')")
-    page.locator('.ws-identity').click(button='right');page.get_by_role('menuitem',name='Appearance…').click()
+    page.locator('.ws-identity').click(button='right')
+    assert page.get_by_role('menuitem').all_text_contents()[:3]==['Hide bookmarks','Close workspace','New bookmark folder…']
+    page.get_by_role('menuitem',name='Appearance…').click()
     page.get_by_role('button',name='Reset appearance defaults').click();page.get_by_role('button',name='Save appearance').click()
     page.wait_for_function("harness.state.appearance.fontSize===15")
     print('PASS: appearance preferences apply exact row geometry and reset to defaults')
@@ -511,9 +662,13 @@ with sync_playwright() as p:
     page.wait_for_function("document.querySelector('#workspace-bookmarks')?.classList.contains('ws-virtual')")
     total=page.locator('#workspace-bookmarks').get_attribute('data-row-count')
     assert int(total)>20000
-    pane=page.locator('#workspace-content');page.keyboard.press('Escape');pane.evaluate('(el)=>el.scrollTop=(Number(el.querySelector("#workspace-bookmarks").dataset.rowCount)-20000)*36')
+    pane=page.locator('#workspace-content');page.keyboard.press('Escape');pane.evaluate('(el)=>el.scrollTop=(Number(el.querySelector("#workspace-bookmarks").dataset.rowCount)-20000 )*(parseFloat(getComputedStyle(el.closest("#workspace-shell")).getPropertyValue("--ws-row-height"))+parseFloat(getComputedStyle(el.closest("#workspace-shell")).getPropertyValue("--ws-row-spacing")))')
+    page.evaluate('harness.toggle()');page.locator('#workspace-shell.ws-shelf-collapsed').wait_for()
+    page.evaluate('harness.toggle()');page.locator('.ws-divider').wait_for()
+    page.wait_for_function("()=>{const r=document.querySelector('.ws-divider').getBoundingClientRect(),v=document.querySelector('#workspace-content').getBoundingClientRect();return Math.abs(r.top+r.height/2-v.top-v.height/2)<2}")
+    pane.evaluate('(el)=>el.scrollTop=(Number(el.querySelector("#workspace-bookmarks").dataset.rowCount)-20000)*(parseFloat(getComputedStyle(el.closest("#workspace-shell")).getPropertyValue("--ws-row-height"))+parseFloat(getComputedStyle(el.closest("#workspace-shell")).getPropertyValue("--ws-row-spacing")))')
     first=page.locator('[data-bookmark-id="big0"] .ws-main');first.wait_for();first.click(modifiers=['Meta'])
-    pane.evaluate('(el)=>el.scrollTop=(Number(el.querySelector("#workspace-bookmarks").dataset.rowCount)-19000)*36')
+    pane.evaluate('(el)=>el.scrollTop=(Number(el.querySelector("#workspace-bookmarks").dataset.rowCount)-19000 )*(parseFloat(getComputedStyle(el.closest("#workspace-shell")).getPropertyValue("--ws-row-height"))+parseFloat(getComputedStyle(el.closest("#workspace-shell")).getPropertyValue("--ws-row-spacing")))')
     page.wait_for_function("!!document.querySelector('[data-bookmark-id=big1000]')")
     page.locator('[data-bookmark-id="big1000"] .ws-main').click(modifiers=['Shift'])
     page.locator('[data-bookmark-id="big1000"] .ws-main').click(button='right')
@@ -530,7 +685,6 @@ with sync_playwright() as p:
     print('PASS: 20,000+ bookmark rows virtualized, far scrolling and offscreen range selection')
     # Firefox-provided favicons replace placeholders for ordinary and attached
     # tabs, update on navigation, and fall back when missing or broken.
-    icon_data='data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20width=%2216%22%20height=%2216%22%3E%3Crect%20width=%2216%22%20height=%2216%22%20fill=%22red%22/%3E%3C/svg%3E'
     page.evaluate("""url=>{for(const id of [1,3,7])harness.state.tabs.find(t=>t.id===id).favIconUrl=url;harness.emit()}""",icon_data)
     for id in [1,3,7]:
         row=page.locator(f'[data-tab-id="{id}"]')
@@ -582,7 +736,10 @@ with sync_playwright() as p:
         ('[data-bookmark-id="root-live"]','Rename bookmark','editBookmark','bookmarkId','root-live'),
         ('[data-tab-id="1"]','Rename tab','renameTab','tabId',1),
     ]:
-        row=page.locator(selector);row.scroll_into_view_if_needed()
+        page.wait_for_timeout(150)
+        pane.evaluate("(el)=>el.scrollTop=el.scrollHeight" if key=="tabId" else "(el)=>el.scrollTop=0")
+        page.wait_for_timeout(120)
+        row=page.locator(selector);row.wait_for()
         before=page.evaluate("harness.calls.filter(c=>['openBookmark','expand','activate'].includes(c.workspaceAction)).length")
         row.locator('.ws-main').dblclick()
         editor=page.get_by_label(label,exact=True);editor.wait_for();editor.fill('Inline renamed '+str(value));editor.press('Enter')
@@ -607,5 +764,87 @@ with sync_playwright() as p:
     page.locator('[data-bookmark-id="nested"]').wait_for()
     assert page.locator('[data-bookmark-id="nested"]').evaluate("e=>getComputedStyle(e.querySelector('.ws-folder-toggle')).color===getComputedStyle(e.querySelector('.ws-main')).color")
     print('PASS: top-panel auto-scroll and focus; default folder matches text color')
+    # Fresh fixture for context-menu tests; avoid selection and virtual-list
+    # state from the earlier large-tree and appearance scenarios.
+    page.close()
+    page = browser.new_page(viewport={'width':360,'height':780})
+    page.set_default_timeout(5000)
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.set_content('<style>'+(source/'sidebar.css').read_text()+'</style><div id="workspace-shell" hidden></div>')
+    page.evaluate('''()=>{const storage=new Map();Object.defineProperty(window,'sessionStorage',{value:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)}})}''')
+    page.evaluate('async()=>{\n'+core+'\n'+mock+'\n'+sidebar+'\n}')
+    page.locator('.ws-identity').wait_for()
+    expected=['Copy URL','Mute tab','Move to workspace…','Protect tab from unloading','New child tab']
+    for selector, target in [
+        ('[data-tab-id="1"]','https://ordinary.example/'),
+        ('[data-tab-id="3"]','https://docs.example/changed'),
+        ('[data-tab-id="4"]','https://child.example/'),
+        ('[data-tab-id="2"]',url),
+        ('[data-bookmark-id="b3"]','https://reference.example/'),
+    ]:
+        page.locator(selector+' .ws-main').click(button='right')
+        labels=page.get_by_role('menuitem').all_text_contents()
+        if 'bookmark-id' in selector:
+            assert labels[:2]==['Copy URL','Move bookmark to workspace…'],labels
+            assert 'Copy link as Markdown' in labels and 'Mute tab' not in labels
+        else:
+            assert labels[:5]==expected,labels
+            assert labels.count('Move to workspace…')==1 and 'Copy links as Markdown' in labels
+        before=page.evaluate('harness.calls.length')
+        page.get_by_role('menuitem',name='Copy URL',exact=True).click()
+        page.wait_for_function('target=>harness.clipboard===target',arg=target)
+        assert page.evaluate('harness.calls.length')==before # no background mutation or Markdown request
+    print('PASS: ordered context menus and exact plain-text URLs for ordinary tabs, live bookmarks, temporary children and unopened bookmarks')
+    page.evaluate("()=>{const t=harness.state.tabs.find(t=>t.id===1);t.muted=true;t.protected=true;harness.emit()}")
+    page.locator('[data-tab-id="1"] .ws-protection[aria-pressed="true"]').wait_for()
+    page.locator('[data-tab-id="1"] .ws-main').click(button='right')
+    assert page.get_by_role('menuitem').all_text_contents()[:5]==['Copy URL','Unmute tab','Move to workspace…','Remove tab protection','New child tab']
+    page.keyboard.press('Escape')
+    page.locator('[data-bookmark-id="folder"] .ws-main').click(button='right')
+    assert page.get_by_role('menuitem',name='Copy URL',exact=True).count()==0
+    assert page.get_by_role('menuitem',name='Copy folder links as Markdown').count()==1
+    page.keyboard.press('Escape')
+    page.locator('[data-tab-id="1"] .ws-main').click()
+    page.locator('[data-tab-id="5"] .ws-main').click(modifiers=['Control'])
+    page.locator('[data-tab-id="1"] .ws-main').click(button='right')
+    labels=page.get_by_role('menuitem').all_text_contents()
+    assert 'Copy URL' not in labels and 'Copy links as Markdown' in labels and 'Move to workspace…' in labels
+    print('PASS: dynamic mute/protection labels; folder and multi-selection actions preserved')
+    # Selection-aware close shortcut. Mixed selections use the same payload
+    # as the context menu, and do not claim a webpage-focused shortcut.
+    page.keyboard.press('Escape')
+    page.evaluate("()=>{harness.state.tabs.find(t=>t.id===1).protected=false;harness.emit()}")
+    page.wait_for_function('!document.querySelector(`[data-tab-id="1"] .ws-protected`)')
+    page.locator('#workspace-content').focus();page.keyboard.press('Escape')
+    page.locator('[data-tab-id="1"] .ws-main').click()
+    assert page.evaluate('harness.closeShortcut()') is None # native fallback for an ordinary single click
+    page.locator('[data-tab-id="6"] .ws-main').click(modifiers=['Meta'])
+    page.locator('[data-bookmark-id="folder"] .ws-folder-toggle').click(modifiers=['Meta'])
+    page.locator('[data-bookmark-id="b3"] .ws-main').click(modifiers=['Meta'])
+    target=page.evaluate('harness.closeShortcut()')
+    assert set(target['tabIds'])=={1,6} and set(target['bookmarkIds'])=={'folder','b3'},target
+    assert target['workspaceId']=='test'
+    assert page.evaluate('harness.closeShortcut(999)') is None
+    page.evaluate("()=>{const original=document.hasFocus;document.hasFocus=()=>false;harness.restoreFocus=()=>{document.hasFocus=original}}")
+    assert page.evaluate('harness.closeShortcut()') is None
+    page.evaluate('harness.restoreFocus()')
+    page.locator('[data-bookmark-id="folder"] .ws-main').click(button='right')
+    page.get_by_role('menuitem',name='Close selected tabs / unload folders').click()
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='closeSelection')")
+    sent=page.evaluate("harness.calls.filter(c=>c.workspaceAction==='closeSelection').at(-1).arg")
+    assert set(sent['tabIds'])=={1,6} and set(sent['bookmarkIds'])=={'folder','b3'},sent
+    assert not selected_keys(),selected_keys()
+    page.locator('button.ws-workspace-name').click()
+    assert page.evaluate('harness.closeShortcut()')=={'ignore':True}
+    page.locator('input.ws-workspace-name').press('Escape')
+    page.locator('[data-tab-id="1"] .ws-main').click()
+    page.locator('[data-tab-id="6"] .ws-main').click(modifiers=['Meta'])
+    page.evaluate("()=>{harness.state.tabs.find(t=>t.id===1).protected=true;harness.emit()}")
+    page.locator('[data-tab-id="1"] .ws-protection[aria-pressed="true"]').wait_for()
+    page.evaluate('()=>window.confirm=()=>false')
+    assert page.evaluate('harness.closeShortcut()')=={'ignore':True}
+    page.evaluate('()=>window.confirm=()=>true')
+    assert page.evaluate('harness.closeShortcut()')['confirmed'] is True
+    print('PASS: selection-aware close shortcut, mixed context menu payload, single-tab fallback, focus/edit guard and protected confirmation')
     assert not errors,errors
     browser.close()

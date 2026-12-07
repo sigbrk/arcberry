@@ -500,6 +500,21 @@
     },
     "workspace_undo": {
       "description": "Undo last Arcbery action"
+    },
+    "workspace_redo": {
+      "description": "Redo last Arcbery action"
+    },
+    "workspace_close_selection": {
+      "description": "Close selected tabs or unload selected folders"
+    },
+    "workspace_new_tab": {
+      "description": "New tab in current workspace identity"
+    },
+    "workspace_previous_visible_tab": {
+      "description": "Previous tab in Arcbery sidebar order"
+    },
+    "workspace_next_visible_tab": {
+      "description": "Next tab in Arcbery sidebar order"
     }
   },
   "browser_action": {

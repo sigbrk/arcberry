@@ -104,6 +104,49 @@ export function projectTabs(tabs, { shelfVisible = true } = {}) {
   return { roots, children, attached }
 }
 
+// Single logical row projection for both the sidebar and keyboard navigation.
+// Includes offscreen rows, but not hidden descendants or unopened bookmarks in
+// the tab traversal. The caller owns the transient collapsed-folder peek map.
+export function projectSidebarRows(tabs, root, { shelfVisible=true, expanded=[], peekFolders=new Map() }={}) {
+  const projection=projectTabs(tabs,{shelfVisible}),active=tabs.find(t=>t.active)
+  const nodeIndex=flattenBookmarks(root),expandedSet=new Set(expanded),tabById=new Map(tabs.map(t=>[t.id,t]))
+  const bookmarkParents=new Map();for(const n of nodeIndex.values())for(const c of n.children??[])bookmarkParents.set(c.id,n.id)
+  const ancestry=t=>{const seen=new Set();while(t&&!seen.has(t.id)){seen.add(t.id);if(projection.attached.get(t.bookmarkId)?.id===t.id){const folders=new Set();let p=bookmarkParents.get(t.bookmarkId);while(p&&!folders.has(p)){folders.add(p);p=bookmarkParents.get(p)}return folders}t=tabById.get(t.parentId)}return new Set()}
+  const activeFolderIds=ancestry(active),activeTabAncestors=new Set();let ancestor=active
+  while(ancestor&&!activeTabAncestors.has(ancestor.id)){activeTabAncestors.add(ancestor.id);if(ancestor.bookmarkId&&projection.attached.has(ancestor.bookmarkId))break;ancestor=tabById.get(ancestor.parentId)}
+  for(const [fid,tid] of peekFolders)if(expandedSet.has(fid)||!ancestry(tabById.get(tid)).has(fid))peekFolders.delete(fid)
+  const peekFor=b=>{if(expandedSet.has(b.id))return null;if(active&&activeFolderIds.has(b.id))peekFolders.set(b.id,active.id);return tabById.get(peekFolders.get(b.id))??null}
+  const visibleBookmark=b=>b.type!=='separator'
+  const bookmarkRows=[],tabRows=[]
+  const tabRow=(tab,path,children=[],peek=false,inBookmarks=false)=>({kind:'tab',tab,tabId:tab.id,path,children,peek,inBookmarks})
+  const bookmarkRow=(bookmark,path,leafOnly=false,peek=null)=>({kind:'bookmark',bookmark,tabId:projection.attached.get(bookmark.id)?.id,path,leafOnly,peek})
+  function collectTab(t,path,rows,seen=new Set(),inBookmarks=false){
+    if(seen.has(t.id))return;seen.add(t.id)
+    const children=(projection.children.get(t.id)??[]).filter(child=>!seen.has(child.id))
+    const reveal=!!(t.folded&&active&&active.id!==t.id&&activeTabAncestors.has(t.id)&&!active.bookmarkId)
+    rows.push(tabRow(t,path,children,reveal,inBookmarks))
+    if(!t.folded)children.forEach((child,i)=>collectTab(child,[...path,i<children.length-1],rows,seen,inBookmarks))
+    else if(reveal&&!seen.has(active.id)){seen.add(active.id);rows.push(tabRow(active,[...path,false],[],false,inBookmarks))}
+  }
+  function collectBookmark(b,path,rows){
+    const t=projection.attached.get(b.id),peek=!b.url?peekFor(b):null
+    rows.push(bookmarkRow(b,path,false,peek))
+    if(!b.url&&expandedSet.has(b.id)){
+      const children=(b.children??[]).filter(visibleBookmark)
+      children.forEach((child,i)=>collectBookmark(child,[...path,i<children.length-1],rows))
+    }else if(peek){
+      const saved=peek.bookmarkId&&nodeIndex.get(peek.bookmarkId),p=[...path,false]
+      rows.push(saved?bookmarkRow(saved,p,true):tabRow(peek,p,[],false,true))
+    }else if(t&&!t.folded){const children=projection.children.get(t.id)??[];children.forEach((child,i)=>collectTab(child,[...path,i<children.length-1],rows,new Set(),true))}
+    else if(t?.folded&&active&&active.id!==t.id&&activeTabAncestors.has(t.id)&&!active.bookmarkId)rows.push(tabRow(active,[...path,false],[],false,true))
+  }
+  if(shelfVisible)for(const b of (root?.children??[]).filter(visibleBookmark))collectBookmark(b,[],bookmarkRows)
+  if(!shelfVisible&&active?.bookmarkId)collectTab(active,[],tabRows)
+  for(const t of projection.roots)collectTab(t,[],tabRows)
+  const tabOrder=[...new Set([...bookmarkRows,...tabRows].map(r=>r.tabId).filter(Number.isInteger))]
+  return {projection,active,nodeIndex,expandedSet,tabById,bookmarkParents,activeFolderIds,activeTabAncestors,visibleBookmark,bookmarkRows,tabRows,tabOrder}
+}
+
 // Firefox 149+ exposes splitViewId, -1 when there is no split.
 export const inSplitView = tab => Number.isInteger(tab.splitViewId) && tab.splitViewId >= 0
 export function domainOf(url) {
@@ -133,11 +176,11 @@ export function markdownLinks(node) {
 export function faviconOrigin(url) {try{const u=new URL(url);return ['http:','https:'].includes(u.protocol)?u.origin:null}catch{return null}}
 
 // Profile-wide appearance preferences, shared by the renderer and persistence.
-export const appearanceDefaults = Object.freeze({fontSize:15,rowHeight:36,indent:17,folderColor:'default',treeLines:true})
+export const appearanceDefaults = Object.freeze({fontSize:15,rowHeight:36,rowSpacing:3,indent:17,folderColor:'default',treeLines:true,showHeader:true})
 export function normalizeAppearance(value={}) {
   const number=(key,min,max)=>Number.isInteger(value?.[key])&&value[key]>=min&&value[key]<=max?value[key]:appearanceDefaults[key]
   const fontSize=number('fontSize',12,22)
-  return {fontSize,rowHeight:Math.max(fontSize+12,number('rowHeight',28,52)),indent:number('indent',10,30),
+  return {fontSize,rowHeight:Math.max(fontSize+12,number('rowHeight',28,52)),indent:number('indent',10,30),rowSpacing:number('rowSpacing',0,8),showHeader:value?.showHeader!==false,
     folderColor:/^#[0-9a-f]{6}$/i.test(value?.folderColor??'')?value.folderColor:'default',treeLines:value?.treeLines!==false}
 }
 // Paste one URL per line or Markdown links/bullets. Reject unexpected text

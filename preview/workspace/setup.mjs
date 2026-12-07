@@ -34,10 +34,15 @@ function makeButton(label, title, fn, cls='') {
 function showWorkspaces() {
   const list=$('restore-list'); list.replaceChildren()
   const term=$('search').value.trim().toLowerCase()
-  const items=[...state.workspaces].sort((a,b)=>b.updated-a.updated).filter(w=>`${w.name} ${w.status} ${identityName(w.containerId)}`.toLowerCase().includes(term))
-  for(const [heading,group] of [['Open workspaces',items.filter(w=>w.status==='open')],['Saved workspaces',items.filter(w=>w.status!=='open')]]) {
+  const all=[...state.workspaces].sort((a,b)=>b.updated-a.updated)
+  const items=all.filter(w=>`${w.name} ${w.status} ${identityName(w.containerId)}`.toLowerCase().includes(term))
+  const savedCount=all.filter(w=>w.status!=='open').length
+  $('restore-count').textContent=`${savedCount} saved · ${all.length-savedCount} open${term?` · ${items.length} matching`:''}`
+  // Imported workspaces are saved/closed, not live windows. List them
+  // first so active windows cannot hide the restore targets below them.
+  for(const [heading,group] of [['Saved workspaces',items.filter(w=>w.status!=='open')],['Open workspaces',items.filter(w=>w.status==='open')]]) {
     if(!group.length)continue
-    const label=document.createElement('p');label.className='ws-group-label';label.textContent=heading;list.append(label)
+    const label=document.createElement('p');label.className='ws-group-label';label.textContent=`${heading} (${group.length})`;list.append(label)
     for(const w of group){
       const row=document.createElement('div');row.className='ws-choice-row'
       const button=makeButton('',`${w.status==='open'?'Focus':'Restore'} ${w.name}`,()=>perform('restore',{workspaceId:w.id}),'ws-choice')
@@ -80,5 +85,6 @@ try {
   identity.addEventListener('change',updateIdentity)
   $('search').addEventListener('input',showWorkspaces)
   browser.runtime.onMessage.addListener(m=>{if(m?.workspaceChanged&&m.windowId===winId)void refreshWorkspaces()})
+  window.addEventListener('focus',()=>void refreshWorkspaces())
   form.addEventListener('submit',e=>{e.preventDefault();perform('initialize',{name:$('name').value,containerId:identity.value==='new'?undefined:identity.value,newIdentity:identity.value==='new'?$('identity-name').value:undefined})})
 } catch(e){showError(e);status.hidden=true}

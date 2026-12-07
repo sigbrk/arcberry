@@ -23,3 +23,15 @@ test('packaged Arcbery workspace modules match the tested sources',()=>{
   const src=new URL('../../src/workspace/',import.meta.url)
   for(const name of readdirSync(new URL('workspace/',preview)))assert.deepEqual(readFileSync(new URL('workspace/'+name,preview)),readFileSync(new URL(name,src)),name)
 })
+
+test('both visible-order navigation shortcuts are assignable without overriding native shortcuts',()=>{
+  for(const name of ['workspace_previous_visible_tab','workspace_next_visible_tab']){
+    assert.ok(manifest.commands[name]?.description);assert.equal(manifest.commands[name].suggested_key,undefined)
+    const fork=JSON.parse(readFileSync(new URL('../../src/manifest.json',import.meta.url),'utf8'));assert.deepEqual(fork.commands[name],manifest.commands[name])
+  }
+})
+
+test('selection-aware close command is assignable without overriding native Close Tab',()=>{
+  const name='workspace_close_selection',fork=JSON.parse(readFileSync(new URL('../../src/manifest.json',import.meta.url),'utf8'))
+  assert.ok(manifest.commands[name]?.description);assert.equal(manifest.commands[name].suggested_key,undefined);assert.deepEqual(fork.commands[name],manifest.commands[name])
+})

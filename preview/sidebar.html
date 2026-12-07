@@ -1,1 +1,5 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Arcbery</title><link rel="stylesheet" href="workspace/sidebar.css"></head><body><div id="workspace-shell" hidden></div><script type="module" src="workspace/sidebar.mjs"></script></body></html>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>Arcbery</title><style>
+/* Paint the extension canvas before workspace modules or state are loaded.
+ * Match the shell background in both color schemes. */
+:root { color-scheme: light dark; background-color: light-dark(#f3f4f6, #202226); }
+</style><link rel="stylesheet" href="workspace/sidebar.css"></head><body><div id="workspace-shell" hidden></div><script type="module" src="workspace/sidebar.mjs"></script></body></html>

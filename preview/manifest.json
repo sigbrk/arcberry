@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Arcbery",
-  "version": "0.32.0",
+  "version": "0.50.0",
   "description": "Arcbery development preview: window-based workspaces, tree tabs and live bookmarks. Based on Sidebery.",
   "browser_specific_settings": {
     "gecko": {
@@ -65,6 +65,21 @@
     },
     "workspace_undo": {
       "description": "Undo last Arcbery action"
+    },
+    "workspace_redo": {
+      "description": "Redo last Arcbery action"
+    },
+    "workspace_close_selection": {
+      "description": "Close selected tabs or unload selected folders"
+    },
+    "workspace_new_tab": {
+      "description": "New tab in current workspace identity"
+    },
+    "workspace_previous_visible_tab": {
+      "description": "Previous tab in Arcbery sidebar order"
+    },
+    "workspace_next_visible_tab": {
+      "description": "Next tab in Arcbery sidebar order"
     },
     "workspace_mru": {
       "description": "Switch to previous workspace tab"

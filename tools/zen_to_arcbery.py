@@ -138,6 +138,7 @@ def convert(source, identities=None, *, ordinary_as_bookmarks=False):
     raw_folders = records(source.get('folders'))
     groups = {key(g.get('id')): g for g in records(source.get('groups'))}
     spaces = {}
+    space_containers = {}
     folder_data = {}
     stats = Counter()
     issues = Counter()
@@ -166,6 +167,7 @@ def convert(source, identities=None, *, ordinary_as_bookmarks=False):
         if sid in spaces:
             raise ValueError('Duplicate workspace ID.')
         wsid = fresh('workspace')
+        space_containers[sid] = cid
         spaces[sid] = {'id': wsid, 'name': name, 'containerId': ctx(cid), 'status': 'closed',
                        'bookmarksVisible': True, 'expanded': [], 'unloadMinutes': 0,
                        'tabs': [], 'root': {'id': fresh('root'), 'title': name, 'children': []}}
@@ -261,18 +263,27 @@ def convert(source, identities=None, *, ordinary_as_bookmarks=False):
             raise ValueError('Invalid or oversized saved URL; no output written.')
         label=t.get('zenStaticLabel')
         name = title(label if isinstance(label,str) and label.strip() else chosen.get('title'), url)
-        cid = container(t.get('userContextId'))
+        # Space membership, including folder-inferred membership, is the
+        # authoritative identity. Arc imports into Zen can retain stale or
+        # default per-tab identities. Never create containers from such IDs.
         sid = key(t.get('zenWorkspace'))
+        if fid:
+            if sid and sid != folder_spaces[fid]:
+                raise ValueError('Tab and its folder have different workspace IDs.')
+            sid = folder_spaces[fid]
+        try:
+            cid = container(t.get('userContextId'))
+        except ValueError:
+            if sid not in spaces:
+                raise  # No authoritative space identity to fall back to.
+            cid = None
+            issues['invalid_tab_identity'] += 1
         if t.get('zenEssential') and not sid:
             if cid not in essential_spaces:
                 e = object()  # private internal key, cannot collide with a Zen ID
                 essential_spaces[cid] = e
                 add_space(e, 'Zen Essentials' if cid == 0 else f'Zen Essentials — {ctx(cid)}', cid)
             sid = essential_spaces[cid]
-        elif fid:
-            if sid and sid != folder_spaces[fid]:
-                raise ValueError('Tab and its folder have different workspace IDs.')
-            sid = folder_spaces[fid]
         if sid not in spaces:
             # Preserve orphan tabs in a recovery workspace rather than assign
             # them to a guessed project. Keep the source identity.
@@ -281,9 +292,12 @@ def convert(source, identities=None, *, ordinary_as_bookmarks=False):
                 e = object(); recoveries[rkey] = e; add_space(e, 'Recovered Zen tabs', cid)
             sid = recoveries[rkey];issues['orphan_tabs_recovered'] += 1
         ws = spaces[sid]
-        if ctx(cid) != ws['containerId']:
+        if cid != space_containers[sid]:
             issues['tab_identity_mismatch'] += 1
+            stats['tabs_container_remapped'] += 1
             workspace_issues[sid] += 1
+        # Pinned and grouped bookmarks inherit the workspace identity when
+        # opened. Ordinary snapshots explicitly use that same identity.
         if pinned:
             node = {'id': fresh('bookmark'), 'title': name, 'url': url}
             children[(sid, fid)].append((('tab',tid), node, i, i))
@@ -385,7 +399,7 @@ def main():
     p.add_argument('session',type=Path)
     p.add_argument('--containers',type=Path,help='Defaults to containers.json next to the session.')
     p.add_argument('-o','--output',type=Path,help='Write local Arcbery backup. Omit for dry-run counts.')
-    p.add_argument('--allow-container-remap',action='store_true',help='Accept assigning tabs to their workspace identity when Zen tab identities differ.')
+    p.add_argument('--allow-container-remap',action='store_true',help='Compatibility option; workspace container remapping is now automatic.')
     p.add_argument('--ordinary-as-bookmarks',action='store_true',help='Save temporary tabs as bookmarks rather than unloaded tab snapshots.')
     p.add_argument('--allow-sample',action='store_true',help='Permit converting anonymized sample to test-only data.')
     args=p.parse_args()
@@ -396,8 +410,6 @@ def main():
         print(json.dumps(report,indent=2))
         if not args.output:return
         if report['sample'] and not args.allow_sample:raise ValueError('Synthetic sample cannot be used as a real migration; use --allow-sample only for testing.')
-        if report['warnings'].get('tab_identity_mismatch') and not args.allow_container_remap:
-            raise ValueError('Container mismatches found. Review dry run; use --allow-container-remap only if assigning those tabs to workspace identities is intended.')
         if report['warnings'].get('live_folder_metadata_not_supported'):
             raise ValueError('Live-folder providers are not supported; conversion not written.')
         payload=json.dumps(data,ensure_ascii=False,indent=2).encode('utf-8')

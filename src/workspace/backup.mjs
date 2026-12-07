@@ -65,13 +65,25 @@ export async function verifyBackup(text) {
   }
   return data
 }
+// Firefox Places stores serialized URLs, not necessarily the original string.
+// Compare URL serialization only here: do not weaken live-tab matching or
+// discard query strings, fragments, path case, or meaningful trailing slashes.
+function sameImportedUrl(expected, actual) {
+  if(expected===actual)return true
+  if(typeof expected!=='string'||typeof actual!=='string')return false
+  try { return new URL(expected).href===new URL(actual).href } catch { return false }
+}
 // Verify the native bookmark store after import, ignoring newly allocated IDs
-// but checking every mapped ID, item type, URL, title and sibling order.
-export function verifyImportedTree(expected, actual, map, root=true) {
-  check(actual&&map.get(expected.id)===actual.id,'imported bookmark ID mismatch')
-  check(root||expected.title===(actual.title??''),'imported title mismatch')
-  check(expected.url===actual.url&&(expected.type==='separator')===(actual.type==='separator'),'imported bookmark type or URL mismatch')
+// but checking every mapped ID, item type, destination, title and sibling order.
+// Report a source location without exposing private URLs or titles in the journal.
+export function verifyImportedTree(expected, actual, map, root=true, location='root') {
+  const at=message=>`${message} (${location})`
+  check(actual&&map.get(expected.id)===actual.id,at('imported bookmark ID mismatch'))
+  check(root||expected.title===(actual.title??''),at('imported title mismatch'))
+  const expectedType=expected.type==='separator'?'separator':expected.url!==undefined?'bookmark':'folder'
+  const actualType=actual.type??(actual.url!==undefined?'bookmark':'folder')
+  check(expectedType===actualType&&sameImportedUrl(expected.url,actual.url),at('imported bookmark type or URL mismatch'))
   const children=expected.children??[], stored=actual.children??[]
-  check(children.length===stored.length,'imported child count mismatch')
-  for(let i=0;i<children.length;i++)verifyImportedTree(children[i],stored[i],map,false)
+  check(children.length===stored.length,at('imported child count mismatch'))
+  for(let i=0;i<children.length;i++)verifyImportedTree(children[i],stored[i],map,false,`${location}/${i+1}`)
 }
