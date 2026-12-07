@@ -24,10 +24,12 @@ test('packaged Arcbery workspace modules match the tested sources',()=>{
   for(const name of readdirSync(new URL('workspace/',preview)))assert.deepEqual(readFileSync(new URL('workspace/'+name,preview)),readFileSync(new URL(name,src)),name)
 })
 
-test('both visible-order navigation shortcuts are assignable without overriding native shortcuts',()=>{
-  for(const name of ['workspace_previous_visible_tab','workspace_next_visible_tab']){
-    assert.ok(manifest.commands[name]?.description);assert.equal(manifest.commands[name].suggested_key,undefined)
-    const fork=JSON.parse(readFileSync(new URL('../../src/manifest.json',import.meta.url),'utf8'));assert.deepEqual(fork.commands[name],manifest.commands[name])
+test('visible-order navigation defaults to physical Ctrl+K/J on macOS and is unassigned elsewhere',()=>{
+  const fork=JSON.parse(readFileSync(new URL('../../src/manifest.json',import.meta.url),'utf8'))
+  for(const [name,key] of [['workspace_previous_visible_tab','MacCtrl+K'],['workspace_next_visible_tab','MacCtrl+J']]){
+    assert.ok(manifest.commands[name]?.description)
+    assert.deepEqual(manifest.commands[name].suggested_key,{mac:key})
+    assert.deepEqual(fork.commands[name],manifest.commands[name])
   }
 })
 

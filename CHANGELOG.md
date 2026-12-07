@@ -2,6 +2,11 @@
 
 This records the standalone Arcbery development releases. For current behavior, use the [user guide](WORKSPACES.md). Older implementation notes may describe behavior superseded by later versions.
 
+## v0.52
+
+- Default macOS sidebar-order navigation to Control+K (previous) and Control+J (next), without changing defaults on other platforms or forcing existing custom mappings.
+- Document recommended macOS shortcuts and conflicting native Firefox commands to release first.
+
 ## v0.51
 
 - Inline tab, bookmark, folder and workspace renaming supports native caret placement and text selection while retaining initial select-all. Editing temporarily disables row dragging.

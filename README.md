@@ -6,7 +6,7 @@
 
 Arcbery is a standalone Firefox extension designed for a workspace-centric browsing workflow. Each workspace occupies a Firefox window and has an assigned container, persistent bookmark shelf and live tab tree. Saved research stays organized even when its pages are unloaded or its window is closed.
 
-**Current development release:** v0.51 · Firefox 128+ · unsigned temporary add-on.
+**Current development release:** v0.52 · Firefox 128+ · unsigned temporary add-on.
 
 ## Features
 
@@ -26,7 +26,7 @@ Use a dedicated Firefox profile for development testing. Download an install ZIP
 ```sh
 git clone https://github.com/KRIEGER-04/arcberry.git
 cd arcberry
-python3 tools/package-preview.py arcbery-install-v0.51.zip
+python3 tools/package-preview.py arcbery-install-v0.52.zip
 ```
 
 Open `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on**, then choose the generated ZIP or `preview/manifest.json` in the checkout. Click the Arcbery toolbar button to open the sidebar. The repository/source ZIP itself is not an installable extension.
@@ -40,7 +40,31 @@ Firefox removes temporary add-ons on restart. Export a backup before updating, a
 3. Save tabs to bookmarks, create folders, open child tabs, and drag branches to organize them.
 4. Hide the bookmark shelf when you want to focus on ordinary tabs. Close and restore workspaces as needed.
 
-Configure keyboard commands in `about:addons` → gear → **Manage Extension Shortcuts**. The [user guide](WORKSPACES.md#keyboard-shortcuts) includes defaults, suggested macOS mappings and Firefox shortcut limitations.
+## Recommended macOS shortcuts
+
+Use these mappings for a workspace-centric browsing workflow. **Cmd** (⌘) and **Control** (⌃) are different keys on macOS.
+
+1. Open `about:keyboard` (Firefox 147+). Search for the native command names in the last column, then clear or reassign only their conflicting bindings. See [Mozilla's shortcut customization guide](https://support.mozilla.org/en-US/kb/customize-keyboard-shortcuts-firefox).
+2. Open `about:addons` → gear → **Manage Extension Shortcuts** and assign the Arcbery commands below.
+
+| Arcbery command | Recommended shortcut | Native Firefox binding to release first |
+| --- | --- | --- |
+| Toggle active tab or remove selected saved bookmark | Cmd+D | Bookmark This Page |
+| Toggle workspace bookmarks | Cmd+B | Bookmarks sidebar |
+| Toggle workspace sidebar | Cmd+S | Save Page As |
+| Undo last Arcbery action | Control+Z | Expand/collapse vertical tabs (search for vertical tabs or sidebar) |
+| Redo last Arcbery action | Control+Shift+Z | None documented by default on macOS; clear any conflicting custom binding |
+| New tab in current workspace identity | Cmd+T | New Tab |
+| Previous tab in Arcbery sidebar order | Control+K | None normally required |
+| Next tab in Arcbery sidebar order | Control+J | None normally required |
+| Close selected tabs or unload selected folders | Unassigned | Close Tab only if assigning Cmd+W |
+| Switch to previous workspace tab (MRU) | Unassigned | Depends on chosen shortcut |
+
+Control+K/J are the new macOS manifest defaults; other platforms remain unassigned for these two commands. All other shipped defaults are unchanged; manually configure the recommended mappings. Existing custom bindings can survive an update and should not be overwritten automatically.
+
+Firefox normally uses **Cmd+Z / Cmd+Shift+Z** for text undo/redo on macOS, so retain those bindings. Control+K/J can also have text-editing meanings in some focused fields or operating-system configurations. If a shortcut is unavailable or still conflicts, choose an unused combination rather than disabling unrelated editing shortcuts. Native Cmd+Option+Up/Down tab traversal need not be changed.
+
+Firefox's native bindings take precedence. Not all can be reassigned through about:keyboard. See [Mozilla's default shortcut reference](https://support.mozilla.org/en-US/kb/keyboard-shortcuts-perform-firefox-tasks-quickly) and the [user guide](WORKSPACES.md#keyboard-shortcuts) for shipped defaults and details.
 
 ## Documentation
 
@@ -66,7 +90,7 @@ python3 tests/workspace/zen_import_test.py
 python3 tests/workspace/zen_anonymize_test.py
 
 # Build a ZIP with the extension manifest at its root
-python3 tools/package-preview.py arcbery-install-v0.51.zip
+python3 tools/package-preview.py arcbery-install-v0.52.zip
 ```
 
 Optional browser UI tests use Python Playwright and Chromium; see [Contributing](CONTRIBUTING.md). Keep shared files in `src/workspace/` and `preview/workspace/` synchronized. The packaging script enforces this. See [validation notes](docs/workspace/test-results.txt).

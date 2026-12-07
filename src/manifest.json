@@ -511,9 +511,15 @@
       "description": "New tab in current workspace identity"
     },
     "workspace_previous_visible_tab": {
+      "suggested_key": {
+        "mac": "MacCtrl+K"
+      },
       "description": "Previous tab in Arcbery sidebar order"
     },
     "workspace_next_visible_tab": {
+      "suggested_key": {
+        "mac": "MacCtrl+J"
+      },
       "description": "Next tab in Arcbery sidebar order"
     }
   },

@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Arcbery",
-  "version": "0.51.0",
+  "version": "0.52.0",
   "description": "Arcbery development preview: window-based workspaces, tree tabs and live bookmarks. Based on Sidebery.",
   "browser_specific_settings": {
     "gecko": {
@@ -76,9 +76,15 @@
       "description": "New tab in current workspace identity"
     },
     "workspace_previous_visible_tab": {
+      "suggested_key": {
+        "mac": "MacCtrl+K"
+      },
       "description": "Previous tab in Arcbery sidebar order"
     },
     "workspace_next_visible_tab": {
+      "suggested_key": {
+        "mac": "MacCtrl+J"
+      },
       "description": "Next tab in Arcbery sidebar order"
     },
     "workspace_mru": {

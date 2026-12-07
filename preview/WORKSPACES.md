@@ -1,6 +1,6 @@
 # Arcbery — user guide
 
-Current development release: **v0.51**. The maintained extension is the standalone `preview/` build for Firefox 128 or later (some newer browser features require newer Firefox versions). See the [project repository](https://github.com/KRIEGER-04/arcberry) for source, issues and release history.
+Current development release: **v0.52**. The maintained extension is the standalone `preview/` build for Firefox 128 or later (some newer browser features require newer Firefox versions). See the [project repository](https://github.com/KRIEGER-04/arcberry) for source, issues and release history.
 
 ## Install and upgrade
 
@@ -63,13 +63,13 @@ Configure shortcuts in Firefox: `about:addons` → gear → **Manage Extension S
 | Redo last Arcbery action | Unassigned | Unassigned |
 | Close selected tabs or unload selected folders | Unassigned | Unassigned |
 | New tab in current workspace identity | Unassigned | Unassigned |
-| Previous tab in Arcbery sidebar order | Unassigned | Unassigned |
-| Next tab in Arcbery sidebar order | Unassigned | Unassigned |
+| Previous tab in Arcbery sidebar order | Control+K | Unassigned |
+| Next tab in Arcbery sidebar order | Control+J | Unassigned |
 | Switch to previous workspace tab | Unassigned | Unassigned |
 
 With sidebar focus, Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z are also handled locally for undo and redo. Native text-field editing retains its own shortcuts.
 
-Suggested macOS mappings, if available: Cmd+D for bookmark toggle, Cmd+B for shelf visibility, Cmd+S for sidebar visibility, Cmd+T for direct new tab, Cmd+W for selection-aware close, and Cmd+Ctrl+Up/Down for sidebar-order navigation. The latter traverses visible live tabs (including bookmark and tree rows), wraps at the ends and works with the sidebar closed; it does not reorder native Firefox tabs. The previous-workspace-tab command is a separate most-recently-used action.
+See the [README shortcut table](https://github.com/KRIEGER-04/arcberry#recommended-macos-shortcuts) for recommended macOS mappings and the native commands to release first. Control+K/J navigate the visible live-tab order (including bookmark and tree rows), wrap at the ends and work with the sidebar closed; they do not reorder native Firefox tabs. These are macOS-only manifest defaults, not forced updates to existing custom bindings. The previous-workspace-tab command is a separate most-recently-used action.
 
 Firefox's built-in shortcuts take precedence. On versions exposing `about:keyboard`, release the conflicting native binding first. Not all native bindings are configurable; choose an unused combination if Firefox refuses. The extension cannot directly focus the native address bar. Direct new-tab creation avoids the container replacement race that can disrupt rapid Cmd+T → Cmd+L; native macOS timing still needs verification.
 
