@@ -2,6 +2,10 @@
 
 This records the standalone Arcbery development releases. For current behavior, use the [user guide](WORKSPACES.md). Older implementation notes may describe behavior superseded by later versions.
 
+## v0.53
+
+- Defer numbering new untitled workspaces until browsing is started or real content is retained. Opening, closing and restoring through provisional picker windows no longer advances the counter; explicit custom names do not consume a number. Preserve previously assigned numbers.
+
 ## v0.52
 
 - Default macOS sidebar-order navigation to Control+K (previous) and Control+J (next), without changing defaults on other platforms or forcing existing custom mappings.

@@ -321,16 +321,63 @@ test('unnamed workspaces receive unique persistent numbers, even after rename or
   let s=await f.state(first)
   assert.equal(s.workspace.name,'Untitled workspace 1');assert.equal(s.root.title,s.workspace.name)
   const second=f.addWindow();await f.settle();s=await f.state(second.id)
-  assert.equal(s.workspace.name,'Untitled workspace 2')
+  assert.equal(s.workspace.name,'Untitled workspace');assert.equal(f.storage[STORAGE_KEY].nextUntitledNumber,2)
   await f.cmd(second.id,'initialize',{name:''});await f.settle();s=await f.state(second.id)
   assert.equal(s.workspace.name,'Untitled workspace 2');assert.equal(s.root.title,s.workspace.name)
   await f.cmd(first,'rename',{name:'Project'});await f.settle()
   await f.cmd(second.id,'deleteWorkspace',{workspaceId:s.workspace.id,confirmed:true});await f.settle()
-  const third=f.addWindow();await f.settle();s=await f.state(third.id)
+  const third=f.addWindow();await f.settle();await f.cmd(third.id,'initialize',{name:''});await f.settle();s=await f.state(third.id)
   assert.equal(s.workspace.name,'Untitled workspace 3');assert.equal(f.storage[STORAGE_KEY].nextUntitledNumber,4)
   await f.cmd(first,'rename',{name:'Untitled workspace 12'});await f.settle()
-  const fourth=f.addWindow();await f.settle();s=await f.state(fourth.id)
+  const fourth=f.addWindow();await f.settle();await f.cmd(fourth.id,'initialize',{name:''});await f.settle();s=await f.state(fourth.id)
   assert.equal(s.workspace.name,'Untitled workspace 13')
+})
+
+test('opening, dismissing and restoring picker windows never advances the untitled counter',async()=>{
+  const f=await fixture(), id=(await f.state(f.first.id)).workspace.id
+  const next=()=>f.storage[STORAGE_KEY].nextUntitledNumber
+  assert.equal(next(),2)
+  for(let i=0;i<2;i++){
+    const picker=f.addWindow();await f.settle()
+    assert.equal((await f.state(picker.id)).workspace.name,'Untitled workspace');assert.equal(next(),2)
+    await f.cmd(picker.id,'restore',{workspaceId:id});await f.settle()
+    assert.equal(next(),2);assert.equal(Object.keys(f.storage[STORAGE_KEY].workspaces).length,1)
+  }
+  const unused=f.addWindow();await f.settle();await f.cmd(unused.id,'closeWorkspace');await f.settle();assert.equal(next(),2)
+  await f.cmd(f.first.id,'closeWorkspace');await f.settle()
+  const picker=f.addWindow();await f.settle();await f.cmd(picker.id,'restore',{workspaceId:id});await f.settle()
+  assert.equal(next(),2);assert.equal(Object.keys(f.storage[STORAGE_KEY].workspaces).length,1)
+})
+
+test('concurrent pickers are numbered in commitment order; named workspaces use no number',async()=>{
+  const f=await fixture(), a=f.addWindow(), b=f.addWindow(), c=f.addWindow();await f.settle()
+  const next=()=>f.storage[STORAGE_KEY].nextUntitledNumber
+  assert.equal(next(),2)
+  await f.cmd(c.id,'initialize',{name:'Named project'});await f.settle();assert.equal(next(),2)
+  await f.cmd(b.id,'initialize',{name:''});await f.settle()
+  let s=await f.state(b.id);assert.equal(s.workspace.name,'Untitled workspace 2');assert.equal(s.root.title,s.workspace.name)
+  await f.cmd(a.id,'initialize',{name:''});await f.settle()
+  s=await f.state(a.id);assert.equal(s.workspace.name,'Untitled workspace 3');assert.equal(s.root.title,s.workspace.name);assert.equal(next(),4)
+})
+
+test('browsing without the picker and saving bookmark-only content both commit a name',async()=>{
+  const f=await fixture(), direct=f.addWindow();await f.settle()
+  const tab=(await f.state(direct.id)).tabs[0]
+  await f.api.tabs.update(tab.id,{url:'https://example.com/direct'});await f.settle()
+  let s=await f.state(direct.id);assert.equal(s.workspace.name,'Untitled workspace 2');assert.equal(s.root.title,s.workspace.name);assert.equal(s.workspace.fresh,false)
+  const saved=f.addWindow();await f.settle();await f.cmd(saved.id,'folder',{name:'Saved links'});await f.settle()
+  s=await f.state(saved.id);assert.equal(s.workspace.name,'Untitled workspace 3');assert.equal(s.root.title,s.workspace.name);assert.equal(s.root.children[0].title,'Saved links');assert.equal(f.storage[STORAGE_KEY].nextUntitledNumber,4)
+})
+
+test('pending untitled names survive a controller restart without consuming a number',async()=>{
+  const f=await fixture(), picker=f.addWindow();await f.settle();const pending=await f.state(picker.id)
+  const r=mockBrowser();for(const [id,node] of f.nodes)r.nodes.set(id,clone(node));r.storage[STORAGE_KEY]=clone(f.storage[STORAGE_KEY])
+  for(const [id,identity] of f.identities)r.identities.set(id,clone(identity))
+  const w=r.addWindow({emit:false,storedId:pending.workspace.id,url:r.api.runtime.getURL('workspace/setup.html'),cookieStoreId:pending.workspace.containerId})
+  const c=createWorkspaceController(r.api,{uuid:()=> 'new-id'});await c.start();await c.idle()
+  assert.equal((await c.command(w.id,'state')).workspace.name,'Untitled workspace');assert.equal(r.storage[STORAGE_KEY].nextUntitledNumber,2)
+  await c.command(w.id,'initialize',{name:''});await c.idle()
+  const s=await c.command(w.id,'state');assert.equal(s.workspace.name,'Untitled workspace 2');assert.equal(s.root.title,s.workspace.name);assert.equal(r.storage[STORAGE_KEY].nextUntitledNumber,3)
 })
 
 test('migrate old unnamed workspaces without replacing their IDs or bookmark trees, and preserve the counter on restart',async()=>{

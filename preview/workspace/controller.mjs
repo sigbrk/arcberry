@@ -346,8 +346,12 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const tabs = all.filter(t => t.url !== setupUrl || !isEmptyTab(t))
     ws.emptyOnClose = all.every(isEmptyTab)
     const snapshot = tabs.map(({ favIconUrl, audible, loading, ...t }) => t)
+    // A picker window is not a new numbered workspace until it is kept.
+    const committed = ws.pendingUntitledName && (hasWorkspaceContent(all) || (await treeFor(ws)).root.children?.length)
+      ? await commitProvisionalName(ws) : false
     await persistIcons()
-    if (JSON.stringify(snapshot) !== JSON.stringify(ws.snapshot)) {ws.snapshot = snapshot; ws.updated = Date.now(); await save()}
+    if (committed || JSON.stringify(snapshot) !== JSON.stringify(ws.snapshot)) {ws.snapshot = snapshot; ws.updated = Date.now(); await save()}
+    if (committed) notifyRegistry()
     return all
   }
   async function bindWindow(id, ws) {
@@ -396,19 +400,37 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     registry.nextUntitledNumber = number + 1
     return `Untitled workspace ${number}`
   }
+  async function numberUntitledWorkspace(ws) {
+    const name = allocateUntitledName()
+    const folder = ws.folderId ? await getNode(ws.folderId) : null
+    // Rename only a clearly owned root-level folder with the old default
+    // title. Do not overwrite externally renamed or moved bookmark folders.
+    if (folder && registry.rootId && folder.parentId === registry.rootId &&
+        !folder.url && folder.title === ws.name &&
+        !Object.values(registry.workspaces).some(other => other.id !== ws.id && other.folderId === folder.id)) {
+      try { await api.bookmarks.update(folder.id, { title: name }) } catch (err) { warn(err) }
+    }
+    ws.name = name; trees.delete(ws.id)
+  }
+  const hasWorkspaceContent = tabs => tabs.some(t => t.pinned || t.bookmarkId || (t.url && !emptyUrl(t.url)) || (t.pendingUrl && !emptyUrl(t.pendingUrl)))
+  async function commitProvisionalName(ws) {
+    if (!ws.pendingUntitledName) return false
+    if (ws.name === 'Untitled workspace') await numberUntitledWorkspace(ws)
+    delete ws.pendingUntitledName; ws.fresh = false
+    for (const [id, owner] of windows) if (owner === ws.id) await setTitle(id, ws)
+    return true
+  }
+  async function commitRetainedName(ws) {
+    // Cleanup/restore can preserve a provisional workspace if real content
+    // arrived while the window was closing. Number it only if content remains.
+    if (!registry.workspaces[ws.id] || !ws.pendingUntitledName) return
+    const folder = ws.folderId ? await getNode(ws.folderId) : null
+    if (hasWorkspaceContent(ws.snapshot ?? []) || (folder && (await api.bookmarks.getChildren(folder.id)).length)) await commitProvisionalName(ws)
+  }
   async function migrateUntitledNames() {
     for (const ws of Object.values(registry.workspaces)) {
-      if (ws.name !== 'Untitled workspace') continue
-      const name = allocateUntitledName()
-      const folder = ws.folderId ? await getNode(ws.folderId) : null
-      // Rename only a clearly owned root-level folder with the old default
-      // title. Do not overwrite externally renamed or moved bookmark folders.
-      if (folder && registry.rootId && folder.parentId === registry.rootId &&
-          !folder.url && folder.title === ws.name &&
-          !Object.values(registry.workspaces).some(other => other.id !== ws.id && other.folderId === folder.id)) {
-        try { await api.bookmarks.update(folder.id, { title: name }) } catch (err) { warn(err) }
-      }
-      ws.name = name
+      if (ws.pendingUntitledName) { await commitRetainedName(ws); continue }
+      if (ws.name === 'Untitled workspace') await numberUntitledWorkspace(ws)
     }
     await save()
   }
@@ -416,8 +438,8 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const tabs = await api.tabs.query({ windowId: win.id })
     const proposed = inherited ?? tabs.find(t => t.active)?.cookieStoreId ?? DEFAULT_CONTAINER
     const containerId = await identityExists(proposed) ? proposed : DEFAULT_CONTAINER
-    const ws = { id: uuid(), name: allocateUntitledName(), containerId, folderId: null, status: 'open',
-      fresh, bookmarksVisible: false, expanded: [], snapshot: [], updated: Date.now() }
+    const ws = { id: uuid(), name: fresh ? 'Untitled workspace' : allocateUntitledName(), containerId, folderId: null, status: 'open',
+      ...(fresh ? {pendingUntitledName: true} : {}), fresh, bookmarksVisible: false, expanded: [], snapshot: [], updated: Date.now() }
     registry.workspaces[ws.id] = ws
     await bindWindow(win.id, ws)
     await folderFor(ws)
@@ -868,7 +890,9 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     try{for(const link of links){if(seen.has(link.url)){skipped++;continue}const n=await createNativeBookmark({parentId:parent.id,...link});added.push({id:n.id,parentId:n.parentId,title:n.title,url:n.url});seen.add(link.url)}}
     catch(err){for(const n of added.reverse())await api.bookmarks.remove(n.id).catch(warn);trees.delete(ws.id);throw err}
     if(added.length)pushUndo({kind:'bookmarkGroup',source:ws.id,moves:[],added})
-    ws.bookmarksVisible=true;ws.fresh=false;ws.expanded=[...new Set([...ws.expanded,parent.id])];trees.delete(ws.id);return {added:added.length,skipped}
+    ws.bookmarksVisible=true;ws.fresh=false;ws.expanded=[...new Set([...ws.expanded,parent.id])];trees.delete(ws.id)
+    if(added.length)await commitProvisionalName(ws)
+    return {added:added.length,skipped}
   }
   async function saveBranch(id,ws,arg) {
     return saveTabs(id,ws,[arg.tabId],arg.parentId,undefined)
@@ -1147,7 +1171,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const name = String(arg.name ?? ws.name).trim() || ws.name
     const next = await createTab({ windowId: id, cookieStoreId: cid, active: true })
     if (name !== ws.name) await api.bookmarks.update(await folderFor(ws), { title: name })
-    ws.containerId = cid; ws.name = name; ws.fresh = false; await save(); await setTitle(id, ws)
+    ws.containerId = cid; ws.name = name; ws.fresh = false; await commitProvisionalName(ws); await save(); await setTitle(id, ws)
     // Re-check the old tabs before removal. Do not close a tab that the user
     // navigated away from the setup page while this action was in flight.
     for (const t of old) {
@@ -1212,7 +1236,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
           }
         } catch (err) { warn(err) }
       }
-      await save(); notifyRegistry(); return
+      await commitRetainedName(from); await save(); notifyRegistry(); return
     }
     if(await restoreNativeWindow(id,from,target))return
     const oldTabs = await requireEmpty(id, from)
@@ -1265,6 +1289,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     if (placeholder && !(await api.bookmarks.getChildren(placeholder.id)).length) {
       try { await api.bookmarks.remove(placeholder.id); delete registry.workspaces[from.id]; trees.delete(from.id) } catch (err) { warn(err) }
     }
+    await commitRetainedName(from)
     if (oldTabs.length) await api.tabs.remove(oldTabs.map(t => t.id)).catch(warn)
     await closeHidden(id, target)
     notifyRegistry()
@@ -2490,7 +2515,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       for(const [tid,candidate] of identityCandidates)if(candidate.windowId===id){identityCandidates.delete(tid);pendingIdentityChecks.delete(tid)}
       if (ws) {
         ws.status = [...windows.values()].includes(ws.id) ? 'open' : 'closed'
-        try { await cleanupEmptyClosed(ws) } catch (err) { warn(err) }
+        try { await cleanupEmptyClosed(ws); await commitRetainedName(ws) } catch (err) { warn(err) }
         await save(); notifyRegistry()
       }
     }).catch(warn) })

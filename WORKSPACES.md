@@ -1,6 +1,6 @@
 # Arcbery — user guide
 
-Current development release: **v0.52**. The maintained extension is the standalone `preview/` build for Firefox 128 or later (some newer browser features require newer Firefox versions). See the [project repository](https://github.com/KRIEGER-04/arcberry) for source, issues and release history.
+Current development release: **v0.53**. The maintained extension is the standalone `preview/` build for Firefox 128 or later (some newer browser features require newer Firefox versions). See the [project repository](https://github.com/KRIEGER-04/arcberry) for source, issues and release history.
 
 ## Install and upgrade
 
@@ -132,3 +132,7 @@ The extension cannot hide browser chrome by itself. For optional native-tab hidi
 ## Development and known limitations
 
 See the [README](https://github.com/KRIEGER-04/arcberry#development) for packaging and tests, and [CHANGELOG.md](https://github.com/KRIEGER-04/arcberry/blob/main/CHANGELOG.md) for releases. The standalone extension does not need the retained legacy build. Development and UI tests use mocked Firefox APIs and Chromium; they cannot establish native Firefox/macOS event timing, full session restoration or shortcut behavior. No signed or Mozilla-reviewed Arcbery release is provided by this repository at present.
+
+### Untitled workspace numbering
+
+The new-window picker uses a provisional, unnumbered `Untitled workspace` label. A number is assigned only when a new unnamed workspace is started or retains real tabs or bookmarks. Restoring an existing workspace, dismissing an unused picker, or creating a workspace with a custom name does not consume a number. Previously assigned workspace numbers and the stored counter are preserved.
