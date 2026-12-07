@@ -155,7 +155,7 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 
 /* Avoid painting offscreen rows; bound initial large bookmark trees. */
 .ws-tree-row { content-visibility: auto; contain-intrinsic-size: auto 34px; }
-#workspace-shell .ws-inline-edit { min-width:0; flex:1; font:inherit; color:inherit; background:var(--ws-bg); border:1px solid #719be9; border-radius:4px; padding:4px; }
+#workspace-shell .ws-inline-edit { user-select:text; min-width:0; flex:1; font:inherit; color:inherit; background:var(--ws-bg); border:1px solid #719be9; border-radius:4px; padding:4px; }
 #workspace-shell .ws-more { color:var(--ws-muted); padding:8px; width:100%; }
 
 /* Native site favicons for every live tab, including attached bookmarks. */

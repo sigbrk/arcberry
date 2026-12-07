@@ -91,6 +91,31 @@ with sync_playwright() as p:
     assert page.locator('.ws-header,.ws-title,.ws-search,.ws-section-head,.ws-row-action').count() == 0
     assert page.locator('.ws-workspace-header .ws-workspace-name').inner_text()=='Project'
     assert page.locator('.ws-workspace-header .ws-identity').count()==1
+    def check_native_editor_selection(editor):
+        # Real pointer events, not programmatic selectionRange changes.
+        value = editor.input_value()
+        assert len(value) >= 4
+        assert editor.evaluate('e=>[e.selectionStart,e.selectionEnd]') == [0,len(value)]
+        assert editor.evaluate('e=>getComputedStyle(e).userSelect') == 'text'
+        box = editor.bounding_box()
+        midpoint = editor.evaluate('''e=>{
+            const style=getComputedStyle(e),ctx=document.createElement('canvas').getContext('2d');
+            ctx.font=style.font;
+            return Math.min(e.clientWidth-5,parseFloat(style.paddingLeft)+parseFloat(style.borderLeftWidth)+ctx.measureText(e.value.slice(0,Math.floor(e.value.length/2))).width);
+        }''')
+        editor.click(position={'x':midpoint,'y':box['height']/2})
+        start,end=editor.evaluate('e=>[e.selectionStart,e.selectionEnd]')
+        assert 0 < start == end < len(value), (value,start,end)
+        # Drag-select text without triggering tab/folder dragging.
+        box=editor.bounding_box()
+        page.mouse.move(box['x']+midpoint,box['y']+box['height']/2)
+        page.mouse.down()
+        page.mouse.move(box['x']+3,box['y']+box['height']/2,steps=6)
+        page.mouse.up()
+        start,end=editor.evaluate('e=>[e.selectionStart,e.selectionEnd]')
+        assert start < end < len(value), (value,start,end)
+        assert editor.input_value()==value
+
     # Rename the header in place, not in a separate scrollable panel.
     header=page.locator('.ws-workspace-header')
     height=header.bounding_box()['height']
@@ -99,6 +124,7 @@ with sync_playwright() as p:
     assert editor.evaluate('e=>e===document.activeElement')
     assert page.locator('.ws-rename-form').count()==0
     assert abs(header.bounding_box()['height']-height)<1
+    check_native_editor_selection(editor)
     editor.fill('Renamed Project');editor.press('Enter')
     page.wait_for_function("document.querySelector('button.ws-workspace-name')?.textContent==='Renamed Project'")
     page.locator('button.ws-workspace-name').click()
@@ -742,10 +768,15 @@ with sync_playwright() as p:
         row=page.locator(selector);row.wait_for()
         before=page.evaluate("harness.calls.filter(c=>['openBookmark','expand','activate'].includes(c.workspaceAction)).length")
         row.locator('.ws-main').dblclick()
-        editor=page.get_by_label(label,exact=True);editor.wait_for();editor.fill('Inline renamed '+str(value));editor.press('Enter')
+        editor=page.get_by_label(label,exact=True);editor.wait_for()
+        assert not row.evaluate('e=>e.draggable')
+        check_native_editor_selection(editor)
+        editor.fill('Inline renamed '+str(value));editor.press('Enter')
+        row.locator('.ws-main').wait_for()
+        assert row.evaluate('e=>e.draggable')
         page.wait_for_function("([action,key,value])=>harness.calls.some(c=>c.workspaceAction===action&&c.arg[key]===value&&c.arg.title==='Inline renamed '+value)",arg=[action,key,value])
         assert page.evaluate("harness.calls.filter(c=>['openBookmark','expand','activate'].includes(c.workspaceAction)).length")==before+1
-    print('PASS: double-click inline rename for folders, unopened and attached bookmarks, and ordinary tabs')
+    print('PASS: double-click inline rename, native caret placement and mouse text selection, restored dragging for folders, unopened and attached bookmarks, and ordinary tabs')
     pane.evaluate('(el)=>el.scrollTop=el.scrollHeight')
     page.locator('.ws-identity').click(button='right');page.get_by_role('menuitem',name='Appearance…').click()
     page.locator('.ws-appearance').wait_for()

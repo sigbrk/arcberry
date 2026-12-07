@@ -259,8 +259,13 @@ function init() {
   function inlineEdit(row,value,label,commit,{selector='.ws-main',placeholder='',extraClass=''}={}) {
     const main=row?.querySelector(selector);if(!main||row.querySelector('.ws-inline-edit'))return
     const input=h('input',`ws-inline-edit ${extraClass}`.trim());input.value=value??'';input.placeholder=placeholder;input.setAttribute('aria-label',label)
+    // Suspend row dragging during text editing so native mouse selection and
+    // caret placement work without dragging the tab or bookmark itself.
+    const wasDraggable=row.draggable
+    if(wasDraggable)row.draggable=false
+    input.addEventListener('dragstart',e=>e.stopPropagation())
     main.replaceWith(input);editing=true;input.focus();input.select();let finished=false
-    const finish=async save=>{if(finished)return;finished=true;editing=false;const val=input.value.trim();if(save&&val!==value)await commit(val);lastKey='';schedule()}
+    const finish=async save=>{if(finished)return;finished=true;editing=false;if(wasDraggable)row.draggable=true;const val=input.value.trim();if(save&&val!==value)await commit(val);lastKey='';schedule()}
     input.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();void finish(true)}else if(e.key==='Escape'){e.preventDefault();void finish(false)}e.stopPropagation()});input.addEventListener('blur',()=>void finish(true))
   }
   function editBookmark(b,key,row) {
