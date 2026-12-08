@@ -877,5 +877,75 @@ with sync_playwright() as p:
     page.evaluate('()=>window.confirm=()=>true')
     assert page.evaluate('harness.closeShortcut()')['confirmed'] is True
     print('PASS: selection-aware close shortcut, mixed context menu payload, single-tab fallback, focus/edit guard and protected confirmation')
+    # Disclosure changes must not chase a previously visible active tab when
+    # new rows are inserted above it. Exercise regular and virtual sections,
+    # including a change in rendering mode and a nested folder far down a list.
+    def disclosure_page(data):
+        p = browser.new_page(viewport={'width':360,'height':520})
+        p.set_default_timeout(5000)
+        p.on('pageerror', lambda e: errors.append(str(e)))
+        p.set_content('<style>'+(source/'sidebar.css').read_text()+'</style><div id="workspace-shell" hidden></div>')
+        p.evaluate('''()=>{const storage=new Map();Object.defineProperty(window,'sessionStorage',{value:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)}})}''')
+        p.evaluate('async()=>{\n'+core+'\n'+mock.replace('const state = '+json.dumps(fixture)+';', 'const state = '+json.dumps(data)+';')+'\n'+sidebar+'\n}')
+        p.locator('.ws-identity').wait_for()
+        return p
+
+    def saved(id, title=None):
+        return {'id':id,'title':title or id,'url':'https://example.com/'+id}
+
+    def offset(row):
+        return row.evaluate("e=>e.getBoundingClientRect().top-e.closest('.ws-content').getBoundingClientRect().top")
+
+    for prefix, child_count in [(5,18),(5,230),(230,30)]:
+        data=json.loads(json.dumps(fixture))
+        data['workspace']['expanded']=['outer']
+        data['root']['children']=[saved('pre'+str(i)) for i in range(prefix)]+[
+            {'id':'outer','title':'Outer','children':[{'id':'target','title':'Target','children':[saved('child'+str(i)) for i in range(child_count)]},saved('following')]},
+            saved('active-bookmark')]+[saved('post'+str(i)) for i in range(20)]
+        data['tabs']=[tab(1,'Active','https://example.com/active-bookmark',bookmark='active-bookmark',active=True),tab(2,'Other','https://example.com/other')]
+        p=disclosure_page(data)
+        pane=p.locator('#workspace-content')
+        # Place the target around a third of the way down the viewport.
+        pane.evaluate('''(e,n)=>{const host=e.querySelector('#workspace-bookmarks'),style=getComputedStyle(e.closest('#workspace-shell'));const pitch=parseFloat(style.getPropertyValue('--ws-row-height'))+parseFloat(style.getPropertyValue('--ws-row-spacing'));e.scrollTop+=host.getBoundingClientRect().top-e.getBoundingClientRect().top+(n+1)*pitch-120}''',prefix)
+        folder=p.locator('[data-bookmark-id="target"]')
+        folder.wait_for()
+        before=offset(folder)
+        assert 90<before<150,before
+        active=p.locator('[data-tab-id="1"]')
+        assert 0<offset(active)<pane.evaluate('e=>e.clientHeight')
+        folder.locator('.ws-main').click()
+        folder.locator('.ws-folder-toggle[aria-expanded="true"]').wait_for()
+        assert abs(offset(folder)-before)<=1,(prefix,child_count,before,offset(folder))
+        assert p.evaluate('''()=>{const e=document.querySelector('[data-tab-id="1"]'),v=document.querySelector('#workspace-content').getBoundingClientRect();return !e||e.getBoundingClientRect().top>=v.bottom}''')
+        assert abs(offset(p.locator('[data-bookmark-id="child0"]'))-before-pane.evaluate("e=>parseFloat(getComputedStyle(e.closest('#workspace-shell')).getPropertyValue('--ws-row-height'))+parseFloat(getComputedStyle(e.closest('#workspace-shell')).getPropertyValue('--ws-row-spacing'))"))<=1
+        folder.locator('.ws-folder-toggle').click()
+        folder.locator('.ws-folder-toggle[aria-expanded="false"]').wait_for()
+        assert abs(offset(folder)-before)<=1,(prefix,child_count,before,offset(folder))
+        # A real activation must still reveal its destination after disclosure.
+        folder.locator('.ws-folder-toggle').click()
+        folder.locator('.ws-folder-toggle[aria-expanded="true"]').wait_for()
+        p.evaluate("()=>{harness.state.tabs.forEach(t=>t.active=t.id===2);harness.emit()}")
+        p.wait_for_function('''()=>{const e=document.querySelector('[data-tab-id="2"].ws-active'),v=document.querySelector('#workspace-content').getBoundingClientRect();return !!e&&e.getBoundingClientRect().top>=v.top-1&&e.getBoundingClientRect().bottom<=v.bottom+1}''')
+        p.close()
+    print('PASS: nested folder disclosure anchors the clicked row in regular, virtualized and transitioning sections; activation still reveals the destination')
+
+    data=json.loads(json.dumps(fixture))
+    data['workspace']['bookmarksVisible']=False
+    data['root']['children']=[]
+    data['tabs']=[tab(100+i,'Before '+str(i),'https://example.com/before'+str(i)) for i in range(5)]
+    parent=tab(10,'Parent','https://example.com/parent');parent['folded']=True
+    data['tabs']+=[parent]+[tab(200+i,'Child '+str(i),'https://example.com/child'+str(i),parent=10) for i in range(25)]+[tab(1,'Active','https://example.com/active',active=True)]+[tab(300+i,'After '+str(i),'https://example.com/after'+str(i)) for i in range(20)]
+    p=disclosure_page(data);pane=p.locator('#workspace-content')
+    parent=p.locator('[data-tab-id="10"]')
+    pane.evaluate('e=>e.scrollTop=70');before=offset(parent)
+    assert 0<before<200,before
+    parent.locator('.ws-tab-toggle').click()
+    parent.locator('.ws-tab-toggle[aria-expanded="true"]').wait_for()
+    assert abs(offset(parent)-before)<=1,(before,offset(parent))
+    parent.locator('.ws-tab-toggle').click()
+    parent.locator('.ws-tab-toggle[aria-expanded="false"]').wait_for()
+    assert abs(offset(parent)-before)<=1,(before,offset(parent))
+    p.close()
+    print('PASS: tab-tree disclosure keeps the parent at the same viewport position')
     assert not errors,errors
     browser.close()

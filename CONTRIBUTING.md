@@ -39,7 +39,7 @@ python3 tests/workspace/bookmark_flow_ui_test.py
 These tests use mocked Firefox APIs. For native behavior, load the preview in a disposable Firefox profile and verify shortcut dispatch, address-bar focus, window restoration, container routing and clipboard behavior on the relevant platform.
 
 ```sh
-python3 tools/package-preview.py arcbery-install-v0.53.zip
+python3 tools/package-preview.py arcbery-install-v0.54.zip
 ```
 
 For a code release, update `preview/manifest.json`, the README and changelog; keep the extension ID and storage schema stable unless a deliberate migration is required. Keep root and packaged WORKSPACES.md synchronized. Add regression tests, commit focused changes, and avoid committing private sessions, generated backups, credentials or install artifacts. Document native-runtime limitations rather than presenting mocked tests as real Firefox verification.

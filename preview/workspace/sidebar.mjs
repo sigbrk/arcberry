@@ -11,6 +11,7 @@ function init() {
   let selected = new Set(), anchor = null, visibleOrder = [], followActiveAnchor = false
   let backupOpen=false, backupText=null, backupName='', backupBusy=false
   let previousActive=null, previousWorkspace=null, previousShelf=null, previousPanelKey='', lastTitle=null
+  let disclosureAnchor=null
   let appearanceOpen=false, appearanceDraft=null, bulkTarget=null, bulkText='', bulkBusy=false, backupValidation=null
   const peekFolders=new Map()
   const setupUrl = browser.runtime.getURL('workspace/setup.html')
@@ -27,7 +28,12 @@ function init() {
     el.addEventListener('click', fn); return el
   }
   const msg = (action, arg) => browser.runtime.sendMessage({ workspaceCommand: 1, windowId: win.id, workspaceAction: action, arg })
+  function beginDisclosure(key) {
+    return disclosureAnchor={key,workspaceId:state.workspace.id,settled:false}
+  }
   async function run(action, arg) {
+    const disclosure=action==='expand'||action==='dismissFolderPeek'?beginDisclosure(bookmarkKey(arg.bookmarkId)):
+      action==='foldTab'?beginDisclosure(tabKey(arg.tabId)):null
     error = ''; status = ''
     let ok = false
     if(['closeTab','closeTabs'].includes(action)&&state?.tabs.some(t=>t.protected&&(arg?.includeDescendants?tabDescendants(state.tabs,arg?.tabIds??[arg?.tabId]):new Set(arg?.tabIds??[arg?.tabId])).has(t.id))) {
@@ -36,6 +42,7 @@ function init() {
     }
     try { const result = await msg(action, arg); if (result?.error) throw Error(result.error); if(action==='activate'){for(const row of shell.querySelectorAll('[data-tab-id]')){const active=Number(row.dataset.tabId)===arg.tabId;row.classList.toggle('ws-active',active);const label=row.querySelector('.ws-main');if(active)label?.setAttribute('aria-current','page');else label?.removeAttribute('aria-current')}} if(result?.skippedBlank)report(`${result.skippedBlank} blank tab(s) left open.`); if(result?.fallback)report(`${result.fallback} tab(s) restored from URL only.`); ok = true }
     catch (err) { error = String(err.message ?? err) }
+    if(disclosure)disclosure.settled=true
     lastKey = ''; schedule(true); return ok
   }
   let statusTimer
@@ -50,6 +57,9 @@ function init() {
   async function refresh() {
     if (loading) { refreshAgain = true; return }
     loading = true
+    // Keep the anchor through any state read that started before the command
+    // completed. A later read is guaranteed to include the disclosure result.
+    const completedDisclosure=disclosureAnchor?.settled?disclosureAnchor:null
     try {
       const next = await msg('state',{knownTreeRevision:state?.treeRevision,knownFaviconRevision:state?.faviconRevision})
       if (!next || next.error) throw Error(next?.error ?? 'Workspace background is not ready.')
@@ -69,6 +79,7 @@ function init() {
       const { snapshot, updated, ...workspace } = next.workspace
       const key = JSON.stringify([workspace, next.tabs, next.treeRevision??next.root, next.identities, next.workspaces.map(({updated,...w})=>w), next.undoAvailable, next.redoAvailable, next.domainRoutes, next.loadedBudget, next.automaticUnloadingPaused, next.navigationSafeMode, next.navigationRecording, next.autoBackup, next.appearance, next.folderColors, next.peekFolders, next.transactions, next.faviconRevision, error, status])
       if (key !== lastKey && !editing && !drag && !menu) { lastKey = key; render() }
+      if(completedDisclosure&&disclosureAnchor===completedDisclosure&&!editing&&!drag&&!menu)disclosureAnchor=null
     } catch (err) {
       console.error('Workspace sidebar:', err)
       if (!state || !shell.childElementCount) {
@@ -471,6 +482,13 @@ function init() {
     const previousPanelLabel=previousPanelFocus?document.activeElement?.getAttribute('aria-label'):null
     const hadSidebarFocus=shell.contains(document.activeElement);const previousPane=shell.querySelector('.ws-content'),oldActive=previousPane?.querySelector('.ws-active');const oldView=previousPane?.getBoundingClientRect(),oldRect=oldActive?.getBoundingClientRect();const wasVisible=!!(oldView&&oldRect&&oldRect.top>=oldView.top&&oldRect.bottom<=oldView.bottom)
     const scrollTop = previousPane?.scrollTop ?? 0
+    // A disclosure is a local edit, not a request to follow the active tab.
+    // Measure the old row just before replacing the pane, so manual scrolling
+    // while waiting for the command is respected. Do not override activation.
+    const holdDisclosure=disclosureAnchor?.workspaceId===ws.id&&previousActive===(active?.id??null)
+    const disclosedRow=holdDisclosure&&previousPane?.querySelector(`[data-selection-key="${CSS.escape(disclosureAnchor.key)}"]`)
+    const disclosedRect=disclosedRow?.getBoundingClientRect?.()
+    const disclosureOffset=disclosedRect&&oldView&&disclosedRect.bottom>oldView.top&&disclosedRect.top<oldView.bottom?disclosedRect.top-oldView.top:null
     const panelKey=JSON.stringify([launcher,backupOpen,appearanceOpen,bulkTarget,renameOpen,routingOpen,pendingIdentity,pendingTransfer,pendingMerge,deleteTarget]);const newPanel=panelKey!==previousPanelKey&&!!(launcher||backupOpen||appearanceOpen||bulkTarget||renameOpen||routingOpen||pendingIdentity||pendingTransfer||pendingMerge||deleteTarget);previousPanelKey=panelKey
     const expandingShelf=previousShelf===false&&ws.bookmarksVisible;previousShelf=ws.bookmarksVisible
     shell.classList.toggle('ws-shelf-collapsed', !ws.bookmarksVisible)
@@ -773,7 +791,10 @@ function init() {
     }
     function toggleFolder(b){
       if(peekFolders.has(b.id)&&!activeFolderIds.has(b.id)&&!expandedSet.has(b.id)){
-        peekFolders.delete(b.id);if(Array.isArray(state.peekFolders))run('dismissFolderPeek',{bookmarkId:b.id});else render();return
+        peekFolders.delete(b.id)
+        if(Array.isArray(state.peekFolders))run('dismissFolderPeek',{bookmarkId:b.id})
+        else {const disclosure=beginDisclosure(bookmarkKey(b.id));render();if(disclosureAnchor===disclosure)disclosureAnchor=null}
+        return
       }
       peekFolders.delete(b.id);run('expand',{bookmarkId:b.id})
     }
@@ -894,9 +915,16 @@ function init() {
     const pane = h('div','ws-content ws-scroll'); pane.id = 'workspace-content'
     pane.tabIndex=-1;pane.append(...contents);if(appearance.showHeader){header.append(footer);shell.replaceChildren(header,pane)}else shell.replaceChildren(pane,footer);if(hadSidebarFocus)pane.focus({preventScroll:true})
     pane.scrollTop = scrollTop
-    // Reveal a newly activated tab in either section, including virtual rows.
-    // Do not fight intentional scrolling during unrelated refreshes.
-    if(!expandingShelf&&!newPanel&&!previousPanelFocus&&active&&(previousActive!==active.id||wasVisible)){for(const {host,rows} of rowSections){const i=rows.findIndex(r=>r.key===tabKey(active.id));if(i<0)continue
+    // Preserve the clicked folder/parent's position, even when expansion
+    // switches the section between ordinary and virtual rendering.
+    if(holdDisclosure&&disclosureOffset!==null&&!expandingShelf&&!newPanel){
+      for(const {host,rows} of rowSections){const i=rows.findIndex(r=>r.key===disclosureAnchor.key);if(i<0)continue
+        const top=host.classList.contains('ws-virtual')?host.getBoundingClientRect().top+i*rowPitch:host.children[i].getBoundingClientRect().top
+        pane.scrollTop+=top-pane.getBoundingClientRect().top-disclosureOffset;break}
+    }
+    // Reveal a newly activated tab, but never pull an unchanged active tab
+    // back into view at the expense of a folder/tree disclosure.
+    if(!holdDisclosure&&!expandingShelf&&!newPanel&&!previousPanelFocus&&active&&(previousActive!==active.id||wasVisible)){for(const {host,rows} of rowSections){const i=rows.findIndex(r=>r.key===tabKey(active.id));if(i<0)continue
       const view=pane.getBoundingClientRect(),row=host.classList.contains('ws-virtual')?null:host.children[i]?.getBoundingClientRect(),top=row?.top??host.getBoundingClientRect().top+i*rowPitch,bottom=row?.bottom??top+rowHeight
       if(top<view.top||bottom>view.bottom)pane.scrollTop+=top-view.top;break}}
     if(expandingShelf&&!newPanel){const divider=pane.querySelector('.ws-divider');if(divider){const view=pane.getBoundingClientRect(),r=divider.getBoundingClientRect();pane.scrollTop+=r.top+r.height/2-(view.top+view.height/2)}}

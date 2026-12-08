@@ -2,6 +2,10 @@
 
 This records the standalone Arcbery development releases. For current behavior, use the [user guide](WORKSPACES.md). Older implementation notes may describe behavior superseded by later versions.
 
+## v0.54
+
+- Keep the clicked bookmark folder or tab-tree parent in place during expansion and collapse, including virtualized lists. Do not auto-scroll to an unchanged active tab when disclosure pushes it out of view.
+
 ## v0.53
 
 - Defer numbering new untitled workspaces until browsing is started or real content is retained. Opening, closing and restoring through provisional picker windows no longer advances the counter; explicit custom names do not consume a number. Preserve previously assigned numbers.

@@ -1,6 +1,6 @@
 # Arcbery — user guide
 
-Current development release: **v0.53**. The maintained extension is the standalone `preview/` build for Firefox 128 or later (some newer browser features require newer Firefox versions). See the [project repository](https://github.com/KRIEGER-04/arcberry) for source, issues and release history.
+Current development release: **v0.54**. The maintained extension is the standalone `preview/` build for Firefox 128 or later (some newer browser features require newer Firefox versions). See the [project repository](https://github.com/KRIEGER-04/arcberry) for source, issues and release history.
 
 ## Install and upgrade
 
@@ -42,6 +42,8 @@ Use the bookmark visibility shortcut or workspace menu to hide/show the shelf. R
 Folders support nesting, per-folder colors, moving between workspaces, promotion to a new workspace, recursive unload, and recoverable deletion. **Import links…** accepts HTTP(S) URLs or Markdown links, one per line, without opening pages. **Copy URL** copies a single live page's current URL (or an unopened bookmark's saved URL) as plain text. Folder and selection Markdown export remains available. Use `ws` followed by Space in Firefox's address bar to search workspace tabs and bookmarks, including folder paths.
 
 ## Tab trees, selection and editing
+
+Opening or closing a bookmark folder or live tab branch keeps the clicked row at its current position, subject to the available scroll range. Children expand below the parent without pulling the unchanged active tab back into view. Activating a different tab still scrolls it into view.
 
 - Ordinary tabs and live bookmarks can have nested live children. Use **New child tab** or drag rows to reparent/reorder. Dragging or manually transferring a live parent carries its descendants, even when folded. Separately saved bookmarks move only when selected or included in a selected folder. Automatic domain routing remains single-tab.
 - Closing a tab closes that tab, not its descendants. Surviving children attach to the nearest surviving parent. Use **Close tab branch** to close a whole subtree explicitly.
