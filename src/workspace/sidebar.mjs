@@ -1,4 +1,4 @@
-import { DEFAULT_CONTAINER, projectSidebarRows, isBlank, domainOf, isManagementPage, flattenBookmarks, faviconOrigin, normalizeAppearance, appearanceDefaults, folderColors, displayFolderColor, tabDescendants, bookmarkSaveMode, bookmarkSaveIntent } from './core.mjs'
+import { DEFAULT_CONTAINER, projectSidebarRows, isBlank, domainOf, isManagementPage, matchesIdentity, flattenBookmarks, faviconOrigin, normalizeAppearance, appearanceDefaults, folderColors, displayFolderColor, tabDescendants, bookmarkSaveMode, bookmarkSaveIntent } from './core.mjs'
 const shell = document.getElementById('workspace-shell')
 const classic = document.getElementById('root_container')
 const win = await browser.windows.getCurrent()
@@ -11,7 +11,7 @@ function init() {
   let selected = new Set(), anchor = null, visibleOrder = [], followActiveAnchor = false
   let backupOpen=false, backupText=null, backupName='', backupBusy=false
   let previousActive=null, previousWorkspace=null, previousShelf=null, previousPanelKey='', lastTitle=null
-  let disclosureAnchor=null
+  let disclosureAnchor=null, mismatchReveal=null
   let appearanceOpen=false, appearanceDraft=null, bulkTarget=null, bulkText='', bulkBusy=false, backupValidation=null
   const peekFolders=new Map()
   const setupUrl = browser.runtime.getURL('workspace/setup.html')
@@ -45,6 +45,16 @@ function init() {
     if(disclosure)disclosure.settled=true
     lastKey = ''; schedule(true); return ok
   }
+  // Locate only a currently mismatched tab. Activating it must never imply
+  // consent to replace it or change the workspace's container.
+  async function goToMismatch(tabId) {
+    if(!state.tabs.some(t=>t.id===tabId&&!matchesIdentity(t,state.workspace.containerId)))return
+    const request=mismatchReveal={workspaceId:state.workspace.id,tabId,ready:false}
+    const ok=await run('activate',{tabId})
+    if(mismatchReveal!==request)return
+    if(!ok){mismatchReveal=null;return}
+    request.ready=true;lastKey='';schedule(true)
+  }
   let statusTimer
   function report(text) {clearTimeout(statusTimer);status=text;statusTimer=setTimeout(()=>{if(status===text){status='';lastKey='';schedule()}},4500)}
   // A continuous stream of loading events must not postpone painting forever.
@@ -60,6 +70,7 @@ function init() {
     // Keep the anchor through any state read that started before the command
     // completed. A later read is guaranteed to include the disclosure result.
     const completedDisclosure=disclosureAnchor?.settled?disclosureAnchor:null
+    const completedReveal=mismatchReveal?.ready?mismatchReveal:null
     try {
       const next = await msg('state',{knownTreeRevision:state?.treeRevision,knownFaviconRevision:state?.faviconRevision})
       if (!next || next.error) throw Error(next?.error ?? 'Workspace background is not ready.')
@@ -78,7 +89,10 @@ function init() {
       // Do not destroy controls on irrelevant session writes.
       const { snapshot, updated, ...workspace } = next.workspace
       const key = JSON.stringify([workspace, next.tabs, next.treeRevision??next.root, next.identities, next.workspaces.map(({updated,...w})=>w), next.undoAvailable, next.redoAvailable, next.domainRoutes, next.loadedBudget, next.automaticUnloadingPaused, next.navigationSafeMode, next.navigationRecording, next.autoBackup, next.appearance, next.folderColors, next.peekFolders, next.transactions, next.faviconRevision, error, status])
-      if (key !== lastKey && !editing && !drag && !menu) { lastKey = key; render() }
+      // A read begun after activation completed can retire a stale reveal
+      // (for example if the target closed or the user switched tabs again).
+      if(completedReveal&&mismatchReveal===completedReveal&&(next.workspace.id!==completedReveal.workspaceId||!next.tabs.some(t=>t.id===completedReveal.tabId&&t.active)))mismatchReveal=null
+      if ((key !== lastKey||mismatchReveal?.ready) && !editing && !drag && !menu) { lastKey = key; render() }
       if(completedDisclosure&&disclosureAnchor===completedDisclosure&&!editing&&!drag&&!menu)disclosureAnchor=null
     } catch (err) {
       console.error('Workspace sidebar:', err)
@@ -551,7 +565,18 @@ function init() {
     footer.append(btn('', 'Selected items',e=>contextMenu(e,[...selectionMenu(),['Clear selection',clearSelection]]),'ws-selection-count'))
     if(state.navigationSafeMode)footer.append(btn('Paused','Automatic tab actions paused — resume',()=>run('navigationSafeMode',{enabled:false}),'ws-recovery'))
     if(state.transactions?.length)footer.append(btn('Recovery',`${state.transactions.length} interrupted operation(s) — review recovery checkpoints`,()=>{backupOpen=true;render()},'ws-recovery'))
-    if(state.identityMismatchCount) footer.append(btn(`⚠ ${state.identityMismatchCount}`, 'Tabs using a different identity — repair',()=>{pendingIdentity={containerId:ws.containerId,nameLabel:identityName(ws.containerId)};render()},'ws-identity-mismatch'))
+    const mismatchedTabs=tabs.filter(t=>!matchesIdentity(t,ws.containerId))
+    if(mismatchedTabs.length){
+      const warning=btn(`⚠ ${mismatchedTabs.length}`, 'Go to next mismatched tab (right-click for list or repair)',()=>{
+        const currentIndex=mismatchedTabs.findIndex(t=>t.active)
+        void goToMismatch(mismatchedTabs[(currentIndex+1)%mismatchedTabs.length].id)
+      },'ws-identity-mismatch')
+      warning.addEventListener('contextmenu',e=>contextMenu(e,[
+        ...mismatchedTabs.map(t=>[`${t.title||t.url||'Untitled tab'} · ${identityName(t.cookieStoreId)}`,()=>goToMismatch(t.id)]),
+        ['Repair container mismatches…',()=>{pendingIdentity={containerId:ws.containerId,nameLabel:identityName(ws.containerId)};render()}]
+      ]))
+      footer.append(warning)
+    }
     if(status.startsWith('Folder deleted.') && state.undoAvailable) footer.append(btn('Undo','Undo folder deletion',()=>run('undo'),'ws-undo-toast'))
     // Leave workspace operations reachable without any fixed top chrome.
     function folderForm(parentId) {
@@ -929,6 +954,17 @@ function init() {
       if(top<view.top||bottom>view.bottom)pane.scrollTop+=top-view.top;break}}
     if(expandingShelf&&!newPanel){const divider=pane.querySelector('.ws-divider');if(divider){const view=pane.getBoundingClientRect(),r=divider.getBoundingClientRect();pane.scrollTop+=r.top+r.height/2-(view.top+view.height/2)}}
     if(newPanel){pane.scrollTop=0;const panel=pane.querySelector('.ws-confirm-delete,.ws-launcher,.ws-rename-form');if(panel){panel.tabIndex=-1;panel.focus({preventScroll:true});panel.scrollIntoView({block:'start'})}}
+    // A warning click explicitly requests a reveal, even if the tab is
+    // already active or the options panel had focus. The normal active-tab
+    // projection peeks through folded ancestors without changing disclosure.
+    if(mismatchReveal?.ready&&mismatchReveal.workspaceId===ws.id&&active?.id===mismatchReveal.tabId){
+      for(const {host,rows} of rowSections){const i=rows.findIndex(r=>r.key===tabKey(active.id));if(i<0)continue
+        const view=pane.getBoundingClientRect(),top=host.classList.contains('ws-virtual')?host.getBoundingClientRect().top+i*rowPitch:host.children[i].getBoundingClientRect().top
+        if(top<view.top||top+rowHeight>view.bottom)pane.scrollTop+=top-view.top-(view.height-rowHeight)/2
+        break
+      }
+      mismatchReveal=null
+    }
     // A single ordinary-click anchor follows native/shortcut activation.
     // Never replace an explicit folder, Cmd-click or Shift-click selection.
     if(followActiveAnchor&&active&&previousActive!==null&&previousActive!==active.id&&anchor===tabKey(previousActive)&&selected.size===1&&selected.has(anchor)){

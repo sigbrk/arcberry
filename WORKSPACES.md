@@ -1,6 +1,6 @@
 # Arcbery — user guide
 
-Current development release: **v0.55**. The maintained extension is the standalone `preview/` build for Firefox 128 or later (some newer browser features require newer Firefox versions). See the [project repository](https://github.com/KRIEGER-04/arcberry) for source, issues and release history.
+Current development release: **v0.56**. The maintained extension is the standalone `preview/` build for Firefox 128 or later (some newer browser features require newer Firefox versions). See the [project repository](https://github.com/KRIEGER-04/arcberry) for source, issues and release history.
 
 ## Install and upgrade
 
@@ -21,6 +21,8 @@ A workspace is a normal Firefox window with its own persistent workspace ID, nam
 - Manage workspaces supports archive, restore and consolidation. Moving a workspace into a folder merges its saved research into another workspace. Consolidation and identity replacement require care and backups; they are not ordinary undoable edits.
 
 New HTTP(S) tabs in managed windows are corrected to the workspace's assigned container, including externally opened URLs and delayed initial navigation. Correctly assigned tabs are left alone. Arcbery creates and checks a replacement before removing an incorrectly assigned tab; a failed replacement leaves the original available with a mismatch warning. Use the direct **New tab in current workspace identity** command to avoid replacement for intentional new tabs.
+
+Click the container mismatch warning (⚠) to activate and locate the next mismatched tab, including a hidden descendant or offscreen row. Right-click the warning to choose an affected tab by title and actual identity, or open the separate repair confirmation. Locating a tab does not reassign its container or change folder disclosure; activating a discarded tab can reload it in its current container.
 
 **Isolation limitation:** this is after-creation correction, not request interception. Firefox may send an initial request in the original container before correction. Existing mismatched tabs, private windows, restricted browser pages and protected native states are not forcibly recreated. Reopening across containers cannot preserve all navigation history, form state, POST requests or cookies. Use separate Firefox profiles for strict isolation. Firefox's external-link container guessing can optionally be disabled with `browser.link.force_default_user_context_id_for_external_opens` in about:config.
 

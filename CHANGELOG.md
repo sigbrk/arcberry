@@ -2,6 +2,11 @@
 
 This records the standalone Arcbery development releases. For current behavior, use the [user guide](WORKSPACES.md). Older implementation notes may describe behavior superseded by later versions.
 
+## v0.56
+
+- Click the container mismatch warning to cycle through affected tabs and bring each into view. Right-click to choose an affected tab by title and actual identity, or open the separate repair confirmation.
+- Reveal hidden descendants and offscreen virtualized rows without changing disclosure states or repairing identities automatically.
+
 ## v0.55
 
 - Avoid synchronous session reads and tree reconciliation writes during sidebar-order navigation. Use live native tab state and the last reconciled tree metadata, updating the navigation cache after successful edits.
