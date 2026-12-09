@@ -182,12 +182,28 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   // fields (URL, active, title, etc.) are re-queried at commit time instead.
   const metadataVersions=new Map();let metadataSequence=0
   const metadataVersion=id=>metadataVersions.get(id)??0
-  async function setTabValue(id,key,value){metadataVersions.set(id,++metadataSequence);try{return await api.sessions.setTabValue(id,key,value)}finally{metadataVersions.set(id,++metadataSequence)}}
-  async function removeTabValue(id,key){metadataVersions.set(id,++metadataSequence);try{return await api.sessions.removeTabValue(id,key)}finally{metadataVersions.set(id,++metadataSequence)}}
+  // Navigation is read-only. Reuse the last reconciled metadata, with our
+  // successful session edits applied immediately. Do not use this cache for
+  // destructive operations, persistence, or authoritative sidebar refreshes.
+  const navigationMetadata=new Map()
+  const metadataFields=new Map([['data','data'],[TREE_KEY,'localTree'],[TITLE_KEY,'customTitle'],[TREE_ID_KEY,'identity'],[TAB_KEY,'binding']])
+  async function writeTabValue(id,key,value,remove=false){
+    const version=++metadataSequence;metadataVersions.set(id,version)
+    try{
+      const result=await (remove?api.sessions.removeTabValue(id,key):api.sessions.setTabValue(id,key,value))
+      const field=metadataFields.get(key)
+      if(field&&metadataVersion(id)===version)navigationMetadata.set(id,{...navigationMetadata.get(id),[field]:remove?undefined:structuredClone(value)})
+      return result
+    }catch(err){navigationMetadata.delete(id);throw err}
+    finally{if(metadataVersion(id)===version)metadataVersions.set(id,++metadataSequence)}
+  }
+  const setTabValue=(id,key,value)=>writeTabValue(id,key,value)
+  const removeTabValue=(id,key)=>writeTabValue(id,key,undefined,true)
   const staleObservation=Symbol('stale observation')
   const pendingMetadata=new Map()
   async function readMetadata(tabs){
     return new Map(await Promise.all(tabs.map(async t=>{
+      if(!metadataVersions.has(t.id))metadataVersions.set(t.id,++metadataSequence)
       const version=metadataVersion(t.id)
       const [data,localTree,customTitle,identity,binding]=await Promise.all(['data',TREE_KEY,TITLE_KEY,TREE_ID_KEY,TAB_KEY].map(k=>api.sessions.getTabValue(t.id,k).catch(()=>undefined)))
       return [t.id,{version,data,localTree,customTitle,identity,binding}]
@@ -257,15 +273,19 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     if (id === DEFAULT_CONTAINER) return true
     try { return !!(await api.contextualIdentities.get(id)) } catch { return false }
   }
-  async function tabsFor(windowId, ws, prepared=null) {
+  async function tabsFor(windowId, ws, prepared=null, navigationOnly=false) {
     const tabs = await api.tabs.query({ windowId })
     if(prepared&&(prepared.size!==tabs.length||tabs.some(t=>prepared.get(t.id)?.version!==metadataVersion(t.id))))throw staleObservation
-    const { nodes } = await treeFor(ws)
+    const { nodes } = navigationOnly&&trees.has(ws.id)?trees.get(ws.id):await treeFor(ws)
     const ids = new Set(tabs.map(t => t.id))
     const overrides = treeOverrides.get(windowId) ?? new Map()
     // Stable session values survive native Undo Close Tab, whose numeric
     // Firefox tab IDs are new. Keep the stable parent even when it is closed.
-    const values=prepared??await readMetadata(tabs)
+    // Native fields (active, order, URL, opener, discarded) are still live.
+    // A new child not yet observed uses its native opener until its session
+    // metadata arrives. The ordinary reconciliation below remains authoritative.
+    const values=navigationOnly?new Map(tabs.map(t=>[t.id,navigationMetadata.get(t.id)??{}])):prepared??await readMetadata(tabs)
+    if(!navigationOnly)for(const [tid,value] of values)if(value.version===metadataVersion(tid))navigationMetadata.set(tid,value)
     const metadata=tabs.map(t=>{
       const {data,localTree,customTitle,identity,binding}=values.get(t.id)
       const override=overrides.get(t.id)??localTree
@@ -315,10 +335,10 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       const next={key,nativeId:t.id,parentKey:ref.parentKey,parentNativeId:ref.parentNativeId,...(ancestorKeys.length>1?{ancestorKeys}:{})}
       // Only rewrite the direct association when its original parent returns,
       // not when the displayed parent is a temporary surviving ancestor.
-      if(directParentId!==null&&preferred!==directParentId&&ref.sameRef){const value={parentId:directParentId,folded:!!(override?.folded??data?.folded)};await setTabValue(t.id,TREE_KEY,value);overrides.delete(t.id)}
-      if(JSON.stringify(next)!==JSON.stringify(identity))await setTabValue(t.id,TREE_ID_KEY,next).catch(warn)
+      if(!navigationOnly&&directParentId!==null&&preferred!==directParentId&&ref.sameRef){const value={parentId:directParentId,folded:!!(override?.folded??data?.folded)};await setTabValue(t.id,TREE_KEY,value);overrides.delete(t.id)}
+      if(!navigationOnly&&JSON.stringify(next)!==JSON.stringify(identity))await setTabValue(t.id,TREE_ID_KEY,next).catch(warn)
       return {id:t.id,treeKey:next.key,index:t.index,url:t.url??'',title:customTitle||t.title||'',...(customTitle?{customTitle}:{}),active:!!t.active,pinned:!!t.pinned,
-        discarded:!!t.discarded,splitViewId:t.splitViewId,favIconUrl:getIcon(t),cookieStoreId:t.cookieStoreId,
+        discarded:!!t.discarded,splitViewId:t.splitViewId,favIconUrl:navigationOnly?undefined:getIcon(t),cookieStoreId:t.cookieStoreId,
         protected:t.autoDiscardable===false,audible:!!t.audible,muted:!!t.mutedInfo?.muted,loading:t.status==='loading',
         parentId,folded:!!(override?.folded??data?.folded),...(t.pendingUrl?{pendingUrl:t.pendingUrl}:{}),
         bookmarkId:validBinding(ws,t,binding,nodes)}
@@ -329,7 +349,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     for (const tab of [...result].sort((a, b) => Number(b.active) - Number(a.active))) {
       if (!tab.bookmarkId) continue
       if (used.has(tab.bookmarkId)) {
-        await removeTabValue(tab.id, TAB_KEY).catch(warn)
+        if(!navigationOnly)await removeTabValue(tab.id, TAB_KEY).catch(warn)
         tab.bookmarkId = null
       } else used.add(tab.bookmarkId)
     }
@@ -2008,12 +2028,12 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     if(!host) {if(!isBlank(tab.url)) routeCandidates.delete(tabId);return}
     routeCandidates.delete(tabId)
     const ws = current(tab.windowId)
-    if(!ws || ws.fresh || tab.pinned || inSplitView(tab) || tab.cookieStoreId!==ws.containerId || await bindingOf(tab.id)) return
+    if(!ws || ws.fresh || tab.pinned || inSplitView(tab) || tab.cookieStoreId!==ws.containerId) return
     // Exact host wins, then the most specific configured parent domain. Scope
     // routing to the current cookie store; never silently cross login identities.
     const rules = (registry.domainRoutes??[]).filter(r=>(host===r.domain || host.endsWith('.'+r.domain)) && r.containerId===ws.containerId && registry.workspaces[r.workspaceId]?.containerId===ws.containerId).sort((a,b)=>b.domain.length-a.domain.length)
     const target = rules[0]?.workspaceId
-    if(target && target!==ws.id){traceEvent(tab.windowId,tab.id,'arcbery-route');await transfer(tab.windowId,ws,{workspaceId:target,tabIds:[tab.id]},null,true)}
+    if(target && target!==ws.id && !await bindingOf(tab.id)){traceEvent(tab.windowId,tab.id,'arcbery-route');await transfer(tab.windowId,ws,{workspaceId:target,tabIds:[tab.id]},null,true)}
   }
   async function exportBackup(scope=null,prepared=null) {
     for(const id of windows.keys()) if(!scope||scope.includes(current(id)?.id)){
@@ -2250,7 +2270,8 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       case 'suspend': await suspendWorkspace(id);break
       case 'previousVisibleTab':
       case 'nextVisibleTab': {
-        const [{root},tabs]=await Promise.all([treeFor(ws),tabsFor(id,ws)])
+        const tabs=await tabsFor(id,ws,null,true)
+        const {root}=trees.get(ws.id)??await treeFor(ws)
         const {tabOrder,active}=sidebarRows(id,ws,tabs,root)
         if(!tabOrder.length)return true
         const direction=action==='previousVisibleTab'?-1:1,index=tabOrder.indexOf(active?.id)
@@ -2526,7 +2547,14 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       tabsChanged(tab.windowId)
       void nativeTask(tab.windowId, async () => {
         const internal = internalTabs.delete(tab.id)
-        if(internal||!current(tab.windowId))return
+        const ws=current(tab.windowId)
+        if(internal||!ws)return
+        // A native child already in the right container needs no setup,
+        // replacement or root reordering. Without a possible routing target,
+        // ordinary background reconciliation can discover its session values.
+        // Never make a loading child hold the interactive writer for that read.
+        if(existing&&!ws.fresh&&Number.isInteger(tab.openerTabId)&&tab.cookieStoreId===ws.containerId&&
+          !(registry.domainRoutes??[]).some(r=>r.containerId===ws.containerId&&r.workspaceId!==ws.id&&registry.workspaces[r.workspaceId]?.containerId===ws.containerId))return
         const savedIdentity=await api.sessions.getTabValue(tab.id,TREE_ID_KEY).catch(()=>null)
         const restored=!!savedIdentity
         const replacement = await handleNewTab(tab,current(tab.windowId),restored&&savedIdentity.nativeId!==tab.id)
@@ -2550,7 +2578,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         else void refresh(tab.windowId).catch(warn)
       }
     })
-    api.tabs.onRemoved.addListener((tabId, info) => { traceEvent(info.windowId,tabId,'tab-removed');routeCandidates.delete(tabId);internalTabs.delete(tabId);identityCandidates.delete(tabId);pendingIdentityChecks.delete(tabId);liveIcons.delete(tabId);metadataVersions.delete(tabId);if(recent.has(info.windowId))recent.set(info.windowId,recent.get(info.windowId).filter(t=>t!==tabId)); if (!info.isWindowClosing) { tabsChanged(info.windowId); void refresh(info.windowId).catch(warn) } })
+    api.tabs.onRemoved.addListener((tabId, info) => { traceEvent(info.windowId,tabId,'tab-removed');routeCandidates.delete(tabId);internalTabs.delete(tabId);identityCandidates.delete(tabId);pendingIdentityChecks.delete(tabId);liveIcons.delete(tabId);metadataVersions.delete(tabId);navigationMetadata.delete(tabId);if(recent.has(info.windowId))recent.set(info.windowId,recent.get(info.windowId).filter(t=>t!==tabId)); if (!info.isWindowClosing) { tabsChanged(info.windowId); void refresh(info.windowId).catch(warn) } })
     api.tabs.onMoved.addListener((_, info) => { void refresh(info.windowId).catch(warn) })
     api.tabs.onAttached.addListener((_, info) => { tabsChanged(info.newWindowId); void refresh(info.newWindowId).catch(warn) })
     api.tabs.onDetached.addListener((tabId, info) => { identityCandidates.delete(tabId); tabsChanged(info.oldWindowId); void refresh(info.oldWindowId).catch(warn) })

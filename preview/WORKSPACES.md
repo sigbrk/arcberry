@@ -1,6 +1,6 @@
 # Arcbery — user guide
 
-Current development release: **v0.54**. The maintained extension is the standalone `preview/` build for Firefox 128 or later (some newer browser features require newer Firefox versions). See the [project repository](https://github.com/KRIEGER-04/arcberry) for source, issues and release history.
+Current development release: **v0.55**. The maintained extension is the standalone `preview/` build for Firefox 128 or later (some newer browser features require newer Firefox versions). See the [project repository](https://github.com/KRIEGER-04/arcberry) for source, issues and release history.
 
 ## Install and upgrade
 
@@ -83,7 +83,7 @@ Appearance is global to the Firefox profile: font size (12–22 px), row height 
 
 Active tabs use a Firefox-inspired purple pill; selected folders use a softer blue treatment. Nested highlights follow the tree indentation. Icon and title positions remain stable during selection; inactive controls reveal on hover/focus to leave more title space. Light/dark colors are built in, not a complete custom Firefox-theme integration. The document paints its background before workspace initialization; Firefox's outer sidebar host can still cause a flash.
 
-Explicit user actions share a high-priority FIFO command queue. Routine metadata reads and coalesced maintenance run outside the serialized write phase where possible. Atomic mutations remain non-interruptible; stale background observations are checked before persistence. Large trees use viewport virtualization.
+Explicit user actions share a high-priority FIFO command queue. Routine metadata reads and coalesced maintenance run outside the serialized write phase where possible. Atomic mutations remain non-interruptible; stale background observations are checked before persistence. Sidebar-order navigation uses last-reconciled tree metadata and fresh native tab state, without synchronous session reads or tree writes on each keypress. Newly observed children can temporarily use their Firefox opener relationship until reconciliation finishes. Correctly assigned native children with no possible domain-routing target do not hold the interactive writer for initial session discovery. Container repair and actual routing operations still retain their safety checks. Large trees use viewport virtualization.
 
 ## Unloading and undo
 

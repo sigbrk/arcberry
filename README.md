@@ -6,7 +6,7 @@
 
 Arcbery is a standalone Firefox extension designed for a workspace-centric browsing workflow. Each workspace occupies a Firefox window and has an assigned container, persistent bookmark shelf and live tab tree. Saved research stays organized even when its pages are unloaded or its window is closed.
 
-**Current development release:** v0.54 · Firefox 128+ · unsigned temporary add-on.
+**Current development release:** v0.55 · Firefox 128+ · unsigned temporary add-on.
 
 ## Features
 
@@ -26,7 +26,7 @@ Use a dedicated Firefox profile for development testing. Download an install ZIP
 ```sh
 git clone https://github.com/KRIEGER-04/arcberry.git
 cd arcberry
-python3 tools/package-preview.py arcbery-install-v0.54.zip
+python3 tools/package-preview.py arcbery-install-v0.55.zip
 ```
 
 Open `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on**, then choose the generated ZIP or `preview/manifest.json` in the checkout. Click the Arcbery toolbar button to open the sidebar. The repository/source ZIP itself is not an installable extension.
@@ -90,7 +90,7 @@ python3 tests/workspace/zen_import_test.py
 python3 tests/workspace/zen_anonymize_test.py
 
 # Build a ZIP with the extension manifest at its root
-python3 tools/package-preview.py arcbery-install-v0.54.zip
+python3 tools/package-preview.py arcbery-install-v0.55.zip
 ```
 
 Optional browser UI tests use Python Playwright and Chromium; see [Contributing](CONTRIBUTING.md). Keep shared files in `src/workspace/` and `preview/workspace/` synchronized. The packaging script enforces this. See [validation notes](docs/workspace/test-results.txt).

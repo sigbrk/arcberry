@@ -1805,6 +1805,51 @@ async function shortcutResult(f,name,tab){
   finally{f.api.runtime.sendMessage=send}
 }
 
+// A gate on every session read of a new or loading child must not prevent
+// interactive navigation. No simulated wall-clock speedup is assumed.
+test('new native bookmark child does not hold the writer during session metadata reads',async()=>{
+  const f=await fixture(),id=f.first.id,parent=(await f.state(id)).tabs[0],cid=f.identity.cookieStoreId
+  await f.cmd(id,'saveTab',{tabId:parent.id});await f.settle()
+  const other=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://other.example/',active:false});await f.settle()
+  const known=new Set(f.tabs.keys()),get=f.api.sessions.getTabValue,started=deferred(),release=deferred()
+  let child
+  f.api.sessions.getTabValue=async(tid,key)=>{if(!known.has(tid)){started.resolve();await release.promise}return get(tid,key)}
+  try{
+    child=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://child.example/',openerTabId:parent.id,status:'loading',active:false})
+    await beforeDeadline(started.promise,'child metadata read')
+    // The actual sidebar message dispatcher must remain responsive.
+    const runtime=f.api.runtime.onMessage.handlers[0]
+    assert.equal(await beforeDeadline(runtime({workspaceCommand:1,windowId:id,workspaceAction:'activate',arg:{tabId:child.id}}),'click child'),true)
+    assert.equal(f.tabs.get(child.id).active,true)
+    await shortcutResult(f,'workspace_next_visible_tab',await f.api.tabs.get(child.id));assert.equal(f.tabs.get(other.id).active,true)
+    await shortcutResult(f,'workspace_previous_visible_tab',await f.api.tabs.get(other.id));assert.equal(f.tabs.get(child.id).active,true)
+    await shortcutResult(f,'workspace_previous_visible_tab',await f.api.tabs.get(child.id));assert.equal(f.tabs.get(parent.id).active,true)
+  }finally{release.resolve();f.api.sessions.getTabValue=get;await f.settle()}
+  const s=await f.state(id);assert.equal(s.tabs.find(t=>t.id===child.id).parentId,parent.id);assert.equal(s.tabs.find(t=>t.id===child.id).bookmarkId,null)
+})
+
+test('navigation of an observed bookmark branch does not reread a loading child or persist tree metadata',async()=>{
+  const f=await fixture(),id=f.first.id,parent=(await f.state(id)).tabs[0],cid=f.identity.cookieStoreId
+  await f.cmd(id,'saveTab',{tabId:parent.id});await f.settle()
+  const child=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://child.example/',openerTabId:parent.id,active:false})
+  const grandchild=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://grandchild.example/',openerTabId:child.id,active:false})
+  const other=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://other.example/',active:false});await f.settle()
+  await f.cmd(id,'foldTab',{tabId:child.id});await f.settle()
+  const get=f.api.sessions.getTabValue,set=f.api.sessions.setTabValue,started=deferred(),release=deferred();let reads=0,writes=0
+  f.api.sessions.getTabValue=async(tid,key)=>{if(tid===child.id){reads++;started.resolve();await release.promise}return get(tid,key)}
+  f.api.sessions.setTabValue=async(...args)=>{writes++;return set(...args)}
+  try{
+    await f.api.tabs.update(child.id,{status:'loading'});await beforeDeadline(started.promise,'same-window metadata observation')
+    const before=reads
+    await beforeDeadline(f.cmd(id,'nextVisibleTab'),'navigate into child');assert.equal(f.tabs.get(child.id).active,true)
+    await beforeDeadline(f.cmd(id,'nextVisibleTab'),'skip folded grandchild');assert.equal(f.tabs.get(other.id).active,true)
+    for(let i=0;i<30;i++)await f.api.tabs.update(child.id,{title:'Loading '+i,status:'loading'})
+    await beforeDeadline(f.cmd(id,'previousVisibleTab'),'navigate back to child');assert.equal(f.tabs.get(child.id).active,true)
+    assert.equal(reads,before,'navigation must not issue its own session reads');assert.equal(writes,0,'navigation must not reconcile persisted tree metadata')
+  }finally{release.resolve();f.api.sessions.getTabValue=get;f.api.sessions.setTabValue=set;await f.settle()}
+  const s=await f.state(id);assert.ok(s.tabs.find(t=>t.id===child.id).folded);assert.equal(s.tabs.find(t=>t.id===grandchild.id).parentId,child.id)
+})
+
 test('all sidebar actions and Arcbery shortcuts bypass an unrelated blocked maintenance/state read',async()=>{
   const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0],cid=f.identity.cookieStoreId
   const child=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://child.example/',openerTabId:a.id,active:false})

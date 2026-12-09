@@ -2,6 +2,12 @@
 
 This records the standalone Arcbery development releases. For current behavior, use the [user guide](WORKSPACES.md). Older implementation notes may describe behavior superseded by later versions.
 
+## v0.55
+
+- Avoid synchronous session reads and tree reconciliation writes during sidebar-order navigation. Use live native tab state and the last reconciled tree metadata, updating the navigation cache after successful edits.
+- Defer initial session discovery for correctly assigned native child tabs without a possible automatic routing destination. Skip unnecessary bookmark-binding reads when no domain rule matches.
+- Add regression tests for clicking and navigating temporary bookmark children while their session reads are blocked.
+
 ## v0.54
 
 - Keep the clicked bookmark folder or tab-tree parent in place during expansion and collapse, including virtualized lists. Do not auto-scroll to an unchanged active tab when disclosure pushes it out of view.
