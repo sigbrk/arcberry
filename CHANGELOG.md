@@ -2,6 +2,11 @@
 
 This records the standalone Arcbery development releases. For current behavior, use the [user guide](WORKSPACES.md). Older implementation notes may describe behavior superseded by later versions.
 
+## v0.57
+
+- Explicitly focus the sidebar list when selecting a range or individual tabs with modifiers, preserving keyboard focus across redraws for the batch-close command. Do not steal focus on background redraws.
+- Add a range-close focus regression test and clarify the required native Cmd+W remapping.
+
 ## v0.56
 
 - Click the container mismatch warning to cycle through affected tabs and bring each into view. Right-click to choose an affected tab by title and actual identity, or open the separate repair confirmation.

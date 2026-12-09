@@ -1,6 +1,6 @@
 # Arcbery — user guide
 
-Current development release: **v0.56**. The maintained extension is the standalone `preview/` build for Firefox 128 or later (some newer browser features require newer Firefox versions). See the [project repository](https://github.com/KRIEGER-04/arcberry) for source, issues and release history.
+Current development release: **v0.57**. The maintained extension is the standalone `preview/` build for Firefox 128 or later (some newer browser features require newer Firefox versions). See the [project repository](https://github.com/KRIEGER-04/arcberry) for source, issues and release history.
 
 ## Install and upgrade
 
@@ -50,7 +50,7 @@ Opening or closing a bookmark folder or live tab branch keeps the clicked row at
 - Ordinary tabs and live bookmarks can have nested live children. Use **New child tab** or drag rows to reparent/reorder. Dragging or manually transferring a live parent carries its descendants, even when folded. Separately saved bookmarks move only when selected or included in a selected folder. Automatic domain routing remains single-tab.
 - Closing a tab closes that tab, not its descendants. Surviving children attach to the nearest surviving parent. Use **Close tab branch** to close a whole subtree explicitly.
 - Cmd-click (Ctrl-click elsewhere) selects individual rows. Shift-click selects a contiguous range in sidebar order, including offscreen virtualized rows. The active tab can anchor a first range. Right-click a selection for grouping, transfer and close/unload actions.
-- **Close selected tabs or unload selected folders** closes explicitly selected live tabs and discards eligible live descendants of selected folders. Unopened bookmarks are ignored and folder contents are not deleted. Protected explicit closures require confirmation. With no valid focused sidebar selection, the shortcut falls back to closing the current ordinary tab in the managed window.
+- **Close selected tabs or unload selected folders** closes explicitly selected live tabs and discards eligible live descendants of selected folders. Unopened bookmarks are ignored and folder contents are not deleted. Protected explicit closures require confirmation. With no valid focused sidebar selection, the shortcut falls back to closing the current ordinary tab in the managed window. Modifier selection explicitly focuses the sidebar list and preserves that focus through redraws. For Cmd+W to dispatch Arcbery's batch close command, clear Firefox's native Close Tab binding in `about:keyboard` and assign Cmd+W to the extension command. The native shortcut does not know about Arcbery's independent selection; if remapping is unavailable, use another extension shortcut or the selection context menu.
 - Double-click a tab, bookmark or folder label to rename it; workspace header names use a single click. The editor starts with select-all, then permits ordinary caret placement and mouse text selection. Enter or blur saves; Escape cancels. Dragging rows is disabled while editing. Ordinary tab names are custom labels, independent of the website title.
 - The single-live-tab menu starts with Copy URL, Mute/Unmute tab, Move to workspace, Protect/Remove protection, and New child tab. Unopened bookmarks omit live-tab-only actions.
 

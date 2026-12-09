@@ -188,6 +188,28 @@ with sync_playwright() as p:
     page.locator('[data-tab-id="1"].ws-active').wait_for()
     page.locator('#workspace-content').focus();page.keyboard.press('Escape')
     print('PASS: plain icon click, external activation anchor tracking, persistent explicit range')
+    # Modifier clicks must claim keyboard focus even when a native button
+    # click does not focus the button (e.g. on macOS).
+    page.evaluate("""()=>{
+        document.querySelector('#workspace-content').blur();
+        const prevent=e=>{if(e.shiftKey||e.metaKey||e.ctrlKey)e.preventDefault()};
+        document.addEventListener('mousedown',prevent,true);
+        harness.endNoClickFocus=()=>document.removeEventListener('mousedown',prevent,true);
+    }""")
+    page.locator('[data-tab-id="6"] .ws-main').click(modifiers=['Shift'])
+    assert selected_keys()=={'t:1','t:5','t:6'}, selected_keys()
+    assert page.evaluate('document.activeElement.id')=='workspace-content'
+    target=page.evaluate('harness.closeShortcut()')
+    assert set(target['tabIds'])=={1,5,6} and not target['bookmarkIds'],target
+    page.evaluate("()=>{harness.state.tabs.find(t=>t.id===6).title='Focus redraw test';harness.emit()}")
+    page.locator('[data-tab-id="6"] .ws-main').filter(has_text='Focus redraw test').wait_for()
+    assert page.evaluate('document.activeElement.id')=='workspace-content'
+    assert page.evaluate('harness.closeShortcut()')==target
+    page.evaluate("()=>{harness.state.tabs.find(t=>t.id===6).title='Root tab';harness.emit();harness.endNoClickFocus()}")
+    page.locator('[data-tab-id="6"] .ws-main').filter(has_text='Root tab').wait_for()
+    page.keyboard.press('Escape')
+    assert not selected_keys()
+    print('PASS: range close shortcut retains selection focus across redraws without native click focus')
     # Compare actual layout coordinates, not just declared padding. Root rows
     # with and without children, live or closed, must share one title axis.
     def title_x(selector):

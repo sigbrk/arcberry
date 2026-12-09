@@ -175,6 +175,10 @@ function init() {
       selected = new Set([key]); anchor = key; followActiveAnchor=key.startsWith('t:'); activate()
     }
     updateSelection()
+    // macOS mouse clicks need not focus buttons, and modifier selection
+    // does not activate a native tab. Give the range an explicit keyboard
+    // focus owner so the close command can find the focused sidebar.
+    if (e.shiftKey || e.metaKey || e.ctrlKey) shell.querySelector('.ws-content')?.focus({preventScroll:true})
   }
   function selectTab(e, tab, activate) { selectItem(e,tabKey(tab.id),activate) }
   function selectForContext(key) {
@@ -491,10 +495,11 @@ function init() {
     selected = new Set([...selected].filter(id=>validIds.has(id)))
     visibleOrder = []
     const identityName = id => identities.find(i => i.cookieStoreId === id)?.name ?? (id === DEFAULT_CONTAINER ? 'Default identity' : 'Missing identity')
-    const focusedTitle=document.activeElement===lastTitle?.main?lastTitle.main:null
-    const previousPanelFocus=document.activeElement?.closest('.ws-confirm-delete,.ws-launcher,.ws-rename-form')
+    const hadSidebarFocus=document.hasFocus()&&shell.contains(document.activeElement)
+    const focusedTitle=hadSidebarFocus&&document.activeElement===lastTitle?.main?lastTitle.main:null
+    const previousPanelFocus=hadSidebarFocus?document.activeElement?.closest('.ws-confirm-delete,.ws-launcher,.ws-rename-form'):null
     const previousPanelLabel=previousPanelFocus?document.activeElement?.getAttribute('aria-label'):null
-    const hadSidebarFocus=shell.contains(document.activeElement);const previousPane=shell.querySelector('.ws-content'),oldActive=previousPane?.querySelector('.ws-active');const oldView=previousPane?.getBoundingClientRect(),oldRect=oldActive?.getBoundingClientRect();const wasVisible=!!(oldView&&oldRect&&oldRect.top>=oldView.top&&oldRect.bottom<=oldView.bottom)
+    const previousPane=shell.querySelector('.ws-content'),oldActive=previousPane?.querySelector('.ws-active');const oldView=previousPane?.getBoundingClientRect(),oldRect=oldActive?.getBoundingClientRect();const wasVisible=!!(oldView&&oldRect&&oldRect.top>=oldView.top&&oldRect.bottom<=oldView.bottom)
     const scrollTop = previousPane?.scrollTop ?? 0
     // A disclosure is a local edit, not a request to follow the active tab.
     // Measure the old row just before replacing the pane, so manual scrolling
