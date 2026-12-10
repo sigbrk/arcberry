@@ -1967,7 +1967,8 @@ test('a prefetched observation cannot overwrite a later rename, fold or bookmark
     await beforeDeadline(f.cmd(id,'saveTab',{tabId:child.id}),'pin')
   }finally{release.resolve();f.api.sessions.getTabValue=get;await f.settle()}
   const observed=await view,s=await f.state(id),persisted=f.storage[STORAGE_KEY].workspaces[s.workspace.id].snapshot
-  for(const tabs of [observed.tabs,s.tabs,persisted]){
+  assert.ok(observed.tabs.some(t=>t.id===a.id)) // a cached view may finish before the later mutations
+  for(const tabs of [s.tabs,persisted]){
     assert.equal(tabs.find(t=>t.id===a.id).title,'Latest title');assert.equal(tabs.find(t=>t.id===a.id).folded,true)
     assert.ok(tabs.find(t=>t.id===child.id).bookmarkId)
   }
@@ -2426,4 +2427,95 @@ test('rapid queued backward steps preserve order and bypass a blocked session wr
     await shortcutResult(f,'workspace_next_visible_tab',await f.api.tabs.get(a.id))
     assert.ok(f.tabs.get(b.id).active)
   }finally{release.resolve();await write;f.api.sessions.setTabValue=set;await f.settle()}
+})
+
+test('all ordinary actions use confirmed metadata while unrelated loading-tab reads are continuously blocked',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const slow=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://slow.example/',active:false})
+  const target=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://target.example/',active:true})
+  await f.settle();const get=f.api.sessions.getTabValue,started=deferred(),release=deferred();let reads=0
+  f.api.sessions.getTabValue=async(tid,key)=>{
+    if(tid===slow.id){reads++;started.resolve();await release.promise}
+    return get(tid,key)
+  }
+  try{
+    await f.api.tabs.update(slow.id,{status:'loading'})
+    await beforeDeadline(started.promise,'loading observation')
+    await f.api.tabs.update(target.id,{status:'loading'})
+    const key=()=>f.api.tabs.get(target.id)
+    await shortcutResult(f,'workspace_save_active_tab',await key())
+    assert.ok(await get(target.id,TAB_KEY),'loading tab with resolved URL was saved')
+    const saved=await beforeDeadline(f.state(id),'cached view while unrelated session reads are blocked')
+    assert.ok(saved.tabs.find(t=>t.id===target.id).bookmarkId)
+    await shortcutResult(f,'workspace_save_active_tab',await key())
+    assert.equal(await get(target.id,TAB_KEY),undefined)
+    const cmd=(action,arg)=>beforeDeadline(f.cmd(id,action,arg),action)
+    await cmd('renameTab',{tabId:target.id,title:'Still loading'})
+    await cmd('foldTab',{tabId:target.id})
+    await cmd('folder',{name:'New folder'})
+    const folder=(await cmd('state',{})).root.children.find(b=>b.title==='New folder')
+    await cmd('expand',{bookmarkId:folder.id})
+    await cmd('editBookmark',{bookmarkId:folder.id,title:'Renamed folder'})
+    await cmd('protectTab',{tabId:target.id,protected:true})
+    await cmd('muteTab',{tabId:target.id})
+    await shortcutResult(f,'workspace_reload_selection',await key())
+    await shortcutResult(f,'workspace_hard_reload_selection',await key())
+    await cmd('undo');await cmd('redo')
+    await shortcutResult(f,'workspace_toggle_bookmarks',await key())
+    await shortcutResult(f,'workspace_new_tab',await key())
+    await cmd('activate',{tabId:target.id})
+    await shortcutResult(f,'workspace_previous_visible_tab',await key())
+    await shortcutResult(f,'workspace_next_visible_tab',await f.api.tabs.get([...f.tabs.values()].find(x=>x.active&&x.windowId===id).id))
+    await cmd('closeTab',{tabId:a.id})
+    assert.ok(!f.tabs.has(a.id));assert.equal(f.tabs.get(slow.id).status,'loading')
+    assert.ok(reads>=1)
+  }finally{release.resolve();f.api.sessions.getTabValue=get;await f.settle()}
+})
+test('a newly created native root awaiting session metadata cannot hold the mutation writer',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0],cid=f.identity.cookieStoreId
+  const known=new Set(f.tabs.keys()),get=f.api.sessions.getTabValue,started=deferred(),release=deferred()
+  f.api.sessions.getTabValue=async(tid,key)=>{if(!known.has(tid)){started.resolve();await release.promise}return get(tid,key)}
+  try{
+    const slow=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://new-loading.example/',status:'loading',active:false})
+    await beforeDeadline(started.promise,'new root session observation')
+    await beforeDeadline(f.cmd(id,'folder',{name:'Unblocked'}),'folder while new root is unobserved')
+    await beforeDeadline(f.cmd(id,'renameTab',{tabId:a.id,title:'Rename while loading'}),'rename while new root is unobserved')
+    await beforeDeadline(f.cmd(id,'muteTab',{tabId:a.id}),'mute while new root is unobserved')
+    await beforeDeadline(f.cmd(id,'protectTab',{tabId:a.id,protected:true}),'protect while new root is unobserved')
+    await beforeDeadline(f.cmd(id,'activate',{tabId:slow.id}),'select new root')
+    await beforeDeadline(f.cmd(id,'activate',{tabId:a.id}),'leave new root')
+    await shortcutResult(f,'workspace_new_tab',await f.api.tabs.get(a.id))
+    assert.ok(f.tabs.has(slow.id))
+  }finally{release.resolve();f.api.sessions.getTabValue=get;await f.settle()}
+})
+test('a delayed native reload response cannot block another shortcut',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0]
+  const reload=f.api.tabs.reload,started=deferred(),release=deferred()
+  f.api.tabs.reload=async(...args)=>{started.resolve();await release.promise;return reload(...args)}
+  const pending=f.cmd(id,'selectedTabAction',{tabId:a.id,action:'reload'})
+  try{
+    await beforeDeadline(started.promise,'native reload response')
+    await shortcutResult(f,'workspace_save_active_tab',await f.api.tabs.get(a.id))
+    assert.ok(await f.api.sessions.getTabValue(a.id,TAB_KEY))
+    await beforeDeadline(f.cmd(id,'newTab'),'new tab during delayed reload')
+  }finally{release.resolve();await pending;f.api.tabs.reload=reload;await f.settle()}
+})
+
+test('loading event refreshes only the affected tab, not all session metadata in the workspace',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://loading.example/',active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://unrelated.example/',active:false})
+  await f.settle()
+  const get=f.api.sessions.getTabValue,reads=[]
+  f.api.sessions.getTabValue=async(tid,key)=>{reads.push(tid);return get(tid,key)}
+  try{
+    await f.api.tabs.update(b.id,{status:'loading',title:'Loading'})
+    await f.settle()
+    assert.ok(reads.includes(b.id))
+    assert.ok(!reads.includes(a.id)&&!reads.includes(c.id),'unrelated session metadata must not be reread')
+    reads.length=0
+    await f.cmd(id,'activate',{tabId:b.id})
+    await f.settle()
+    assert.equal(reads.length,0,'activation does not reread session metadata')
+  }finally{f.api.sessions.getTabValue=get;await f.settle()}
 })
