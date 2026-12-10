@@ -2328,3 +2328,47 @@ test('profile preferences notify every workspace and global domain rules retain 
   assert.deepEqual((await settings('state')).domainRoutes,[])
   await f.settle()
 })
+
+test('a loading tab activation response cannot block a later click or restore an older selection',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0],cid=f.identity.cookieStoreId
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://loading.example/',active:false,status:'loading'})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://other.example/',active:false})
+  await f.settle()
+  const update=f.api.tabs.update,started=deferred(),release=deferred(),messages=[]
+  const send=f.api.runtime.sendMessage
+  f.api.runtime.sendMessage=async m=>{messages.push(m);return send(m)}
+  f.api.tabs.update=async(tid,change)=>{
+    const result=await update(tid,change)
+    if(tid===b.id&&change.active){started.resolve();await release.promise}
+    return result
+  }
+  const click=tabId=>f.api.runtime.onMessage.handlers[0]({workspaceCommand:1,windowId:id,workspaceAction:'activate',arg:{tabId}})
+  const first=click(b.id)
+  try{
+    await beforeDeadline(started.promise,'first native activation')
+    assert.ok(f.tabs.get(b.id).active)
+    assert.ok(messages.some(m=>m.workspaceActiveTab&&m.tabId===b.id))
+    assert.equal(await beforeDeadline(click(c.id),'switch away while first activation response is pending'),true)
+    assert.ok(f.tabs.get(c.id).active)
+    assert.ok(messages.some(m=>m.workspaceActiveTab&&m.tabId===c.id))
+    assert.equal(f.tabs.get(b.id).status,'loading')
+  }finally{release.resolve();f.api.tabs.update=update;await first;await f.settle()}
+  assert.deepEqual(await first,{superseded:true});assert.ok(f.tabs.get(c.id).active)
+})
+test('explicit tab activation bypasses a blocked session write and validates live bookmark rows without stale activations',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0],cid=f.identity.cookieStoreId
+  await f.cmd(id,'saveTab',{tabId:a.id});await f.settle()
+  const bookmark=(await f.state(id)).root.children[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://other.example/',active:true})
+  await f.settle()
+  const set=f.api.sessions.setTabValue,started=deferred(),release=deferred()
+  f.api.sessions.setTabValue=async(tid,key,value)=>{if(tid===b.id&&key==='arcbery.customTitle.v1'){started.resolve();await release.promise}return set(tid,key,value)}
+  const pending=f.cmd(id,'renameTab',{tabId:b.id,title:'Slow session write'})
+  try{
+    await beforeDeadline(started.promise,'session write')
+    assert.equal(await beforeDeadline(f.cmd(id,'activate',{tabId:a.id,bookmarkId:bookmark.id}),'activate live bookmark during write'),true)
+    assert.ok(f.tabs.get(a.id).active)
+    assert.equal(await beforeDeadline(f.cmd(id,'activate',{tabId:b.id}),'switch back during write'),true)
+    assert.ok(f.tabs.get(b.id).active)
+  }finally{release.resolve();await pending;f.api.sessions.setTabValue=set;await f.settle()}
+})

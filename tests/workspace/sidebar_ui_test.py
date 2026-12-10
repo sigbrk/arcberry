@@ -46,7 +46,8 @@ const toggle = () => {
   state.workspace.bookmarksVisible = !state.workspace.bookmarksVisible;
   if (!state.workspace.bookmarksVisible) state.tabs.forEach(t=>{if(t.bookmarkId&&!t.active&&!t.url.startsWith('about:'))t.discarded=true});
 };
-window.harness = {calls, state, toggle:()=>{toggle();emit()}, emit, clipboard:'', closeShortcut:async(windowId=1)=>{for(const fn of listeners){const result=await fn({workspaceCloseShortcut:true,windowId});if(result!==undefined)return result}return null}, closeResult:m=>listeners.forEach(fn=>fn({workspaceCommandResult:true,windowId:1,error:'',...m}))};
+const activeSignal=tabId=>listeners.forEach(fn=>fn({workspaceActiveTab:true,windowId:1,workspaceId:state.workspace.id,tabId}));
+window.harness = {calls, state, toggle:()=>{toggle();emit()}, emit, activeSignal, activationGate:null, clipboard:'', closeShortcut:async(windowId=1)=>{for(const fn of listeners){const result=await fn({workspaceCloseShortcut:true,windowId});if(result!==undefined)return result}return null}, closeResult:m=>listeners.forEach(fn=>fn({workspaceCommandResult:true,windowId:1,error:'',...m}))};
 Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{harness.clipboard=text}}});
 const browser = {
   windows:{getCurrent:async()=>({id:1,type:'normal',incognito:false})},
@@ -69,7 +70,11 @@ const browser = {
       if(m.workspaceAction==='unloadPolicy')state.workspace.unloadMinutes=m.arg.minutes;
       if(m.workspaceAction==='dismissRestoreNotice')delete state.workspace.restoreNotice;
       if(m.workspaceAction==='toggle')toggle();
-      if(m.workspaceAction==='activate')state.tabs.forEach(t=>{t.active=t.id===m.arg.tabId;if(t.active)t.discarded=false});
+      if(m.workspaceAction==='activate'){
+        state.tabs.forEach(t=>{t.active=t.id===m.arg.tabId;if(t.active)t.discarded=false});
+        activeSignal(m.arg.tabId);emit();
+        if(harness.activationGate?.tabId===m.arg.tabId)await new Promise(resolve=>{harness.activationGate.release=resolve});
+      }
       if(m.workspaceAction==='expand'){const id=m.arg.bookmarkId, list=state.workspace.expanded;state.workspace.expanded=list.includes(id)?list.filter(x=>x!==id):[...list,id]}
       if(m.workspaceAction==='foldTab'){const t=state.tabs.find(t=>t.id===m.arg.tabId);t.folded=!t.folded}
       emit();return true;
@@ -91,6 +96,27 @@ with sync_playwright() as p:
     assert page.locator('.ws-header,.ws-title,.ws-search,.ws-section-head,.ws-row-action').count() == 0
     assert page.locator('.ws-workspace-header .ws-workspace-name').inner_text()=='Project'
     assert page.locator('.ws-workspace-header .ws-identity').count()==1
+    # Keep one native activation reply pending while switching away. A
+    # loading-driven passive refresh between down/up must not lose the click.
+    page.evaluate("harness.activationGate={tabId:6};harness.state.tabs.find(t=>t.id===6).loading=true;harness.emit()")
+    page.locator('[data-tab-id="6"] .ws-main').click()
+    page.wait_for_function("typeof harness.activationGate.release==='function'")
+    page.locator('[data-tab-id="6"].ws-active').wait_for()
+    other=page.locator('[data-tab-id="1"] .ws-main')
+    other.scroll_into_view_if_needed()
+    box=other.bounding_box()
+    page.mouse.move(box['x']+box['width']/2,box['y']+box['height']/2)
+    page.mouse.down()
+    page.evaluate("harness.state.tabs.find(t=>t.id===6).title='Still loading';harness.emit()")
+    page.wait_for_timeout(180)
+    page.mouse.up()
+    page.wait_for_function("harness.state.tabs.find(t=>t.id===1).active")
+    page.locator('[data-tab-id="1"].ws-active').wait_for()
+    page.evaluate("harness.activationGate.release();harness.activationGate=null;harness.state.tabs.find(t=>t.id===6).title='Root tab';harness.state.tabs.find(t=>t.id===6).loading=false;harness.emit()")
+    page.wait_for_timeout(180)
+    assert page.locator('[data-tab-id="1"].ws-active').count()==1
+    assert page.locator('[data-tab-id="6"].ws-active').count()==0
+    print('PASS: click away during pending activation and loading refresh; late reply cannot restore old highlight')
     def check_native_editor_selection(editor):
         # Real pointer events, not programmatic selectionRange changes.
         value = editor.input_value()

@@ -10,6 +10,7 @@ function init() {
   let pendingTransfer = null, pendingMerge = null, pendingIdentity = null, renameOpen = false
   let selected = new Set(), anchor = null, visibleOrder = [], followActiveAnchor = false
   let previousActive=null, previousWorkspace=null, previousShelf=null, previousPanelKey='', lastTitle=null
+  let activationIntent=0, activeSignalRevision=0, lastActiveSignal=null, heldPointer=null, pointerReleaseTimer
   let disclosureAnchor=null, mismatchReveal=null
   let bulkTarget=null, bulkText='', bulkBusy=false
   const peekFolders=new Map()
@@ -30,7 +31,21 @@ function init() {
   function beginDisclosure(key) {
     return disclosureAnchor={key,workspaceId:state.workspace.id,settled:false}
   }
+  function paintActive(tabId,workspaceId){
+    if(!state||state.workspace.id!==workspaceId)return
+    lastActiveSignal={tabId,workspaceId};activeSignalRevision++
+    if(state.tabs.some(t=>t.id===tabId))for(const t of state.tabs)t.active=t.id===tabId
+    for(const row of shell.querySelectorAll('[data-tab-id]')){
+      const active=Number(row.dataset.tabId)===tabId
+      row.classList.toggle('ws-active',active)
+      const label=row.querySelector('.ws-main')
+      if(active)label?.setAttribute('aria-current','page');else label?.removeAttribute('aria-current')
+    }
+  }
   async function run(action, arg) {
+    const activation=action==='activate'?++activationIntent:null,signalBefore=activeSignalRevision
+    const workspaceId=state?.workspace.id
+    if(activation!==null)arg={...arg,workspaceId}
     const disclosure=action==='expand'||action==='dismissFolderPeek'?beginDisclosure(bookmarkKey(arg.bookmarkId)):
       action==='foldTab'?beginDisclosure(tabKey(arg.tabId)):null
     error = ''; status = ''
@@ -39,8 +54,20 @@ function init() {
       if(!window.confirm('Close protected tab(s)?'))return false
       arg={...arg,confirmed:true}
     }
-    try { const result = await msg(action, arg); if (result?.error) throw Error(result.error); if(action==='activate'){for(const row of shell.querySelectorAll('[data-tab-id]')){const active=Number(row.dataset.tabId)===arg.tabId;row.classList.toggle('ws-active',active);const label=row.querySelector('.ws-main');if(active)label?.setAttribute('aria-current','page');else label?.removeAttribute('aria-current')}} if(result?.skippedBlank)report(`${result.skippedBlank} blank tab(s) left open.`); if(result?.fallback)report(`${result.fallback} tab(s) restored from URL only.`); ok = true }
-    catch (err) { error = String(err.message ?? err) }
+    try {
+      const result=await msg(action,arg)
+      if(activation!==null&&(activation!==activationIntent||result?.superseded||state?.workspace.id!==workspaceId))return false
+      if(result?.error)throw Error(result.error)
+      // The native event normally paints first. Retain the ack fallback for
+      // older/mock backgrounds, but never overwrite a newer native event.
+      if(activation!==null&&activeSignalRevision===signalBefore)paintActive(arg.tabId,workspaceId)
+      if(result?.skippedBlank)report(`${result.skippedBlank} blank tab(s) left open.`)
+      if(result?.fallback)report(`${result.fallback} tab(s) restored from URL only.`)
+      ok=true
+    }catch(err){
+      if(activation!==null&&activation!==activationIntent)return false
+      error=String(err.message??err)
+    }
     if(disclosure)disclosure.settled=true
     lastKey = ''; schedule(true); return ok
   }
@@ -66,6 +93,7 @@ function init() {
   async function refresh() {
     if (loading) { refreshAgain = true; return }
     loading = true
+    const activeAtRequest=activeSignalRevision
     // Keep the anchor through any state read that started before the command
     // completed. A later read is guaranteed to include the disclosure result.
     const completedDisclosure=disclosureAnchor?.settled?disclosureAnchor:null
@@ -74,6 +102,11 @@ function init() {
       const next = await msg('state',{knownTreeRevision:state?.treeRevision,knownFaviconRevision:state?.faviconRevision})
       if (!next || next.error) throw Error(next?.error ?? 'Workspace background is not ready.')
       if (next.unmanaged) return
+      // A state request begun before a native activation may return old
+      // active flags after its slow session reads. The newer signal wins.
+      if(activeSignalRevision!==activeAtRequest&&lastActiveSignal?.workspaceId===next.workspace.id&&next.tabs.some(t=>t.id===lastActiveSignal.tabId)){
+        for(const t of next.tabs)t.active=t.id===lastActiveSignal.tabId
+      }
       if(!next.root && next.treeRevision===state?.treeRevision)next.root=state.root
       if(!next.favicons && next.faviconRevision===state?.faviconRevision)next.favicons=state?.favicons
       // A live bookmark may become an unopened bookmark (or vice versa)
@@ -91,8 +124,8 @@ function init() {
       // A read begun after activation completed can retire a stale reveal
       // (for example if the target closed or the user switched tabs again).
       if(completedReveal&&mismatchReveal===completedReveal&&(next.workspace.id!==completedReveal.workspaceId||!next.tabs.some(t=>t.id===completedReveal.tabId&&t.active)))mismatchReveal=null
-      if ((key !== lastKey||mismatchReveal?.ready) && !editing && !drag && !menu) { lastKey = key; render() }
-      if(completedDisclosure&&disclosureAnchor===completedDisclosure&&!editing&&!drag&&!menu)disclosureAnchor=null
+      if ((key !== lastKey||mismatchReveal?.ready) && !editing && !drag && !menu && heldPointer===null) { lastKey = key; render() }
+      if(completedDisclosure&&disclosureAnchor===completedDisclosure&&!editing&&!drag&&!menu&&heldPointer===null)disclosureAnchor=null
     } catch (err) {
       console.error('Workspace sidebar:', err)
       if (!state || !shell.childElementCount) {
@@ -303,7 +336,7 @@ function init() {
     main.addEventListener('click',e=>{
       const {activate,key}=main.arcberyTitle
       if(e.detail===0||e.shiftKey||e.ctrlKey||e.metaKey||e.altKey){activate(e);return}
-      if(e.detail!==1)return
+      if(e.detail!==1&&lastTitle?.key===key)return
       lastTitle={key,main};activate(e)
     })
     main.addEventListener('dblclick',e=>{lastTitle=null;e.preventDefault();e.stopPropagation();main.arcberyTitle.rename()})
@@ -963,13 +996,26 @@ function init() {
     if (!classicMode && (e.ctrlKey || e.metaKey) && !e.altKey &&
         (['+','-','=','0'].includes(e.key) || ['NumpadAdd','NumpadSubtract'].includes(e.code))) e.preventDefault()
   }, {capture:true})
-  shell.addEventListener('dragend',clearDrag)
-  window.addEventListener('blur',clearDropIndicator)
+  // Loading/title/favicon notifications can redraw a row between pointerdown
+  // and click. Hold passive DOM replacement until the click has dispatched.
+  function releasePointer(pointerId=heldPointer){
+    if(heldPointer===null||heldPointer!==pointerId)return
+    clearTimeout(pointerReleaseTimer)
+    pointerReleaseTimer=setTimeout(()=>{if(heldPointer!==pointerId)return;heldPointer=null;schedule()},0)
+  }
+  shell.addEventListener('pointerdown',e=>{if(e.isPrimary&&e.button===0){clearTimeout(pointerReleaseTimer);heldPointer=e.pointerId}},true)
+  document.addEventListener('pointerup',e=>releasePointer(e.pointerId),true)
+  document.addEventListener('pointercancel',e=>releasePointer(e.pointerId),true)
+  shell.addEventListener('dragend',e=>{releasePointer();clearDrag(e)})
+  window.addEventListener('blur',()=>{releasePointer();clearDropIndicator()})
   document.addEventListener('pointerdown', e=>{if(menu&&!menu.contains(e.target))closeMenu()})
   document.addEventListener('keydown', e=>{if(e.key==='Escape'&&menu){e.preventDefault();closeMenu();return}})
   shell.addEventListener('keydown',e=>{if(e.key==='Escape'&&!editing){if(launcher){e.preventDefault();launcher=false;deleteTarget=null;pendingMerge=null;render()}else clearSelection()}e.stopPropagation()})
   browser.runtime.onMessage.addListener(m=>{
     if(m?.windowId!==win.id)return
+    if(m.workspaceActiveTab){
+      paintActive(m.tabId,m.workspaceId);schedule();return
+    }
     if(m.workspaceTabActionShortcut){
       if(!state||classicMode||shell.hidden||!document.hasFocus())return
       if(editing||document.activeElement?.closest('input,textarea,select,[contenteditable=true]'))return Promise.resolve({ignore:true})

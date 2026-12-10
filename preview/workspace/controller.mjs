@@ -17,6 +17,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   // Track only new mismatched tabs, not every navigation of an existing page.
   const identityCandidates = new Map(), pendingIdentityChecks = new Set()
   const recent = new Map(), saveDiagnostics = new Map()
+  const activationRequests = new Map()
   // Owned native successors are session-local, never portable backup data.
   const closeSuccessors=new Map()
   const closeTabPolicy=()=>registry.closeTabPolicy==='siblings'?'siblings':'native'
@@ -2384,6 +2385,48 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     }
     await save();notifyRegistry();return true
   }
+  // Selecting an existing native tab must not be serialized behind session
+  // persistence, automatic unloading, or a slow earlier tabs.update response.
+  // A later click invalidates any earlier request still awaiting validation.
+  async function activateTab(id,ws,arg){
+    const ticket={};activationRequests.set(id,ticket)
+    const latest=()=>activationRequests.get(id)===ticket
+    const superseded=()=>({superseded:true})
+    const requireTab=async()=>{
+      if(current(id)!==ws||arg.workspaceId!=null&&arg.workspaceId!==ws.id)throw Error('Workspace has changed.')
+      const tab=await api.tabs.get(arg.tabId)
+      if(tab.windowId!==id||tab.incognito||current(id)!==ws)throw Error('Tab is in another workspace.')
+      return tab
+    }
+    let tab=await requireTab()
+    if(!latest())return superseded()
+    if(arg.bookmarkId!=null){
+      for(;;){
+        const version=metadataVersion(tab.id),cached=navigationMetadata.get(tab.id),tree=trees.get(ws.id)
+        // A complete, current observation is safe for this read-only action.
+        // All Arcbery session writes invalidate its version before awaiting.
+        // On a cache miss, validate the exact live binding outside the writer.
+        const cachedBinding=cached?.version===version&&Object.hasOwn(cached,'binding')
+        const binding=cachedBinding?cached.binding:await bindingOf(tab.id)
+        if(!latest())return superseded()
+        const nodes=tree?.nodes??flattenBookmarks((await api.bookmarks.getSubTree(ws.folderId))[0])
+        if(!latest())return superseded()
+        if(!cachedBinding||!tree)tab=await requireTab()
+        if(!latest())return superseded()
+        if(current(id)!==ws)throw Error('Workspace has changed.')
+        if(version!==metadataVersion(tab.id)||tree&&trees.get(ws.id)!==tree)continue
+        if(validBinding(ws,tab,binding,trees.get(ws.id)?.nodes??nodes)!==arg.bookmarkId)
+          throw Error('This live bookmark has changed. Click its updated row to reopen it.')
+        break
+      }
+    }
+    if(!latest())return superseded()
+    traceEvent(id,tab.id,'arcbery-activate')
+    await api.tabs.update(tab.id,{active:true})
+    // Native onActivated reports the real selection immediately; the API
+    // response can arrive much later and must not repaint an older target.
+    return latest()?true:superseded()
+  }
   async function command(id, action, arg = {}) {
     const ws = current(id)
     if (action === 'state') {
@@ -2550,18 +2593,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       case 'editBookmark': await editBookmark(ws,arg);break
       case 'renameTab': {const tab=(await tabsFor(id,ws)).find(t=>t.id===arg.tabId);if(!tab)throw Error('Tab is not in this workspace.');if(tab.bookmarkId){await editBookmark(ws,{bookmarkId:tab.bookmarkId,title:arg.title});break}const title=String(arg.title??'').trim();if(title.length>4096)throw Error('Title is too long.');const before=await api.sessions.getTabValue(tab.id,TITLE_KEY),after=title||undefined;if(before===after)break;if(after)await setTabValue(tab.id,TITLE_KEY,after);else await removeTabValue(tab.id,TITLE_KEY);rememberEdit(ws,{edit:'title',tabId:tab.id,before,after});break}
       case 'detach': {await tabInWindow(arg.tabId);const before=await bindingOf(arg.tabId);if(before){await removeTabValue(arg.tabId,TAB_KEY);rememberEdit(ws,{edit:'binding',tabId:arg.tabId,before})}break}
-      case 'activate': {
-        const tab = await tabInWindow(arg.tabId)
-        if (arg.bookmarkId != null && validBinding(ws, tab, await bindingOf(tab.id), (await treeFor(ws)).nodes) !== arg.bookmarkId) {
-          // The row might be stale (tab closed, detached or reattached). Do not
-          // activate an unrelated tab or silently navigate to a saved URL.
-          throw Error('This live bookmark has changed. Click its updated row to reopen it.')
-        }
-        traceEvent(id,tab.id,'arcbery-activate');await api.tabs.update(tab.id, { active: true });
-        // Native onActivated schedules capture and collapsed-bookmark maintenance.
-        // Do not hold up a click with a second full workspace traversal.
-        return true
-      }
+      case 'activate': return activateTab(id,ws,arg)
       case 'closeTabs': {
         const ids = [...new Set(arg.tabIds ?? [])]
         for (const tabId of ids) await tabInWindow(tabId)
@@ -2636,10 +2668,16 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     if(['renameTab','foldTab','newTab','mru'].includes(action)){notify(id);void refresh(id).catch(warn);return true}
     await capture(id); notify(id); return true
   }
-  // The entire interactive command surface (including shortcuts) uses USER.
-  // Sidebar state polling is observation work, not an interactive mutation.
+  // Structural user commands still use the writer; existing-tab selection
+  // has a separate read-only path so a loading tab cannot lock navigation.
+  // Track it for idle()/tests without making the writer wait.
   function requestCommand(id,action,arg={}){
-    if(action==='state'&&current(id))return readAhead(id,prepared=>state(id,arg.knownTreeRevision,arg.knownFaviconRevision,prepared),VIEW)
+    const ws=current(id)
+    if(action==='activate'&&ws){
+      const task=activateTab(id,ws,arg)
+      const result=trackObservation(()=>task);result.catch(warn);return result
+    }
+    if(action==='state'&&ws)return readAhead(id,prepared=>state(id,arg.knownTreeRevision,arg.knownFaviconRevision,prepared),VIEW)
     return enqueue(()=>command(id,action,arg))
   }
   const pendingRefresh = new Map()
@@ -2717,7 +2755,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     })
     api.windows.onFocusChanged.addListener(id => { if (windows.has(id)) lastFocused = id })
     api.windows.onRemoved.addListener(id => { void enqueue(async () => {
-      closeSuccessors.delete(id);const ws = current(id); if(navigationTrace?.windowId===id){stopNavigationListeners();navigationTrace=null} windows.delete(id); treeOverrides.delete(id); tabRevisions.delete(id); recent.delete(id); saveDiagnostics.delete(id); sidebarPeeks.delete(id)
+      activationRequests.delete(id);closeSuccessors.delete(id);const ws = current(id); if(navigationTrace?.windowId===id){stopNavigationListeners();navigationTrace=null} windows.delete(id); treeOverrides.delete(id); tabRevisions.delete(id); recent.delete(id); saveDiagnostics.delete(id); sidebarPeeks.delete(id)
       for(const [tid,candidate] of identityCandidates)if(candidate.windowId===id){identityCandidates.delete(tid);pendingIdentityChecks.delete(tid)}
       if (ws) {
         ws.status = [...windows.values()].includes(ws.id) ? 'open' : 'closed'
@@ -2750,7 +2788,14 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         }
       }).catch(warn)
     })
-    api.tabs.onActivated.addListener(({ windowId,tabId }) => { touch(windowId,tabId); traceEvent(windowId,tabId,'tab-activated'); void refresh(windowId, true).catch(warn) })
+    api.tabs.onActivated.addListener(({ windowId,tabId }) => {
+      touch(windowId,tabId);traceEvent(windowId,tabId,'tab-activated')
+      const ws=current(windowId)
+      // The sidebar need not wait for a full tree observation to show the
+      // native active tab. Structural projection still follows via refresh.
+      if(ws)void api.runtime.sendMessage({workspaceActiveTab:true,windowId,workspaceId:ws.id,tabId}).catch(()=>{})
+      void refresh(windowId,true).catch(warn)
+    })
     api.tabs.onUpdated.addListener((_, change, tab) => {
       if(tab.incognito)return
       if(change.url!==undefined||change.pendingUrl!==undefined||change.status!==undefined||change.splitViewId!==undefined)queueIdentityCheck(tab)
