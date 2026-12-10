@@ -285,6 +285,66 @@ with sync_playwright() as p:
         page.locator(f'[data-tab-id="{id}"] .ws-favicon:not([hidden])').wait_for()
     check_icon_geometry()
     print('PASS: shared icon/title alignment, exact root cap center, nesting, tree guides and selection invariance across row heights')
+    # All highlight states must have the same geometry/palette at root and
+    # nested depths; selection must never reintroduce a one-sided blue shadow.
+    page.mouse.move(0, 0)
+    for scheme, palette in [
+        ('dark', {'active': ['rgb(61, 30, 123)', 'rgb(164, 123, 235)'],
+                  'selected': ['rgb(48, 56, 70)', 'rgb(89, 105, 128)'],
+                  'folder': ['rgb(64, 77, 100)', 'rgb(145, 169, 222)'],
+                  'branch': ['rgb(49, 57, 71)', 'rgb(94, 115, 159)'],
+                  'drop': 'rgb(52, 76, 120)'}),
+        ('light', {'active': ['rgb(237, 229, 255)', 'rgb(120, 80, 196)'],
+                   'selected': ['rgb(225, 230, 239)', 'rgb(155, 168, 190)'],
+                   'folder': ['rgb(232, 237, 248)', 'rgb(122, 145, 200)'],
+                   'branch': ['rgb(238, 242, 250)', 'rgb(188, 201, 229)'],
+                   'drop': 'rgb(205, 221, 248)'})]:
+        page.emulate_media(color_scheme=scheme)
+        page.evaluate("""palette=>{
+          const shell=document.querySelector('#workspace-shell'),
+            count=shell.querySelector('.ws-selection-count'),
+            originalHidden=count.hidden,
+            originalStyle=shell.style.cssText;
+          try {
+            count.hidden=false;
+            for(const height of [28,36,52]){
+              shell.style.setProperty('--ws-row-height',height+'px');
+              for(const [selector,folder,nested] of [
+                ['[data-tab-id="6"]',false,false], ['[data-tab-id="3"]',false,true],
+                ['[data-bookmark-id="root-b"]',false,false],
+                ['[data-bookmark-id="b3"]',false,true],
+                ['[data-bookmark-id="folder"]',true,false], ['[data-bookmark-id="nested"]',true,true]]){
+                const row=shell.querySelector(selector);
+                if(!row||row.classList.contains('ws-nested')!==nested)throw Error('Missing expected row '+selector);
+                const original=row.className;
+                try {
+                  row.classList.remove('ws-selected','ws-active','ws-active-branch','ws-drop-inside');
+                  const base=row.className;
+                  const states=folder?[['ws-selected','folder'],['ws-active-branch','branch'],
+                    ['ws-selected ws-active-branch','folder']]:[
+                    ['ws-selected','selected'],['ws-active','active'],['ws-active ws-selected','active']];
+                  // Closed bookmarks do not become active; they share the selected-tab treatment.
+                  for(const [classes,kind] of states){
+                    if(kind==='active'&&!row.hasAttribute('data-tab-id'))continue;
+                    row.className=base+' '+classes;
+                    const s=getComputedStyle(row,nested?'::before':null);
+                    const actual=[s.backgroundColor,s.outlineColor,s.outlineWidth,s.boxShadow];
+                    const expected=[...palette[kind],'1px','none'];
+                    if(actual.join('|')!==expected.join('|'))throw Error(selector+' '+classes+': '+actual+' != '+expected);
+                    const radius=folder?height/3:999;
+                    if(Math.abs(parseFloat(s.borderRadius)-radius)>.02)throw Error(selector+' radius '+s.borderRadius);
+                    row.classList.add('ws-drop-inside');
+                    const drop=getComputedStyle(row,nested?'::before':null);
+                    if(drop.backgroundColor!==palette.drop||drop.outlineWidth!=='0px'||
+                        !drop.boxShadow.includes('0px 0px 0px 2px')||drop.borderRadius!=='7px')
+                      throw Error(selector+' drop highlight: '+drop.backgroundColor+' '+drop.outlineWidth+' '+drop.boxShadow+' '+drop.borderRadius);
+                  }
+                }finally{row.className=original}
+              }
+            }
+          }finally{count.hidden=originalHidden;shell.style.cssText=originalStyle}
+        }""", palette)
+    print('PASS: root/nested highlights, both themes, density, multiselection and drop precedence')
     # A parent with nested folders and live descendants must really collapse.
     # Activating an ordinary child of an attached tab must not force it open.
     page.evaluate("()=>{harness.state.tabs.forEach(t=>t.active=t.id===4);harness.emit()}")
@@ -413,8 +473,11 @@ with sync_playwright() as p:
     assert pill_style(active_row) == light
     assert active_row.locator('.ws-tab-close').evaluate('e=>getComputedStyle(e).opacity') == '1'
     page.locator('[data-tab-id="6"] .ws-main').click(modifiers=['Control'])
-    assert pill_style(active_row)[4] != 'none'
-    assert page.locator('[data-tab-id="6"].ws-selected:not(.ws-active)').count() == 1
+    assert pill_style(active_row) == light
+    selected_row = page.locator('[data-tab-id="6"].ws-selected:not(.ws-active)')
+    assert selected_row.count() == 1
+    assert pill_style(selected_row)[:5] == ['rgb(225, 230, 239)', 'rgb(155, 168, 190)', '1px', '999px', 'none']
+    assert selected_row.locator('.ws-main').evaluate('e=>getComputedStyle(e).backgroundColor') == 'rgba(0, 0, 0, 0)'
     page.locator('[data-tab-id="6"] .ws-main').click(modifiers=['Control'])
     assert pill_style(active_row) == light
     active_row.evaluate('e=>e.classList.add("ws-drop-inside")')
