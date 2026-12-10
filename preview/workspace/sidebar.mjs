@@ -12,6 +12,7 @@ function init() {
   let previousActive=null, previousWorkspace=null, previousShelf=null, previousPanelKey='', lastTitle=null
   let activationIntent=0, activeSignalRevision=0, lastActiveSignal=null, heldPointer=null, pointerReleaseTimer
   let disclosureAnchor=null, mismatchReveal=null
+  let navigationPort=null,lastPublishedNavigation=null
   let bulkTarget=null, bulkText='', bulkBusy=false
   const peekFolders=new Map()
   const setupUrl = browser.runtime.getURL('workspace/setup.html')
@@ -28,6 +29,23 @@ function init() {
     el.addEventListener('click', fn); return el
   }
   const msg = (action, arg) => browser.runtime.sendMessage({ workspaceCommand: 1, windowId: win.id, workspaceAction: action, arg })
+  function publishNavigationOrder(available=!classicMode&&!shell.hidden&&!!state){
+    if(!browser.runtime.connect)return
+    const message=available?{
+      windowId:win.id,workspaceId:state.workspace.id,
+      tabIds:[...new Set(visibleOrder.filter(key=>key.startsWith('t:')).map(key=>Number(key.slice(2))))]
+    }:{windowId:win.id,available:false}
+    const key=JSON.stringify(message)
+    if(navigationPort&&key===lastPublishedNavigation)return
+    try{
+      if(!navigationPort){
+        const port=browser.runtime.connect({name:'arcbery-visible-navigation'})
+        navigationPort=port
+        port.onDisconnect.addListener(()=>{if(navigationPort===port){navigationPort=null;lastPublishedNavigation=null}})
+      }
+      navigationPort.postMessage(message);lastPublishedNavigation=key
+    }catch{navigationPort=null;lastPublishedNavigation=null}
+  }
   function beginDisclosure(key) {
     return disclosureAnchor={key,workspaceId:state.workspace.id,settled:false}
   }
@@ -101,7 +119,7 @@ function init() {
     try {
       const next = await msg('state',{knownTreeRevision:state?.treeRevision,knownFaviconRevision:state?.faviconRevision})
       if (!next || next.error) throw Error(next?.error ?? 'Workspace background is not ready.')
-      if (next.unmanaged) return
+      if (next.unmanaged) {publishNavigationOrder(false);return}
       // A state request begun before a native activation may return old
       // active flags after its slow session reads. The newer signal wins.
       if(activeSignalRevision!==activeAtRequest&&lastActiveSignal?.workspaceId===next.workspace.id&&next.tabs.some(t=>t.id===lastActiveSignal.tabId)){
@@ -144,7 +162,8 @@ function init() {
     let back = document.getElementById('workspace-return')
     if (!back) { back = btn('Workspace view', 'Return to workspace sidebar', switchClassic); back.id = 'workspace-return'; document.body.append(back) }
     back.hidden = !classicMode
-    if (!classicMode) schedule()
+    if(classicMode)publishNavigationOrder(false)
+    else {publishNavigationOrder();schedule()}
   }
   function field(label, value, onSubmit, placeholder = '') {
     const form = h('form', 'ws-form'), input = h('input')
@@ -982,8 +1001,10 @@ function init() {
       if(panel){panel.tabIndex=-1;const control=previousPanelLabel?[...panel.querySelectorAll('[aria-label]')].find(e=>e.getAttribute('aria-label')===previousPanelLabel):null;(control??panel).focus({preventScroll:true})}
     }else if(!newPanel&&focusedTitle?.isConnected)focusedTitle.focus({preventScroll:true})
     // Offscreen and temporarily hidden selections remain selected until cleared.
-    // Range selection still uses visibleOrder, not the mounted DOM.
+    // Range selection and global navigation both use the logical rows rather
+    // than just the mounted DOM. A loading event must not change their order.
     updateSelection()
+    publishNavigationOrder()
   }
   // Block zoom gestures inside the Arcbery document only. Do not change
   // Firefox's webpage zoom settings or install global browser shortcuts.

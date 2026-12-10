@@ -2519,3 +2519,87 @@ test('loading event refreshes only the affected tab, not all session metadata in
     assert.equal(reads.length,0,'activation does not reread session metadata')
   }finally{f.api.sessions.getTabValue=get;await f.settle()}
 })
+
+function connectDisplayedOrder(f,id,workspaceId,tabIds){
+  const onMessage={handlers:[],addListener(fn){this.handlers.push(fn)}},
+    onDisconnect={handlers:[],addListener(fn){this.handlers.push(fn)}}
+  const port={name:'arcbery-visible-navigation',sender:{url:f.api.runtime.getURL('sidebar.html')},onMessage,onDisconnect}
+  f.api.runtime.onConnect.emit(port)
+  const publish=ids=>onMessage.handlers.forEach(fn=>fn({windowId:id,workspaceId,tabIds:ids}))
+  publish(tabIds)
+  return {publish,disconnect:()=>onDisconnect.handlers.forEach(fn=>fn())}
+}
+test('up and down follow the actual displayed folder and child-tab order during stale background projection',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,first=(await f.state(id)).tabs[0]
+  await f.cmd(id,'folder',{name:'docsrc'});let s=await f.state(id)
+  const folder=s.root.children.find(b=>b.title==='docsrc')
+  await f.cmd(id,'saveTab',{tabId:first.id,parentId:folder.id})
+  const second=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://second.example/',active:false})
+  const third=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://third.example/',active:false})
+  await f.settle()
+  await f.cmd(id,'saveTab',{tabId:second.id,parentId:folder.id})
+  await f.cmd(id,'saveTab',{tabId:third.id,parentId:folder.id})
+  const child=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://nested.example/',openerTabId:third.id,active:false,autoDiscardable:false,status:'loading'})
+  const ordinary=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://ordinary.example/',active:true})
+  const last=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://last.example/',active:false})
+  await f.settle();s=await f.state(id)
+  if(!s.workspace.expanded.includes(folder.id))await f.cmd(id,'expand',{bookmarkId:folder.id})
+  // Simulate the rendered layout still showing the expanded branch while
+  // the controller has received a newer collapsed-tree state.
+  const displayed=[first.id,second.id,third.id,child.id,ordinary.id,last.id]
+  const connection=connectDisplayedOrder(f,id,s.workspace.id,displayed)
+  await f.cmd(id,'expand',{bookmarkId:folder.id});await f.settle()
+  s=await f.state(id)
+  assert.ok(!projectSidebarRows(s.tabs,s.root,{shelfVisible:true,expanded:s.workspace.expanded}).tabOrder.includes(child.id))
+  const active=()=>[...f.tabs.values()].find(tab=>tab.windowId===id&&tab.active)
+  for(const expected of [child.id,third.id,second.id,first.id,last.id,ordinary.id]){
+    await shortcutResult(f,'workspace_previous_visible_tab',await f.api.tabs.get(active().id))
+    assert.equal(active().id,expected)
+  }
+  for(const expected of [last.id,first.id,second.id,third.id,child.id,ordinary.id]){
+    await shortcutResult(f,'workspace_next_visible_tab',await f.api.tabs.get(active().id))
+    assert.equal(active().id,expected)
+  }
+  // Closed rows and a different window cannot be activated via a stale order.
+  await f.api.tabs.remove(child.id)
+  await f.cmd(id,'previousVisibleTab');assert.equal(active().id,third.id)
+  connection.disconnect()
+  // The current projected order, not the disconnected sidebar's list, wins.
+  s=await f.state(id)
+  const order=projectSidebarRows(s.tabs,s.root,{shelfVisible:s.workspace.bookmarksVisible,expanded:s.workspace.expanded,peekFolders:new Map(s.peekFolders)}).tabOrder
+  const expected=order[(order.indexOf(active().id)+order.length-1)%order.length]
+  await f.cmd(id,'previousVisibleTab');assert.equal(active().id,expected)
+  await f.settle()
+})
+test('rapid backward and forward navigation use confirmed activation rather than stale native query flags',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://middle.example/',openerTabId:a.id,status:'loading',active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://last.example/',active:true})
+  await f.settle()
+  const s=await f.state(id),connection=connectDisplayedOrder(f,id,s.workspace.id,[a.id,b.id,c.id])
+  const query=f.api.tabs.query
+  // Every query intentionally returns the initial active flag. Firefox's
+  // native onActivated events still correctly identify each selected tab.
+  f.api.tabs.query=async options=>(await query(options)).map(t=>({...t,active:t.id===c.id}))
+  try{
+    await f.cmd(id,'previousVisibleTab');assert.ok(f.tabs.get(b.id).active)
+    await f.cmd(id,'previousVisibleTab');assert.ok(f.tabs.get(a.id).active)
+    await f.cmd(id,'previousVisibleTab');assert.ok(f.tabs.get(c.id).active)
+    await f.cmd(id,'nextVisibleTab');assert.ok(f.tabs.get(a.id).active)
+    await f.cmd(id,'nextVisibleTab');assert.ok(f.tabs.get(b.id).active)
+    await f.cmd(id,'nextVisibleTab');assert.ok(f.tabs.get(c.id).active)
+  }finally{f.api.tabs.query=query;connection.disconnect();await f.settle()}
+})
+test('navigation diagnostics distinguish delivered shortcut, chosen nested row, and native activation',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://private.example/SECRET',openerTabId:a.id,active:true})
+  await f.settle();const s=await f.state(id),connection=connectDisplayedOrder(f,id,s.workspace.id,[a.id,b.id])
+  await f.cmd(id,'navigationTraceStart')
+  await shortcutResult(f,'workspace_previous_visible_tab',await f.api.tabs.get(b.id))
+  const report=await f.cmd(id,'navigationDiagnostics'),events=JSON.parse(report.text).events
+  assert.ok(events.some(e=>e.event==='walker-key'&&e.direction===-1))
+  assert.ok(events.some(e=>e.event==='walker-target'&&e.source==='sidebar'&&e.row===1&&e.count===2))
+  assert.ok(events.some(e=>e.event==='walker-confirmed'))
+  assert.ok(!report.text.includes('private.example')&&!report.text.includes('SECRET'))
+  connection.disconnect();await f.cmd(id,'navigationTraceStop');await f.settle()
+})

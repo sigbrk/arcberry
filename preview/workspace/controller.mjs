@@ -19,6 +19,11 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   const recent = new Map(), saveDiagnostics = new Map()
   const activationRequests = new Map()
   const visibleNavigationQueues=new Map(),visibleNavigationEpochs=new Map(),visibleNavigationWaiters=new Map()
+  // The connected sidebar publishes its complete logical row order, including
+  // virtual/offscreen rows. Do not reconstruct a different tree while walking.
+  // All IDs remain window-scoped; none of this transient state is persisted.
+  const displayedNavigation=new Map(),nativeActiveTabs=new Map()
+  let activeSequence=0
   // Owned native successors are session-local, never portable backup data.
   const closeSuccessors=new Map()
   const closeTabPolicy=()=>registry.closeTabPolicy==='siblings'?'siblings':'native'
@@ -407,7 +412,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     try { return !!(await api.contextualIdentities.get(id)) } catch { return false }
   }
   async function tabsFor(windowId, ws, prepared=null, navigationOnly=false, navigationTree=null) {
-    const tabs = await api.tabs.query({ windowId })
+    const tabs=(await api.tabs.query({windowId})).sort((a,b)=>a.index-b.index)
     if(prepared&&(prepared.size!==tabs.length||tabs.some(t=>prepared.get(t.id)?.version!==metadataVersion(t.id))))throw staleObservation
     const { nodes } = navigationOnly?(navigationTree??await readNavigationTree(ws)):await treeFor(ws)
     const ids = new Set(tabs.map(t => t.id))
@@ -2528,9 +2533,12 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     }
     if(!latest())return superseded()
     traceEvent(id,tab.id,'arcbery-activate')
-    await api.tabs.update(tab.id,{active:true})
-    // Native onActivated reports the real selection immediately; the API
-    // response can arrive much later and must not repaint an older target.
+    const before=nativeActiveTabs.get(id)
+    const updated=await api.tabs.update(tab.id,{active:true})
+    // Never let an earlier update response replace a more recent native
+    // activation event. Some versions resolve update before onActivated.
+    if(latest()&&updated?.active&&current(id)===ws&&nativeActiveTabs.get(id)===before)
+      nativeActiveTabs.set(id,{tabId:tab.id,workspaceId:ws.id,sequence:++activeSequence})
     return latest()?true:superseded()
   }
   function cancelVisibleNavigation(id){
@@ -2539,19 +2547,83 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     // Queued steps from the earlier sequence will check their epoch before
     // dispatching; a later explicit click takes precedence over them.
   }
+  function currentNavigationActive(id,ws,tabs){
+    const signal=nativeActiveTabs.get(id)
+    return signal?.workspaceId===ws.id&&tabs.some(t=>t.id===signal.tabId)?signal.tabId:tabs.find(t=>t.active)?.id
+  }
+  function connectNavigationSidebar(port){
+    if(port.name!=='arcbery-visible-navigation')return
+    // runtime.onConnect is extension-local; additionally require our sidebar
+    // document, not a content script or an arbitrary extension page.
+    const url=port.sender?.url?.split(/[?#]/,1)[0]
+    if(url!==api.runtime.getURL('sidebar.html')&&url!==api.runtime.getURL('sidebar/sidebar.html'))return
+    let windowId=null
+    const clear=()=>{if(windowId!==null&&displayedNavigation.get(windowId)?.port===port)displayedNavigation.delete(windowId)}
+    port.onMessage.addListener(message=>{
+      if(!Number.isInteger(message?.windowId)||windowId!==null&&windowId!==message.windowId)return
+      windowId=message.windowId
+      const ws=current(windowId)
+      if(message.available===false){clear();return}
+      if(!ws||message.workspaceId!==ws.id||!Array.isArray(message.tabIds)||
+        !message.tabIds.every(tid=>Number.isInteger(tid)&&tid>=0))return
+      displayedNavigation.set(windowId,{port,workspaceId:ws.id,tabIds:[...new Set(message.tabIds)]})
+    })
+    port.onDisconnect.addListener(clear)
+  }
+  async function navigationOrder(id,ws){
+    const native=await boundedRead(api.tabs.query({windowId:id}),new Error('Firefox did not return the current tab list. Retry navigation.'))
+    const activeId=currentNavigationActive(id,ws,native)
+    const liveIds=new Set(native.filter(t=>!t.incognito&&t.url!==setupUrl).map(t=>t.id))
+    const displayed=displayedNavigation.get(id)
+    if(displayed?.workspaceId===ws.id){
+      const tabOrder=displayed.tabIds.filter(tid=>liveIds.has(tid))
+      // New or newly revealed active tabs may not be in the last render.
+      // In that case compute their current projection instead of guessing.
+      if(tabOrder.includes(activeId))return {tabOrder,activeId,source:'sidebar'}
+    }
+    const tree=await boundedRead(readNavigationTree(ws),new Error('Firefox did not return the bookmark tree. Retry navigation.'))
+    const tabs=await boundedRead(tabsFor(id,ws,null,true,tree),new Error('Firefox did not return the current tree tabs. Retry navigation.'))
+    const confirmed=currentNavigationActive(id,ws,tabs)
+    if(confirmed!=null)for(const t of tabs)t.active=t.id===confirmed
+    const {tabOrder}=sidebarRows(id,ws,tabs,tree.root)
+    return {tabOrder,activeId:confirmed,source:'projection'}
+  }
   async function activateVisibleStep(id,ws,tabId){
     let resolve
     const changed=new Promise(r=>resolve=r)
     const waiter={tabId,resolve}
     visibleNavigationWaiters.set(id,waiter)
     const pending=activateTab(id,ws,{tabId},true)
-    const observed=trackObservation(()=>pending)
-    // Firefox can change the selected tab before tabs.update resolves. Use
-    // the actual native activation event to release the next queued step.
-    // Bound the wait even if Firefox never reports either completion signal.
+    const ticket=activationRequests.get(id)
+    const observed=trackObservation(async()=>{
+      const result=await pending
+      if(result?.superseded)return result
+      // The API may return before the activation event. Only release this
+      // step after native activation is confirmed, not on a void response.
+      if(nativeActiveTabs.get(id)?.tabId===tabId)return true
+      const actual=await api.tabs.get(tabId)
+      if(actual.windowId===id&&actual.active&&current(id)===ws&&activationRequests.get(id)===ticket){
+        nativeActiveTabs.set(id,{tabId,workspaceId:ws.id,sequence:++activeSequence})
+        return true
+      }
+      return changed
+    })
     const timer=setTimeout(()=>resolve({unconfirmed:true}),750)
-    try{return await Promise.race([changed,observed])}
-    finally{clearTimeout(timer);if(visibleNavigationWaiters.get(id)===waiter)visibleNavigationWaiters.delete(id)}
+    try{
+      const result=await Promise.race([changed,observed])
+      if(result?.unconfirmed){
+        // A read that has not dispatched yet must not activate a stale
+        // target after the next command. A dispatched native mutation itself
+        // cannot be cancelled by a WebExtension.
+        if(activationRequests.get(id)===ticket)activationRequests.delete(id)
+        traceEvent(id,tabId,'walker-unconfirmed')
+        throw Error('Firefox did not confirm the requested tab activation. Retry navigation.')
+      }
+      if(result===true)traceEvent(id,tabId,'walker-confirmed')
+      return result
+    }finally{
+      clearTimeout(timer);if(visibleNavigationWaiters.get(id)===waiter)visibleNavigationWaiters.delete(id)
+    }
   }
   function requestVisibleNavigation(id,ws,action){
     const epoch=visibleNavigationEpochs.get(id)??0
@@ -2559,14 +2631,14 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const previous=visibleNavigationQueues.get(id)??Promise.resolve()
     const task=previous.catch(()=>{}).then(async()=>{
       if(!currentSequence())return {superseded:true}
-      const tree=await readNavigationTree(ws)
-      const tabs=await tabsFor(id,ws,null,true,tree)
+      const {tabOrder,activeId,source}=await navigationOrder(id,ws)
       if(!currentSequence())return {superseded:true}
-      const {tabOrder,active}=sidebarRows(id,ws,tabs,tree.root)
+      const direction=action==='previousVisibleTab'?-1:1,index=tabOrder.indexOf(activeId)
+      if(Number.isInteger(activeId))traceEvent(id,activeId,'walker-order',{direction,source,row:index+1,count:tabOrder.length})
       if(!tabOrder.length)return true
-      const direction=action==='previousVisibleTab'?-1:1,index=tabOrder.indexOf(active?.id)
       const next=tabOrder[index<0?(direction<0?tabOrder.length-1:0):(index+direction+tabOrder.length)%tabOrder.length]
-      if(next===active?.id)return true
+      if(next===activeId)return true
+      traceEvent(id,next,'walker-target',{direction,source,row:tabOrder.indexOf(next)+1,count:tabOrder.length})
       return activateVisibleStep(id,ws,next)
     })
     visibleNavigationQueues.set(id,task)
@@ -2915,7 +2987,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     api.windows.onRemoved.addListener(id => { void enqueue(async () => {
       cancelVisibleNavigation(id);visibleNavigationQueues.delete(id)
       // Retain the bumped epoch until queued jobs have seen cancellation.
-      activationRequests.delete(id);closeSuccessors.delete(id);const ws = current(id); if(navigationTrace?.windowId===id){stopNavigationListeners();navigationTrace=null} windows.delete(id); treeOverrides.delete(id); tabRevisions.delete(id); recent.delete(id); saveDiagnostics.delete(id); sidebarPeeks.delete(id)
+      activationRequests.delete(id);displayedNavigation.delete(id);nativeActiveTabs.delete(id);closeSuccessors.delete(id);const ws = current(id); if(navigationTrace?.windowId===id){stopNavigationListeners();navigationTrace=null} windows.delete(id); treeOverrides.delete(id); tabRevisions.delete(id); recent.delete(id); saveDiagnostics.delete(id); sidebarPeeks.delete(id)
       for(const [tid,candidate] of identityCandidates)if(candidate.windowId===id){identityCandidates.delete(tid);pendingIdentityChecks.delete(tid)}
       if (ws) {
         ws.status = [...windows.values()].includes(ws.id) ? 'open' : 'closed'
@@ -2965,9 +3037,10 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     })
     api.tabs.onActivated.addListener(({ windowId,tabId }) => {
       touch(windowId,tabId);traceEvent(windowId,tabId,'tab-activated')
+      const ws=current(windowId)
+      if(ws)nativeActiveTabs.set(windowId,{tabId,workspaceId:ws.id,sequence:++activeSequence})
       const waiter=visibleNavigationWaiters.get(windowId)
       if(waiter?.tabId===tabId)waiter.resolve(true)
-      const ws=current(windowId)
       // The sidebar need not wait for a full tree observation to show the
       // native active tab. Structural projection still follows via refresh.
       if(ws)void api.runtime.sendMessage({workspaceActiveTab:true,windowId,workspaceId:ws.id,tabId}).catch(()=>{})
@@ -2985,10 +3058,10 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         else void refresh(tab.windowId,false,tab.id).catch(warn)
       }
     })
-    api.tabs.onRemoved.addListener((tabId, info) => { traceEvent(info.windowId,tabId,'tab-removed');routeCandidates.delete(tabId);internalTabs.delete(tabId);identityCandidates.delete(tabId);pendingIdentityChecks.delete(tabId);liveIcons.delete(tabId);metadataVersions.delete(tabId);navigationMetadata.delete(tabId);pendingTabMetadata.delete(tabId);if(recent.has(info.windowId))recent.set(info.windowId,recent.get(info.windowId).filter(t=>t!==tabId)); if (!info.isWindowClosing) { tabsChanged(info.windowId); void refresh(info.windowId).catch(warn) } })
+    api.tabs.onRemoved.addListener((tabId, info) => { traceEvent(info.windowId,tabId,'tab-removed');if(nativeActiveTabs.get(info.windowId)?.tabId===tabId)nativeActiveTabs.delete(info.windowId);routeCandidates.delete(tabId);internalTabs.delete(tabId);identityCandidates.delete(tabId);pendingIdentityChecks.delete(tabId);liveIcons.delete(tabId);metadataVersions.delete(tabId);navigationMetadata.delete(tabId);pendingTabMetadata.delete(tabId);if(recent.has(info.windowId))recent.set(info.windowId,recent.get(info.windowId).filter(t=>t!==tabId)); if (!info.isWindowClosing) { tabsChanged(info.windowId); void refresh(info.windowId).catch(warn) } })
     api.tabs.onMoved.addListener((_, info) => { void refresh(info.windowId).catch(warn) })
     api.tabs.onAttached.addListener((_, info) => { tabsChanged(info.newWindowId); void refresh(info.newWindowId).catch(warn) })
-    api.tabs.onDetached.addListener((tabId, info) => { identityCandidates.delete(tabId); tabsChanged(info.oldWindowId); void refresh(info.oldWindowId).catch(warn) })
+    api.tabs.onDetached.addListener((tabId, info) => { if(nativeActiveTabs.get(info.oldWindowId)?.tabId===tabId)nativeActiveTabs.delete(info.oldWindowId);identityCandidates.delete(tabId); tabsChanged(info.oldWindowId); void refresh(info.oldWindowId).catch(warn) })
     let bookmarkNotifyTimer
     for (const event of [api.bookmarks.onCreated, api.bookmarks.onRemoved, api.bookmarks.onMoved, api.bookmarks.onChanged]) {
       event.addListener(() => {trees.clear();clearTimeout(bookmarkNotifyTimer);bookmarkNotifyTimer=setTimeout(()=>{for(const id of windows.keys()){notify(id);if(closeTabPolicy()==='siblings')void refresh(id).catch(warn)}},80)})
@@ -2998,6 +3071,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       api.alarms.create('arcbery-idle-unload',{periodInMinutes:1})
       if(api.downloads?.download){api.alarms.onAlarm.addListener(alarm=>{if(alarm.name==='arcbery-auto-backup')void runScheduledBackup().catch(warn)});api.alarms.create('arcbery-auto-backup',{delayInMinutes:1,periodInMinutes:60})}
     }
+    api.runtime.onConnect?.addListener(connectNavigationSidebar)
     api.runtime.onMessage.addListener((msg,sender) => {
       if(msg?.profileCommand===1){
         // Only the dedicated extension page may use the windowless interface.
@@ -3035,6 +3109,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         const action=name==='workspace_previous_visible_tab'?'previousVisibleTab':'nextVisibleTab'
         const dispatch=id=>{
           const ws=current(id);if(!ws)return
+          if(Number.isInteger(tab?.id))traceEvent(id,tab.id,'walker-key',{direction:action==='previousVisibleTab'?-1:1})
           void requestVisibleNavigation(id,ws,action).then(
             ()=>api.runtime.sendMessage({workspaceCommandResult:true,windowId:id,error:''}).catch(()=>{}),
             err=>{warn(err);return api.runtime.sendMessage({workspaceCommandResult:true,windowId:id,error:String(err.message??err)}).catch(()=>{})})

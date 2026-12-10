@@ -52,7 +52,7 @@ Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{harne
 const browser = {
   windows:{getCurrent:async()=>({id:1,type:'normal',incognito:false})},
   sidebarAction:{close:async()=>{}},
-  runtime:{getURL:p=>'moz-extension://test/'+p, openOptionsPage:async()=>{calls.push({openOptionsPage:true})}, onMessage:{addListener:fn=>listeners.push(fn)},
+  runtime:{getURL:p=>'moz-extension://test/'+p, connect:({name})=>({onDisconnect:{addListener(){}},postMessage:message=>{harness.navigationOrder=message;harness.navigationPortName=name}}), openOptionsPage:async()=>{calls.push({openOptionsPage:true})}, onMessage:{addListener:fn=>listeners.push(fn)},
     sendMessage:async m=>{
       if(m.workspaceAction==='state')return structuredClone(state);
       calls.push(structuredClone(m));
@@ -117,6 +117,15 @@ with sync_playwright() as p:
     assert page.locator('[data-tab-id="1"].ws-active').count()==1
     assert page.locator('[data-tab-id="6"].ws-active').count()==0
     print('PASS: click away during pending activation and loading refresh; late reply cannot restore old highlight')
+    # Published navigation order includes nested live rows, omits folder
+    # headers and unopened bookmarks, and exactly matches the rendered order.
+    page.wait_for_function("""() => {
+      const order = [...document.querySelectorAll('#workspace-content [data-tab-id]')].map(e=>Number(e.dataset.tabId));
+      return harness.navigationPortName==='arcbery-visible-navigation' &&
+        JSON.stringify(harness.navigationOrder?.tabIds)===JSON.stringify(order);
+    }""")
+    assert page.evaluate("harness.navigationOrder.tabIds").index(4) < page.evaluate("harness.navigationOrder.tabIds").index(6)
+    print('PASS: keyboard walker receives the actual logical sidebar order')
     def check_native_editor_selection(editor):
         # Real pointer events, not programmatic selectionRange changes.
         value = editor.input_value()
