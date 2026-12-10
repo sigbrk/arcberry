@@ -58,13 +58,17 @@ Use these mappings for a workspace-centric browsing workflow. **Cmd** (⌘) and 
 | Previous tab in Arcbery sidebar order | Control+K | None normally required |
 | Next tab in Arcbery sidebar order | Control+J | None normally required |
 | Close selected tabs or unload selected folders | Cmd+W | Close Tab |
+| Reload selected tabs or current tab | Cmd+R | Reload |
+| Hard reload selected tabs or current tab | Cmd+Shift+R | Reload (override cache) |
+| Mute or unmute selected tabs or current tab | Control+M | Mute/Unmute Audio |
+| Toggle unloading protection for selected tabs or current tab | Unassigned | Depends on chosen shortcut |
 | Switch to previous workspace tab (MRU) | Unassigned | Depends on chosen shortcut |
 
 Control+K/J are the new macOS manifest defaults; other platforms remain unassigned for these two commands. All other shipped defaults are unchanged; manually configure the recommended mappings. Existing custom bindings can survive an update and should not be overwritten automatically.
 
 Firefox normally uses **Cmd+Z / Cmd+Shift+Z** for text undo/redo on macOS, so retain those bindings. Control+K/J can also have text-editing meanings in some focused fields or operating-system configurations. If a shortcut is unavailable or still conflicts, choose an unused combination rather than disabling unrelated editing shortcuts. Native Cmd+Option+Up/Down tab traversal need not be changed.
 
-For range closure with Cmd+W, you must explicitly release Firefox's **Close Tab** binding in `about:keyboard`, then assign Cmd+W to Arcbery's **Close selected tabs or unload selected folders** command in Manage Extension Shortcuts. Otherwise native Cmd+W closes only the active tab. If the native binding cannot be released, use a free shortcut or the selected-items context menu. Firefox's native bindings take precedence. Not all can be reassigned through about:keyboard. See [Mozilla's default shortcut reference](https://support.mozilla.org/en-US/kb/keyboard-shortcuts-perform-firefox-tasks-quickly) and the [user guide](WORKSPACES.md#keyboard-shortcuts) for shipped defaults and details.
+For selection-aware close, reload, hard reload and mute/unmute, release the corresponding native Firefox bindings in `about:keyboard`, then assign the Arcbery equivalents in Manage Extension Shortcuts. Native Firefox commands do not know about Arcbery's independent selection. When the sidebar has focus, the Arcbery commands act on explicitly selected live tabs (folder selections can additionally unload descendants with the close command); otherwise they act on the current tab. The new range-action commands ship unassigned. If a native binding cannot be released, use a free shortcut or the selected-items context menu. Firefox's native bindings take precedence. Not all can be reassigned through about:keyboard. See [Mozilla's default shortcut reference](https://support.mozilla.org/en-US/kb/keyboard-shortcuts-perform-firefox-tasks-quickly) and the [user guide](WORKSPACES.md#keyboard-shortcuts) for shipped defaults and details.
 
 ## Documentation
 
