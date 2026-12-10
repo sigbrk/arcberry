@@ -2372,3 +2372,58 @@ test('explicit tab activation bypasses a blocked session write and validates liv
     assert.ok(f.tabs.get(b.id).active)
   }finally{release.resolve();await pending;f.api.sessions.setTabValue=set;await f.settle()}
 })
+
+test('repeated previous and next shortcuts continue through a loading tab before its activation response resolves',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://loading.example/',status:'loading',active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://last.example/',active:false})
+  await f.settle()
+  for(const [index,tid] of [a.id,b.id,c.id].entries())await f.api.tabs.move(tid,{windowId:id,index})
+  await f.settle();await f.cmd(id,'activate',{tabId:c.id});await f.settle()
+  const update=f.api.tabs.update,started=deferred(),release=deferred()
+  f.api.tabs.update=async(tid,change)=>{
+    const result=await update(tid,change)
+    if(tid===b.id&&change.active){started.resolve();await release.promise}
+    return result
+  }
+  try{
+    // The first previous command reaches the loading tab but its API reply
+    // remains gated. Neither direction may wait for the reply.
+    await shortcutResult(f,'workspace_previous_visible_tab',await f.api.tabs.get(c.id))
+    await beforeDeadline(started.promise,'loading tab activation')
+    assert.ok(f.tabs.get(b.id).active)
+    await shortcutResult(f,'workspace_previous_visible_tab',await f.api.tabs.get(b.id))
+    assert.ok(f.tabs.get(a.id).active)
+    await shortcutResult(f,'workspace_previous_visible_tab',await f.api.tabs.get(a.id))
+    assert.ok(f.tabs.get(c.id).active)
+    await shortcutResult(f,'workspace_next_visible_tab',await f.api.tabs.get(c.id))
+    assert.ok(f.tabs.get(a.id).active)
+    await shortcutResult(f,'workspace_next_visible_tab',await f.api.tabs.get(a.id))
+    assert.ok(f.tabs.get(b.id).active)
+    await shortcutResult(f,'workspace_next_visible_tab',await f.api.tabs.get(b.id))
+    assert.ok(f.tabs.get(c.id).active)
+    assert.equal(f.tabs.get(b.id).status,'loading')
+  }finally{release.resolve();f.api.tabs.update=update;await f.settle()}
+  assert.ok(f.tabs.get(c.id).active)
+})
+test('rapid queued backward steps preserve order and bypass a blocked session write',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://middle.example/',active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://last.example/',active:true})
+  await f.settle()
+  for(const [index,tid] of [a.id,b.id,c.id].entries())await f.api.tabs.move(tid,{windowId:id,index})
+  await f.settle()
+  const set=f.api.sessions.setTabValue,started=deferred(),release=deferred()
+  f.api.sessions.setTabValue=async(tid,key,value)=>{
+    if(tid===b.id&&key==='arcbery.customTitle.v1'){started.resolve();await release.promise}
+    return set(tid,key,value)
+  }
+  const write=f.cmd(id,'renameTab',{tabId:b.id,title:'Slow write'})
+  try{
+    await beforeDeadline(started.promise,'session write')
+    await beforeDeadline(Promise.all([f.cmd(id,'previousVisibleTab'),f.cmd(id,'previousVisibleTab')]),'two backward steps')
+    assert.ok(f.tabs.get(a.id).active)
+    await shortcutResult(f,'workspace_next_visible_tab',await f.api.tabs.get(a.id))
+    assert.ok(f.tabs.get(b.id).active)
+  }finally{release.resolve();await write;f.api.sessions.setTabValue=set;await f.settle()}
+})

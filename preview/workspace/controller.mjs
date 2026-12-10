@@ -18,6 +18,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   const identityCandidates = new Map(), pendingIdentityChecks = new Set()
   const recent = new Map(), saveDiagnostics = new Map()
   const activationRequests = new Map()
+  const visibleNavigationQueues=new Map(),visibleNavigationEpochs=new Map(),visibleNavigationWaiters=new Map()
   // Owned native successors are session-local, never portable backup data.
   const closeSuccessors=new Map()
   const closeTabPolicy=()=>registry.closeTabPolicy==='siblings'?'siblings':'native'
@@ -311,14 +312,22 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     }
     return trees.get(ws.id)
   }
+  // Read-only traversal never creates or repairs bookmark folders or
+  // holds the mutation writer if the cached tree was invalidated.
+  async function readNavigationTree(ws){
+    const cached=trees.get(ws.id)
+    if(cached)return cached
+    const root=(await api.bookmarks.getSubTree(ws.folderId))[0]
+    return {root,nodes:flattenBookmarks(root)}
+  }
   async function identityExists(id) {
     if (id === DEFAULT_CONTAINER) return true
     try { return !!(await api.contextualIdentities.get(id)) } catch { return false }
   }
-  async function tabsFor(windowId, ws, prepared=null, navigationOnly=false) {
+  async function tabsFor(windowId, ws, prepared=null, navigationOnly=false, navigationTree=null) {
     const tabs = await api.tabs.query({ windowId })
     if(prepared&&(prepared.size!==tabs.length||tabs.some(t=>prepared.get(t.id)?.version!==metadataVersion(t.id))))throw staleObservation
-    const { nodes } = navigationOnly&&trees.has(ws.id)?trees.get(ws.id):await treeFor(ws)
+    const { nodes } = navigationOnly?(navigationTree??await readNavigationTree(ws)):await treeFor(ws)
     const ids = new Set(tabs.map(t => t.id))
     const overrides = treeOverrides.get(windowId) ?? new Map()
     // Stable session values survive native Undo Close Tab, whose numeric
@@ -2388,7 +2397,8 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   // Selecting an existing native tab must not be serialized behind session
   // persistence, automatic unloading, or a slow earlier tabs.update response.
   // A later click invalidates any earlier request still awaiting validation.
-  async function activateTab(id,ws,arg){
+  async function activateTab(id,ws,arg,fromWalker=false){
+    if(!fromWalker)cancelVisibleNavigation(id)
     const ticket={};activationRequests.set(id,ticket)
     const latest=()=>activationRequests.get(id)===ticket
     const superseded=()=>({superseded:true})
@@ -2426,6 +2436,49 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     // Native onActivated reports the real selection immediately; the API
     // response can arrive much later and must not repaint an older target.
     return latest()?true:superseded()
+  }
+  function cancelVisibleNavigation(id){
+    visibleNavigationEpochs.set(id,(visibleNavigationEpochs.get(id)??0)+1)
+    visibleNavigationWaiters.get(id)?.resolve({superseded:true})
+    // Queued steps from the earlier sequence will check their epoch before
+    // dispatching; a later explicit click takes precedence over them.
+  }
+  async function activateVisibleStep(id,ws,tabId){
+    let resolve
+    const changed=new Promise(r=>resolve=r)
+    const waiter={tabId,resolve}
+    visibleNavigationWaiters.set(id,waiter)
+    const pending=activateTab(id,ws,{tabId},true)
+    const observed=trackObservation(()=>pending)
+    // Firefox can change the selected tab before tabs.update resolves. Use
+    // the actual native activation event to release the next queued step.
+    // Bound the wait even if Firefox never reports either completion signal.
+    const timer=setTimeout(()=>resolve({unconfirmed:true}),750)
+    try{return await Promise.race([changed,observed])}
+    finally{clearTimeout(timer);if(visibleNavigationWaiters.get(id)===waiter)visibleNavigationWaiters.delete(id)}
+  }
+  function requestVisibleNavigation(id,ws,action){
+    const epoch=visibleNavigationEpochs.get(id)??0
+    const currentSequence=()=>current(id)===ws&&(visibleNavigationEpochs.get(id)??0)===epoch
+    const previous=visibleNavigationQueues.get(id)??Promise.resolve()
+    const task=previous.catch(()=>{}).then(async()=>{
+      if(!currentSequence())return {superseded:true}
+      const tree=await readNavigationTree(ws)
+      const tabs=await tabsFor(id,ws,null,true,tree)
+      if(!currentSequence())return {superseded:true}
+      const {tabOrder,active}=sidebarRows(id,ws,tabs,tree.root)
+      if(!tabOrder.length)return true
+      const direction=action==='previousVisibleTab'?-1:1,index=tabOrder.indexOf(active?.id)
+      const next=tabOrder[index<0?(direction<0?tabOrder.length-1:0):(index+direction+tabOrder.length)%tabOrder.length]
+      if(next===active?.id)return true
+      return activateVisibleStep(id,ws,next)
+    })
+    visibleNavigationQueues.set(id,task)
+    const done=()=>{if(visibleNavigationQueues.get(id)===task)visibleNavigationQueues.delete(id)}
+    task.then(done,done)
+    // Keep this tracked for idle()/tests, but independent of the structural
+    // mutation queue and of earlier native update completion promises.
+    return trackObservation(()=>task)
   }
   async function command(id, action, arg = {}) {
     const ws = current(id)
@@ -2504,18 +2557,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       case 'pauseAutomaticUnloading': return profileCommand(action,arg,ws)
       case 'suspend': await suspendWorkspace(id);break
       case 'previousVisibleTab':
-      case 'nextVisibleTab': {
-        const tabs=await tabsFor(id,ws,null,true)
-        const {root}=trees.get(ws.id)??await treeFor(ws)
-        const {tabOrder,active}=sidebarRows(id,ws,tabs,root)
-        if(!tabOrder.length)return true
-        const direction=action==='previousVisibleTab'?-1:1,index=tabOrder.indexOf(active?.id)
-        const next=tabOrder[index<0?(direction<0?tabOrder.length-1:0):(index+direction+tabOrder.length)%tabOrder.length]
-        // Query at execution time, not keypress time; rapid repeats advance
-        // from the latest active tab even when command events queue up.
-        if(next!==active?.id)await command(id,'activate',{tabId:next})
-        return true
-      }
+      case 'nextVisibleTab': return requestVisibleNavigation(id,ws,action)
       case 'mru': {
         const tabs=await mruTabs(id);const next=tabs.find(t=>!t.active)
         if(next)await api.tabs.update(next.id,{active:true});break
@@ -2677,6 +2719,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       const task=activateTab(id,ws,arg)
       const result=trackObservation(()=>task);result.catch(warn);return result
     }
+    if((action==='previousVisibleTab'||action==='nextVisibleTab')&&ws)return requestVisibleNavigation(id,ws,action)
     if(action==='state'&&ws)return readAhead(id,prepared=>state(id,arg.knownTreeRevision,arg.knownFaviconRevision,prepared),VIEW)
     return enqueue(()=>command(id,action,arg))
   }
@@ -2755,6 +2798,8 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     })
     api.windows.onFocusChanged.addListener(id => { if (windows.has(id)) lastFocused = id })
     api.windows.onRemoved.addListener(id => { void enqueue(async () => {
+      cancelVisibleNavigation(id);visibleNavigationQueues.delete(id)
+      // Retain the bumped epoch until queued jobs have seen cancellation.
       activationRequests.delete(id);closeSuccessors.delete(id);const ws = current(id); if(navigationTrace?.windowId===id){stopNavigationListeners();navigationTrace=null} windows.delete(id); treeOverrides.delete(id); tabRevisions.delete(id); recent.delete(id); saveDiagnostics.delete(id); sidebarPeeks.delete(id)
       for(const [tid,candidate] of identityCandidates)if(candidate.windowId===id){identityCandidates.delete(tid);pendingIdentityChecks.delete(tid)}
       if (ws) {
@@ -2790,6 +2835,8 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     })
     api.tabs.onActivated.addListener(({ windowId,tabId }) => {
       touch(windowId,tabId);traceEvent(windowId,tabId,'tab-activated')
+      const waiter=visibleNavigationWaiters.get(windowId)
+      if(waiter?.tabId===tabId)waiter.resolve(true)
       const ws=current(windowId)
       // The sidebar need not wait for a full tree observation to show the
       // native active tab. Structural projection still follows via refresh.
@@ -2852,6 +2899,20 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     api.commands.onCommand.addListener((name, tab) => {
       if (!['workspace_toggle_bookmarks','workspace_save_active_tab','workspace_close_selection','workspace_undo','workspace_redo','workspace_new_tab','workspace_mru','workspace_previous_visible_tab','workspace_next_visible_tab','workspace_reload_selection','workspace_hard_reload_selection','workspace_mute_selection','workspace_protect_selection'].includes(name)) return
       if (tab?.incognito) return
+      // The global keyboard walker has its own ordered, nonblocking queue.
+      // Do not serialize it behind background metadata or native updates.
+      if(name==='workspace_previous_visible_tab'||name==='workspace_next_visible_tab'){
+        const action=name==='workspace_previous_visible_tab'?'previousVisibleTab':'nextVisibleTab'
+        const dispatch=id=>{
+          const ws=current(id);if(!ws)return
+          void requestVisibleNavigation(id,ws,action).then(
+            ()=>api.runtime.sendMessage({workspaceCommandResult:true,windowId:id,error:''}).catch(()=>{}),
+            err=>{warn(err);return api.runtime.sendMessage({workspaceCommandResult:true,windowId:id,error:String(err.message??err)}).catch(()=>{})})
+        }
+        if(Number.isInteger(tab?.windowId))dispatch(tab.windowId)
+        else void api.windows.getLastFocused().then(win=>{if(isManagedWindow(win))dispatch(win.id)}).catch(warn)
+        return
+      }
       // Ask the existing sidebar for its selection without changing focus.
       // Only a focused sidebar can claim the shortcut. A webpage-focused
       // shortcut must continue to operate on Firefox's active tab.
@@ -2883,7 +2944,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
             return
           }
           if(target?.bookmarkId)await command(win.id,'removeBookmark',{workspaceId:target.workspaceId,bookmarkId:target.bookmarkId})
-          else await command(win.id, name === 'workspace_save_active_tab' ? 'saveActiveTab' : name==='workspace_undo'?'undo':name==='workspace_redo'?'redo':name==='workspace_new_tab'?'newTab':name==='workspace_mru'?'mru':name==='workspace_previous_visible_tab'?'previousVisibleTab':name==='workspace_next_visible_tab'?'nextVisibleTab':'toggle', { tabId: tab?.id })
+          else await command(win.id, name === 'workspace_save_active_tab' ? 'saveActiveTab' : name==='workspace_undo'?'undo':name==='workspace_redo'?'redo':name==='workspace_new_tab'?'newTab':name==='workspace_mru'?'mru':'toggle', { tabId: tab?.id })
           void api.runtime.sendMessage({ workspaceCommandResult: true, windowId: win.id, error: '' }).catch(() => {})
         } catch (err) {
           void api.runtime.sendMessage({ workspaceCommandResult: true, windowId: win.id, error: String(err.message ?? err) }).catch(() => {})
