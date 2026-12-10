@@ -719,6 +719,28 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     }
     for (const child of kids) await writeNativeTabBranch(child,dest,plan)
   }
+  // A named group belongs in the deepest common containing native folder.
+  // Use the explicit selection, not all implicitly included descendants.
+  // Temporary live children inherit the folder of their nearest saved ancestor.
+  function groupParentId(tabs, root, tabIds, bookmarkIds) {
+    const parents=new Map(), byTab=new Map(tabs.map(t=>[t.id,t]))
+    for(const node of flattenBookmarks(root).values())for(const child of node.children??[])parents.set(child.id,node.id)
+    const containingFolders=bid=>{
+      const path=[]
+      for(let p=parents.get(bid);p!==undefined;p=parents.get(p))path.push(p)
+      return path.length?path:[root.id]
+    }
+    const tabFolders=tid=>{
+      const seen=new Set()
+      for(let t=byTab.get(tid);t&&!seen.has(t.id);t=byTab.get(t.parentId)){
+        seen.add(t.id)
+        if(t.bookmarkId&&parents.has(t.bookmarkId))return containingFolders(t.bookmarkId)
+      }
+      return [root.id]
+    }
+    const paths=[...tabIds.map(tabFolders),...bookmarkIds.map(containingFolders)]
+    return paths[0]?.find(id=>paths.every(path=>path.includes(id)))??root.id
+  }
   async function saveTabs(id, ws, tabIds, parentId, folderName, bookmarkIds = [], expectedTree = null, source = null, placement = null) {
     trees.delete(ws.id)
     const diagnostics = {version:api.runtime.getManifest?.().version??'0.32.0',stage:'preflight',source:['sidebar-menu','sidebar-drop','shortcut'].includes(source)?source:'command',explicitTabCount:tabIds.length,explicitBookmarkCount:bookmarkIds.length,rows:[]}
@@ -731,13 +753,13 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     if ((!ids.size && !bookmarkIds.length) || explicitlySelected.length !== ids.size) throw Error('Select tabs or bookmarks in this workspace.')
     const { nodes,root } = await treeFor(ws)
     if(expectedTree!==null && JSON.stringify(bookmarkSaveIntent(tabs,root,{tabIds,bookmarkIds}))!==JSON.stringify(expectedTree))throw Error('The tab tree changed. Retry saving the branch.')
-    const parent = nodes.get(parentId ?? ws.folderId)
+    const title = folderName === undefined ? null : String(folderName).trim()
+    if (title === '') throw Error('Enter a folder name.')
+    const parent = nodes.get(parentId ?? (title!==null && ids.size+new Set(bookmarkIds).size>1 ? groupParentId(tabs,root,tabIds,bookmarkIds) : ws.folderId))
     if (!parent || parent.url || parent.type === 'separator') throw Error('Choose a workspace folder.')
     const { roots, branch } = bookmarkSelection(ws, nodes, bookmarkIds)
     if (branch.has(parent.id)) throw Error('Cannot move a folder into itself or its descendants.')
     if(placement){await bookmarkDropIndex(parent.id,placement);if(branch.has(placement.anchorBookmarkId))throw Error('Cannot drop a selection onto itself.')}
-    const title = folderName === undefined ? null : String(folderName).trim()
-    if (title === '') throw Error('Enter a folder name.')
     // Saved folders already encode their own hierarchy. Treat their attached
     // tabs as anchors, and include any unsaved live descendants below them.
     // A selected native leaf is handled by the branch writer, not moved twice.

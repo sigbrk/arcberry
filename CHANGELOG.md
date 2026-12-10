@@ -2,6 +2,10 @@
 
 This records the standalone Arcbery development releases. For current behavior, use the [user guide](WORKSPACES.md). Older implementation notes may describe behavior superseded by later versions.
 
+## v0.58
+
+- Group multiple selected tabs or bookmarks inside their deepest common containing folder instead of moving them to the bookmark shelf root. Temporary live bookmark children inherit their saved ancestor's containing folder. Preserve explicit destinations, single-branch saving and undo/redo.
+
 ## v0.57
 
 - Explicitly focus the sidebar list when selecting a range or individual tabs with modifiers, preserving keyboard focus across redraws for the batch-close command. Do not steal focus on background redraws.

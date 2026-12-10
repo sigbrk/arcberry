@@ -778,6 +778,50 @@ test('group selected folders and tabs, without duplicating selected descendants 
   assert.equal(s.tabs.find(t=>t.id===tab.id).bookmarkId,live.id)
   assert.ok(s.tabs.find(t=>t.id===b.id).bookmarkId);assert.equal(s.tabs.length,2)
 })
+test('group selected bookmarks inside their existing nested folder and preserve undo and redo',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  await f.cmd(id,'folder',{name:'Outer'});const outer=(await f.state(id)).root.children[0]
+  await f.cmd(id,'folder',{name:'Inner',parentId:outer.id});const inner=(await f.state(id)).root.children[0].children[0]
+  await f.cmd(id,'saveTab',{tabId:a.id,parentId:inner.id})
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://second.example/',active:false})
+  await f.settle();await f.cmd(id,'saveTab',{tabId:b.id,parentId:inner.id})
+  const saved=await f.api.bookmarks.create({parentId:inner.id,title:'Unopened',url:'https://unopened.example/'})
+  const untouched=await f.api.bookmarks.create({parentId:inner.id,title:'Keep',url:'https://keep.example/'})
+  await f.settle();const before=await f.state(id),ids=before.tabs.map(t=>t.bookmarkId),args={tabIds:[a.id,b.id],bookmarkIds:[saved.id]}
+  await f.cmd(id,'saveSelection',{...args,name:'Grouped',source:'sidebar-menu',expectedTree:bookmarkSaveIntent(before.tabs,before.root,args)});await f.settle()
+  let s=await f.state(id);assert.equal(s.root.children.length,1);assert.equal(s.root.children[0].id,outer.id)
+  const contents=s.root.children[0].children[0].children, group=contents.find(n=>!n.url)
+  assert.equal(group.title,'Grouped');assert.equal(group.parentId,inner.id);assert.equal(contents.length,2);assert.ok(contents.some(n=>n.id===untouched.id))
+  assert.deepEqual(new Set(group.children.map(n=>n.id)),new Set([...ids,saved.id]));assert.deepEqual(new Set(s.tabs.map(t=>t.id)),new Set([a.id,b.id]));assert.ok(s.workspace.expanded.includes(group.id))
+  await f.cmd(id,'undo');await f.settle();s=await f.state(id);assert.deepEqual(s.root,before.root)
+  await f.cmd(id,'redo');await f.settle();s=await f.state(id);assert.equal(s.root.children[0].children[0].children.find(n=>!n.url).id,group.id)
+})
+
+test('group temporary live bookmark children in their containing folder without moving the saved parent',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  await f.cmd(id,'folder',{name:'Research'});const folder=(await f.state(id)).root.children[0]
+  await f.cmd(id,'saveTab',{tabId:a.id,parentId:folder.id});const parent=(await f.state(id)).tabs.find(t=>t.id===a.id).bookmarkId
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://child-b.example/',openerTabId:a.id,active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://child-c.example/',openerTabId:a.id,active:false})
+  await f.settle();await f.cmd(id,'saveSelection',{tabIds:[b.id,c.id],name:'Children'});await f.settle()
+  const s=await f.state(id),children=s.root.children[0].children,group=children.find(n=>!n.url)
+  assert.equal(s.root.children.length,1);assert.equal(group.title,'Children');assert.equal(group.parentId,folder.id);assert.ok(children.some(n=>n.id===parent));assert.deepEqual(new Set(group.children.map(n=>n.url)),new Set([b.url,c.url]));assert.equal(s.tabs.length,3)
+})
+
+test('group across nested folders at their common ancestor, with explicit destinations taking precedence',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  await f.cmd(id,'folder',{name:'Outer'});const outer=(await f.state(id)).root.children[0]
+  await f.cmd(id,'folder',{name:'Left',parentId:outer.id});await f.cmd(id,'folder',{name:'Right',parentId:outer.id})
+  const [left,right]=(await f.state(id)).root.children[0].children
+  await f.cmd(id,'saveTab',{tabId:a.id,parentId:left.id})
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://right.example/',active:false});await f.settle();await f.cmd(id,'saveTab',{tabId:b.id,parentId:right.id})
+  await f.cmd(id,'saveSelection',{tabIds:[a.id,b.id],name:'Common'});await f.settle()
+  let s=await f.state(id);assert.equal(s.root.children.length,1);assert.equal(s.root.children[0].children.find(n=>n.title==='Common').parentId,outer.id)
+  const rootId=s.root.id
+  await f.cmd(id,'groupTabs',{tabIds:[a.id,b.id],name:'Explicit root',parentId:rootId});await f.settle()
+  s=await f.state(id);assert.equal(s.root.children.find(n=>n.title==='Explicit root').parentId,rootId)
+})
+
 test('mixed folder and tab transfer and undo preserve original bookmark IDs and hierarchy',async()=>{
   const f=await fixture(),id=f.first.id, t=(await f.state(id)).tabs[0]
   await f.cmd(id,'groupTabs',{tabIds:[t.id],name:'Folder'})
