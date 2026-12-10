@@ -54,8 +54,6 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 .ws-section-head { padding: 0; }
 .ws-line { min-height: 25px; user-select: none; }
 #workspace-shell .ws-line button { padding: 3px 4px; }
-.ws-line.ws-selected { background: var(--ws-active); box-shadow: inset 2px 0 #719be9; }
-.ws-line.ws-active.ws-selected { outline: 1px solid #719be9; outline-offset: -1px; }
 .ws-selection-count { white-space: nowrap; font-size: 11px; opacity: .9; }
 .ws-selection-count[hidden] { display: none !important; }
 .ws-group-form { padding: 4px 2px; }
@@ -144,7 +142,6 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 #workspace-shell .ws-icon-slot { position: relative; display: inline-flex; align-items: center; justify-content: center; height: 24px; }
 #workspace-shell .ws-tab-toggle { color: var(--ws-muted); }
 .ws-tab-disclosure { position: absolute; inset-inline-end: -3px; bottom: -1px; font-size: 11px; line-height: 11px; color: var(--ws-muted); background: light-dark(#f3f4f6,#202226); border-radius: 2px; }
-.ws-line.ws-active-branch { box-shadow: inset 2px 0 #719be9; }
 .ws-line.ws-active-branch .ws-folder-toggle { color: light-dark(#416da9,#b5d0ff); }
 .ws-launcher-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .ws-launcher-head .ws-section-label { margin: 0; }
@@ -202,13 +199,16 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 /* A hollow marker distinguishes a temporary child from a saved live bookmark. */
 .ws-temporary-status { position:absolute; left:-2px; bottom:-1px; width:7px; height:7px; border-radius:50%; background:light-dark(#f3f4f6,#202226); border:1px solid light-dark(#626d7b,#aeb6c2); }
 
-/* Firefox Nova-inspired current tab. Use a separate palette from selection:
- * a normal click also selects the row, but only the current tab gets a pill.
- * An inset outline preserves the exact height/width used by virtualization. */
+/* Firefox Nova-inspired current tab. Active and selected tabs share pill
+ * geometry, but the current tab keeps its own palette and takes precedence.
+ * Inset outlines preserve the exact dimensions used by virtualization. */
 #workspace-shell {
   --ws-current-fill: light-dark(#ede5ff,#3d1e7b);
   --ws-current-stroke: light-dark(#7850c4,#a47beb);
   --ws-current-text: light-dark(#321568,#ecdeff);
+  --ws-selected-fill: light-dark(#e1e6ef,#303846);
+  --ws-selected-stroke: light-dark(#9ba8be,#596980);
+  --ws-folder-radius: calc(var(--ws-row-height,36px) / 3);
   --ws-folder-fill: light-dark(#e8edf8,#404d64);
   --ws-folder-stroke: light-dark(#7a91c8,#91a9de);
   --ws-folder-text: inherit;
@@ -223,12 +223,19 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
   outline-offset: -1px;
   box-shadow: none;
 }
-/* Selected folders use the same rounded language, but with a calmer
- * bluish treatment so tabs still read as the primary active target. */
+/* Non-active selections are quieter pills; folders use softer rectangles
+ * with corners proportional to the configured row height. */
+#workspace-shell .ws-line.ws-selected:not(.ws-active):not(.ws-folder-row):not(.ws-drop-inside) {
+  background: var(--ws-selected-fill);
+  border-radius: 999px;
+  outline: 1px solid var(--ws-selected-stroke);
+  outline-offset: -1px;
+  box-shadow: none;
+}
 #workspace-shell .ws-line.ws-folder-row.ws-selected:not(.ws-active):not(.ws-drop-inside) {
   background: var(--ws-folder-fill);
   color: var(--ws-folder-text);
-  border-radius: 999px;
+  border-radius: var(--ws-folder-radius);
   outline: 1px solid var(--ws-folder-stroke);
   outline-offset: -1px;
   box-shadow: none;
@@ -237,7 +244,7 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
  * family without looking identical to the active tab itself. */
 #workspace-shell .ws-line.ws-folder-row.ws-active-branch:not(.ws-selected):not(.ws-drop-inside) {
   background: var(--ws-folder-branch-fill);
-  border-radius: 999px;
+  border-radius: var(--ws-folder-radius);
   outline: 1px solid var(--ws-folder-branch-stroke);
   outline-offset: -1px;
   box-shadow: none;
@@ -245,16 +252,9 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 #workspace-shell .ws-line.ws-folder-row.ws-active-branch:not(.ws-selected):not(.ws-drop-inside) .ws-folder-toggle {
   color: var(--ws-folder-stroke, currentColor);
 }
-/* Keep a separate selection marker only for genuine multi-selection. The
- * footer count includes selected rows outside the virtualized viewport. */
-#workspace-shell:has(.ws-selection-count:not([hidden])) .ws-line.ws-active.ws-selected:not(.ws-drop-inside) {
-  box-shadow: inset 3px 0 #719be9;
-}
-#workspace-shell:has(.ws-selection-count:not([hidden])) .ws-line.ws-folder-row.ws-selected:not(.ws-active):not(.ws-drop-inside) {
-  box-shadow: inset 3px 0 #719be9;
-}
-/* Do not paint a second hover rectangle over the active tab's pill. */
-#workspace-shell .ws-line.ws-active:not(.ws-drop-inside) .ws-main:hover { background: transparent; }
+/* Do not paint a second hover rectangle over an existing highlight. */
+#workspace-shell .ws-line.ws-active:not(.ws-drop-inside) .ws-main:hover,
+#workspace-shell .ws-line.ws-selected:not(.ws-active):not(.ws-folder-row):not(.ws-drop-inside) .ws-main:hover,
 #workspace-shell .ws-line.ws-folder-row.ws-selected:not(.ws-active):not(.ws-drop-inside) .ws-main:hover,
 #workspace-shell .ws-line.ws-folder-row.ws-active-branch:not(.ws-selected):not(.ws-drop-inside) .ws-main:hover { background: transparent; }
 #workspace-shell .ws-line.ws-active .ws-tab-close { color: inherit; opacity: 1; pointer-events: auto; }
@@ -262,6 +262,7 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 #workspace-shell .ws-line.ws-folder-row.ws-active-branch:not(.ws-selected) .ws-tab-close { opacity: 1; pointer-events: auto; }
 @media (forced-colors: active) {
   #workspace-shell .ws-line.ws-active:not(.ws-drop-inside),
+  #workspace-shell .ws-line.ws-selected:not(.ws-active):not(.ws-folder-row):not(.ws-drop-inside),
   #workspace-shell .ws-line.ws-folder-row.ws-selected:not(.ws-active):not(.ws-drop-inside),
   #workspace-shell .ws-line.ws-folder-row.ws-active-branch:not(.ws-selected):not(.ws-drop-inside) {
     outline-color: Highlight;
@@ -290,16 +291,14 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 /* Paint indented highlights on an absolutely positioned surface behind the
  * existing row contents; neither icon/title geometry nor drop hitboxes move. */
 #workspace-shell .ws-tree-row.ws-nested { isolation:isolate; }
-#workspace-shell .ws-tree-row.ws-nested::before { content:''; position:absolute; z-index:-1; pointer-events:none; inset-block:0; inset-inline-start:calc(var(--ws-depth,0) * var(--ws-tree-step)); inset-inline-end:0; border-radius:7px; background:var(--ws-row-fill,transparent); outline:var(--ws-row-outline,none); outline-offset:-1px; box-shadow:var(--ws-row-shadow,none); }
+#workspace-shell .ws-tree-row.ws-nested::before { content:''; position:absolute; z-index:-1; pointer-events:none; inset-block:0; inset-inline-start:calc(var(--ws-depth,0) * var(--ws-tree-step)); inset-inline-end:0; border-radius:var(--ws-row-radius,7px); background:var(--ws-row-fill,transparent); outline:var(--ws-row-outline,none); outline-offset:-1px; box-shadow:var(--ws-row-shadow,none); }
 #workspace-shell .ws-tree-row.ws-nested:hover { --ws-row-fill:var(--ws-hover); }
-#workspace-shell .ws-tree-row.ws-nested.ws-selected { --ws-row-fill:var(--ws-active); --ws-row-shadow:inset 2px 0 #719be9; }
-#workspace-shell .ws-tree-row.ws-nested.ws-active:not(.ws-drop-inside) { --ws-row-fill:var(--ws-current-fill); --ws-row-outline:1px solid var(--ws-current-stroke); --ws-row-shadow:none; }
-#workspace-shell .ws-tree-row.ws-nested.ws-folder-row.ws-selected:not(.ws-drop-inside) { --ws-row-fill:var(--ws-folder-fill); --ws-row-outline:1px solid var(--ws-folder-stroke); --ws-row-shadow:none; }
-#workspace-shell .ws-tree-row.ws-nested.ws-folder-row.ws-active-branch:not(.ws-selected):not(.ws-drop-inside) { --ws-row-fill:var(--ws-folder-branch-fill); --ws-row-outline:1px solid var(--ws-folder-branch-stroke); --ws-row-shadow:none; }
-#workspace-shell .ws-tree-row.ws-nested:is(.ws-active,.ws-folder-row.ws-selected,.ws-folder-row.ws-active-branch):not(.ws-drop-inside)::before { border-radius:999px; }
-#workspace-shell:has(.ws-selection-count:not([hidden])) .ws-tree-row.ws-nested:is(.ws-active,.ws-folder-row).ws-selected:not(.ws-drop-inside) { --ws-row-shadow:inset 3px 0 #719be9; }
+#workspace-shell .ws-tree-row.ws-nested.ws-selected:not(.ws-active):not(.ws-folder-row):not(.ws-drop-inside) { --ws-row-fill:var(--ws-selected-fill); --ws-row-outline:1px solid var(--ws-selected-stroke); --ws-row-radius:999px; }
+#workspace-shell .ws-tree-row.ws-nested.ws-active:not(.ws-drop-inside) { --ws-row-fill:var(--ws-current-fill); --ws-row-outline:1px solid var(--ws-current-stroke); --ws-row-radius:999px; }
+#workspace-shell .ws-tree-row.ws-nested.ws-folder-row.ws-selected:not(.ws-active):not(.ws-drop-inside) { --ws-row-fill:var(--ws-folder-fill); --ws-row-outline:1px solid var(--ws-folder-stroke); --ws-row-radius:var(--ws-folder-radius); }
+#workspace-shell .ws-tree-row.ws-nested.ws-folder-row.ws-active-branch:not(.ws-selected):not(.ws-drop-inside) { --ws-row-fill:var(--ws-folder-branch-fill); --ws-row-outline:1px solid var(--ws-folder-branch-stroke); --ws-row-radius:var(--ws-folder-radius); }
 #workspace-shell .ws-tree-row.ws-nested.ws-drop-inside { --ws-row-fill:light-dark(#cdddf8,#344c78); --ws-row-shadow:inset 0 0 0 2px #528bff; --ws-row-outline:none; }
-/* Override the original row-wide painting, including multi-selection. */
+/* Override row-wide painting for indented highlight surfaces. */
 #workspace-shell .ws-line.ws-tree-row.ws-nested { background:transparent !important; outline:none !important; box-shadow:none !important; }
 @media (forced-colors:active) { #workspace-shell .ws-tree-row.ws-nested:is(.ws-active,.ws-selected,.ws-active-branch)::before { outline-color:Highlight; } }
 
