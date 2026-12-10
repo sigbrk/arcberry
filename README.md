@@ -39,6 +39,7 @@ Firefox removes temporary add-ons on restart. Export a backup before updating, a
 2. Use the header to rename the workspace, change identity and open its options.
 3. Save tabs to bookmarks, create folders, open child tabs, and drag branches to organize them.
 4. Hide the bookmark shelf when you want to focus on ordinary tabs. Close and restore workspaces as needed.
+5. Open `about:addons` → Arcbery → **Preferences** (or **Arcbery settings…** in the sidebar) for all profile-wide settings, including tree-aware tab closure, appearance, unloading, routing and backups.
 
 ## Recommended macOS shortcuts
 

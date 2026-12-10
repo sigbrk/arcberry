@@ -1,4 +1,4 @@
-import { DEFAULT_CONTAINER, projectSidebarRows, isBlank, domainOf, isManagementPage, matchesIdentity, flattenBookmarks, faviconOrigin, normalizeAppearance, appearanceDefaults, folderColors, displayFolderColor, tabDescendants, bookmarkSaveMode, bookmarkSaveIntent } from './core.mjs'
+import { DEFAULT_CONTAINER, projectSidebarRows, isBlank, domainOf, isManagementPage, matchesIdentity, flattenBookmarks, faviconOrigin, normalizeAppearance, folderColors, displayFolderColor, tabDescendants, bookmarkSaveMode, bookmarkSaveIntent } from './core.mjs'
 const shell = document.getElementById('workspace-shell')
 const classic = document.getElementById('root_container')
 const win = await browser.windows.getCurrent()
@@ -7,12 +7,11 @@ if (shell && win.type === 'normal' && !win.incognito) init()
 function init() {
   let state, error = '', status = '', timer, loading = false, refreshAgain = false, lastKey = '', launcher = false, editing = false
   let classicMode = false, drag = null, menu = null, deleteTarget = null
-  let pendingTransfer = null, pendingMerge = null, pendingIdentity = null, renameOpen = false, routingOpen = false
+  let pendingTransfer = null, pendingMerge = null, pendingIdentity = null, renameOpen = false
   let selected = new Set(), anchor = null, visibleOrder = [], followActiveAnchor = false
-  let backupOpen=false, backupText=null, backupName='', backupBusy=false
   let previousActive=null, previousWorkspace=null, previousShelf=null, previousPanelKey='', lastTitle=null
   let disclosureAnchor=null, mismatchReveal=null
-  let appearanceOpen=false, appearanceDraft=null, bulkTarget=null, bulkText='', bulkBusy=false, backupValidation=null
+  let bulkTarget=null, bulkText='', bulkBusy=false
   const peekFolders=new Map()
   const setupUrl = browser.runtime.getURL('workspace/setup.html')
   const emptyUrl = url => isBlank(url) || url === setupUrl
@@ -88,7 +87,7 @@ function init() {
       if (!classicMode) { shell.hidden = false; document.body.classList.add('workspace-mode') }
       // Do not destroy controls on irrelevant session writes.
       const { snapshot, updated, ...workspace } = next.workspace
-      const key = JSON.stringify([workspace, next.tabs, next.treeRevision??next.root, next.identities, next.workspaces.map(({updated,...w})=>w), next.undoAvailable, next.redoAvailable, next.domainRoutes, next.loadedBudget, next.automaticUnloadingPaused, next.navigationSafeMode, next.navigationRecording, next.autoBackup, next.appearance, next.closeTabPolicy, next.folderColors, next.peekFolders, next.transactions, next.faviconRevision, error, status])
+      const key = JSON.stringify([workspace, next.tabs, next.treeRevision??next.root, next.identities, next.workspaces.map(({updated,...w})=>w), next.undoAvailable, next.redoAvailable, next.domainRoutes, next.navigationSafeMode, next.navigationRecording, next.appearance, next.folderColors, next.peekFolders, next.transactions, next.faviconRevision, error, status])
       // A read begun after activation completed can retire a stale reveal
       // (for example if the target closed or the user switched tabs again).
       if(completedReveal&&mismatchReveal===completedReveal&&(next.workspace.id!==completedReveal.workspaceId||!next.tabs.some(t=>t.id===completedReveal.tabId&&t.active)))mismatchReveal=null
@@ -265,25 +264,9 @@ function init() {
     } catch(err) {error=String(err.message??err)}
     lastKey='';schedule()
   }
-  async function exportBackup(action='exportBackup',arg={},filename=null) {
-    error='';status=''
-    try {
-      const result=await msg(action,arg);if(result?.error)throw Error(result.error)
-      const url=URL.createObjectURL(new Blob([result.text],{type:'application/json'}))
-      const link=h('a');link.href=url;link.download=filename??`arcbery-backup-${new Date().toISOString().slice(0,10)}.json`;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)
-      report('Backup exported.')
-    }catch(err){error=String(err.message??err)}lastKey='';schedule()
-  }
-  function chooseBackup(file) {
-    if(!file)return
-    if(file.size>32*1024*1024){error='Backup exceeds 32 MB.';lastKey='';schedule();return}
-    backupText=null;backupValidation=null;backupBusy=true;error='';void file.text().then(async text=>{const result=await msg('verifyBackup',{text});if(result?.error)throw Error(result.error);backupText=text;backupName=file.name;backupValidation=result}).catch(err=>{error=String(err.message??err)}).finally(()=>{backupBusy=false;render()})
-  }
-  async function importBackup() {
-    if(!backupText||backupBusy)return
-    backupBusy=true;render()
-    try {const result=await msg('importBackup',{text:backupText});if(result?.error)throw Error(result.error);report(`Imported ${result.count} workspaces.`);backupText=null;backupName='';backupOpen=false}
-    catch(err){error=String(err.message??err)}finally{backupBusy=false;lastKey='';schedule()}
+  async function openSettings(){
+    try{await browser.runtime.openOptionsPage()}
+    catch(err){error=String(err.message??err);lastKey='';schedule(true)}
   }
   function inlineEdit(row,value,label,commit,{selector='.ws-main',placeholder='',extraClass=''}={}) {
     const main=row?.querySelector(selector);if(!main||row.querySelector('.ws-inline-edit'))return
@@ -506,7 +489,7 @@ function init() {
     // sidebar is closed. The local fallback supports older/mock state replies.
     if(Array.isArray(state.peekFolders)){peekFolders.clear();for(const entry of state.peekFolders)peekFolders.set(...entry)}
     const {projection,active,nodeIndex,expandedSet,tabById,bookmarkParents,activeFolderIds,activeTabAncestors,visibleBookmark,bookmarkRows,tabRows:projectedTabs}=projectSidebarRows(visibleTabs,root,{shelfVisible:ws.bookmarksVisible,expanded:ws.expanded,peekFolders})
-    const appearance=normalizeAppearance(appearanceDraft??state.appearance)
+    const appearance=normalizeAppearance(state.appearance)
     shell.style.setProperty('--ws-font-size',`${appearance.fontSize}px`);shell.style.setProperty('--ws-row-height',`${appearance.rowHeight}px`);shell.style.setProperty('--ws-tree-step',`${appearance.indent}px`);shell.style.setProperty('--ws-row-spacing',`${appearance.rowSpacing}px`)
     if(appearance.folderColor==='default')shell.style.removeProperty('--ws-folder-color');else shell.style.setProperty('--ws-folder-color',displayFolderColor(appearance.folderColor))
     shell.classList.toggle('ws-no-tree-lines',!appearance.treeLines)
@@ -527,7 +510,7 @@ function init() {
     const disclosedRow=holdDisclosure&&previousPane?.querySelector(`[data-selection-key="${CSS.escape(disclosureAnchor.key)}"]`)
     const disclosedRect=disclosedRow?.getBoundingClientRect?.()
     const disclosureOffset=disclosedRect&&oldView&&disclosedRect.bottom>oldView.top&&disclosedRect.top<oldView.bottom?disclosedRect.top-oldView.top:null
-    const panelKey=JSON.stringify([launcher,backupOpen,appearanceOpen,bulkTarget,renameOpen,routingOpen,pendingIdentity,pendingTransfer,pendingMerge,deleteTarget]);const newPanel=panelKey!==previousPanelKey&&!!(launcher||backupOpen||appearanceOpen||bulkTarget||renameOpen||routingOpen||pendingIdentity||pendingTransfer||pendingMerge||deleteTarget);previousPanelKey=panelKey
+    const panelKey=JSON.stringify([launcher,bulkTarget,renameOpen,pendingIdentity,pendingTransfer,pendingMerge,deleteTarget]);const newPanel=panelKey!==previousPanelKey&&!!(launcher||bulkTarget||renameOpen||pendingIdentity||pendingTransfer||pendingMerge||deleteTarget);previousPanelKey=panelKey
     const expandingShelf=previousShelf===false&&ws.bookmarksVisible;previousShelf=ws.bookmarksVisible
     shell.classList.toggle('ws-shelf-collapsed', !ws.bookmarksVisible)
     const contents = []
@@ -552,15 +535,9 @@ function init() {
       ['Diagnostics…',()=>footerSubmenu([
         ['Copy save diagnostics',()=>copySaveDiagnostics()],
         ['Copy navigation diagnostics',()=>copyNavigationDiagnostics()],
-        [state.navigationRecording?'Stop navigation recording':'Start navigation recording…',()=>state.navigationRecording?run('navigationTraceStop'):startNavigationDiagnostics()],
-        [state.navigationSafeMode?'Resume automatic tab actions':'Pause automatic tab actions',()=>run('navigationSafeMode',{enabled:!state.navigationSafeMode})]])],
-      ['Appearance…',()=>{appearanceOpen=true;appearanceDraft=normalizeAppearance(state.appearance);appearanceDraft.folderColor=displayFolderColor(appearanceDraft.folderColor);render()}],
-      ['After closing a tab…',()=>footerSubmenu([['native','Firefox default'],['siblings','Prefer tree siblings']].map(([policy,label])=>[`${(state.closeTabPolicy??'native')===policy?'✓ ':''}${label}`,()=>run('closeTabPolicy',{policy})]))],
-      ['Backup / import…',()=>{backupOpen=!backupOpen;render()}],
-      ['Loaded-tab budget…',()=>footerSubmenu([0,30,50,100,150,200,300,500].map(cap=>[`${(state.loadedBudget??150)===cap?'✓ ':''}${cap?`${cap} loaded tabs`:'Unlimited'}`,()=>run('loadedBudget',{cap})]))],
-      [state.automaticUnloadingPaused?'Resume automatic unloading':'Pause automatic unloading',()=>run('pauseAutomaticUnloading',{paused:!state.automaticUnloadingPaused})],
+        [state.navigationRecording?'Stop navigation recording':'Start navigation recording…',()=>state.navigationRecording?run('navigationTraceStop'):startNavigationDiagnostics()]])],
+      ['Arcbery settings…',openSettings],
       ['Automatic unloading…',()=>footerSubmenu([0,15,30,60,120].map(minutes=>[`${(ws.unloadMinutes??0)===minutes?'✓ ':''}${minutes?`After ${minutes} minutes`:'Off'}`,()=>run('unloadPolicy',{minutes})]))],
-      ['Domain routing…',()=>{routingOpen=!routingOpen;render()}],
       ...(workspaces.length?[['Move workspace into folder…',()=>{pendingMerge=ws.id;render()}]]:[]),
       ['Rename workspace…',beginWorkspaceRename],
       ['Unload workspace now',()=>run('suspend')],
@@ -588,8 +565,8 @@ function init() {
     headerTop.append(nameButton,options);header.append(headerTop)
 
     footer.append(btn('', 'Selected items',e=>contextMenu(e,[...selectionMenu(),['Clear selection',clearSelection]]),'ws-selection-count'))
-    if(state.navigationSafeMode)footer.append(btn('Paused','Automatic tab actions paused — resume',()=>run('navigationSafeMode',{enabled:false}),'ws-recovery'))
-    if(state.transactions?.length)footer.append(btn('Recovery',`${state.transactions.length} interrupted operation(s) — review recovery checkpoints`,()=>{backupOpen=true;render()},'ws-recovery'))
+    if(state.navigationSafeMode)footer.append(btn('Paused','Automatic tab actions paused — open Arcbery settings',openSettings,'ws-recovery'))
+    if(state.transactions?.length)footer.append(btn('Recovery',`${state.transactions.length} interrupted operation(s) — review recovery checkpoints`,openSettings,'ws-recovery'))
     const mismatchedTabs=tabs.filter(t=>!matchesIdentity(t,ws.containerId))
     if(mismatchedTabs.length){
       const warning=btn(`⚠ ${mismatchedTabs.length}`, 'Go to next mismatched tab (right-click for list or repair)',()=>{
@@ -609,40 +586,10 @@ function init() {
       const form=field('Create folder','',name=>{form.remove();run('folder',{name,parentId})},'Folder name')
       shell.prepend(form);form.querySelector('input').focus()
     }
-    if(backupOpen) {
-      const panel=h('section','ws-confirm-delete'),exportButton=btn('Export backup','Export workspace backup',()=>exportBackup());exportButton.title='Export workspace backup (contains private URLs and titles; no cookies or passwords)';panel.append(h('p','','Backup / import'),exportButton)
-      if(state.autoBackup){const a=state.autoBackup;panel.append(h('p','ws-note',a.enabled===false?'Automatic backups are off.':`Automatic backups · ${a.lastDaily?'Last daily: '+new Date(a.lastDaily).toLocaleString():'No backup yet'}${a.error?' · '+a.error:''}`),btn(a.enabled===false?'Enable automatic backups':'Disable automatic backups','Toggle automatic backups',()=>run('autoBackupPolicy',{enabled:a.enabled===false})),btn('Back up now','Save automatic backup now',()=>run('autoBackupNow')))}
-      const file=h('input');file.type='file';file.accept='.json,application/json';file.setAttribute('aria-label','Choose Arcbery backup');file.addEventListener('change',()=>chooseBackup(file.files?.[0]));panel.append(file)
-      if(backupText){panel.append(h('p','ws-note',`${backupName} · ${backupValidation?.count??'?'} workspaces · ${backupValidation?.checksummed?'Checksum verified':'Structure verified'}`));const go=btn(backupBusy?'Importing…':'Import as new workspaces','Confirm import',importBackup,'ws-primary');go.disabled=backupBusy;panel.append(go)}
-      for(const tx of state.transactions??[]){const row=h('section','ws-confirm-delete');row.append(h('p','ws-warning',`Interrupted: ${tx.kind} · ${new Date(tx.startedAt).toLocaleString()}`),btn('Download pre-operation checkpoint','Download recovery checkpoint',()=>exportBackup('transactionBackup',{id:tx.id},`arcbery-recovery-${tx.id}.json`)));if(tx.error)row.append(h('p','ws-warning',tx.error));if(tx.hasInput)row.append(btn('Download original import','Download original import',()=>exportBackup('transactionBackup',{id:tx.id,input:true},`arcbery-import-${tx.id}.json`)));row.append(btn('Dismiss recovery record…','Dismiss recovery record',()=>{if(window.confirm('Remove this recovery checkpoint? Download it first if you need it.'))run('dismissTransaction',{id:tx.id,confirmed:true})}));panel.append(row)}
-      const done=btn('Done','Close backup settings',()=>{backupOpen=false;backupText=null;backupName='';render()});done.disabled=backupBusy;panel.append(done);contents.push(panel)
-    }
-    if(appearanceOpen){
-      const panel=h('section','ws-confirm-delete ws-appearance');panel.append(h('p','','Appearance · all workspaces'))
-      const form=h('div','ws-appearance-fields')
-      const select=(label,key,values)=>{const wrap=h('label','ws-appearance-field',label),input=h('select');input.setAttribute('aria-label',label);for(const [v,title] of values){const option=h('option','',title);option.value=String(v);input.append(option)}input.value=String(appearanceDraft[key]);input.addEventListener('change',()=>{appearanceDraft[key]=typeof appearanceDraft[key]==='number'?Number(input.value):input.value;appearanceDraft=normalizeAppearance(appearanceDraft);render()});wrap.append(input);form.append(wrap)}
-      select('Font size','fontSize',Array.from({length:11},(_,i)=>[12+i,`${12+i} px`]))
-      select('Row height','rowHeight',Array.from({length:25},(_,i)=>[28+i,`${28+i} px`]).filter(([v])=>v>=appearanceDraft.fontSize+12))
-      select('Row spacing','rowSpacing',Array.from({length:9},(_,i)=>[i,`${i} px`]))
-      select('Indentation','indent',Array.from({length:21},(_,i)=>[10+i,`${10+i} px`]))
-      select('Folder color','folderColor',folderColors.map(([label,color])=>[color,label]))
-      const wrap=h('label','ws-appearance-field','Tree lines'),check=h('input');check.type='checkbox';check.checked=appearanceDraft.treeLines;check.setAttribute('aria-label','Show tree lines');check.addEventListener('change',()=>{appearanceDraft.treeLines=check.checked;render()});wrap.append(check);form.append(wrap)
-      const headerWrap=h('label','ws-appearance-field','Workspace header'),headerCheck=h('input');headerCheck.type='checkbox';headerCheck.checked=appearanceDraft.showHeader;headerCheck.setAttribute('aria-label','Show workspace header');headerCheck.addEventListener('change',()=>{appearanceDraft.showHeader=headerCheck.checked;render()});headerWrap.append(headerCheck);form.append(headerWrap)
-      panel.append(form,btn('Reset defaults','Reset appearance defaults',()=>{appearanceDraft={...appearanceDefaults};render()}),btn('Cancel','Cancel appearance',()=>{appearanceOpen=false;appearanceDraft=null;render()}),btn('Save','Save appearance',async()=>{const prefs=appearanceDraft;appearanceOpen=false;appearanceDraft=null;await run('appearance',prefs)},'ws-primary'));contents.push(panel)
-    }
     if(bulkTarget!==null){
       const panel=h('section','ws-confirm-delete ws-bulk'),area=h('textarea');area.placeholder='https://example.com/\n[Page title](https://example.org/)';area.setAttribute('aria-label','Links to import');area.value=bulkText;area.addEventListener('input',()=>{bulkText=area.value});area.addEventListener('focus',()=>{editing=true});area.addEventListener('blur',()=>{editing=false;schedule()});area.disabled=bulkBusy
       panel.append(h('p','','Import into '+(flattenBookmarks(root).get(bulkTarget)?.title??'workspace')),area,btn('Cancel','Cancel link import',()=>{bulkTarget=null;bulkText='';editing=false;render()}))
       const go=btn(bulkBusy?'Importing…':'Import links','Confirm link import',async()=>{if(bulkBusy)return;bulkBusy=true;editing=false;error='';render();try{const r=await msg('bulkImport',{parentId:bulkTarget,text:bulkText});if(r?.error)throw Error(r.error);report(`Added ${r.added} bookmarks · ${r.skipped} skipped.`);bulkTarget=null;bulkText=''}catch(err){error=String(err.message??err)}finally{bulkBusy=false;lastKey='';schedule()}},'ws-primary');go.disabled=bulkBusy;panel.append(go);contents.push(panel)
-    }
-    if(routingOpen) {
-      const panel=h('section','ws-confirm-delete')
-      panel.append(h('p','','Domain routing'),
-        field('Add domain','',value=>run('routeDomain',{url:/^https?:\/\//i.test(value)?value:'https://'+value}),'example.com'))
-      for(const r of (state.domainRoutes??[]).filter(r=>r.workspaceId===ws.id)) {
-        const row=h('div','ws-line');row.append(h('span','ws-main',r.domain),btn('×','Remove '+r.domain,()=>run('routeDomain',{url:'https://'+r.domain,remove:true})));panel.append(row)
-      }
-      panel.append(btn('Done','Close routing settings',()=>{routingOpen=false;render()})); contents.push(panel)
     }
     if(renameOpen) {
       const form=field('Rename',ws.name,name=>{renameOpen=false;run('rename',{name})},'Workspace name')

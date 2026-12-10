@@ -32,6 +32,11 @@
   "background": {
     "page": "background.html"
   },
+  "options_ui": {
+    "page": "workspace/settings.html",
+    "open_in_tab": false,
+    "browser_style": false
+  },
   "sidebar_action": {
     "default_title": "Workspace",
     "default_icon": "icon.svg",

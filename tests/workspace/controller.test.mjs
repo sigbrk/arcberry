@@ -2283,3 +2283,48 @@ test('opt-in native successor policy handles closing siblings, range exclusion a
   await f.cmd(id,'closeTabPolicy',{policy:'native'});await f.settle();assert.equal(f.tabs.get(d.id).successorTabId,-1);assert.equal((await f.state(id)).closeTabPolicy,'native')
   assert.ok(f.tabs.has(other.id))
 })
+
+test('native preferences command is windowless, profile-wide and restricted to the options page',async()=>{
+  const f=mockBrowser(),controller=createWorkspaceController(f.api,{warn:()=>{}})
+  await controller.start();await controller.idle()
+  const listener=f.api.runtime.onMessage.handlers[0],sender={url:f.api.runtime.getURL('workspace/settings.html')}
+  const settings=(action,arg={})=>listener({profileCommand:1,action,arg},sender)
+  assert.equal(listener({profileCommand:1,action:'state'},{url:'https://example.org/'}),undefined)
+  const defaults=await settings('state');assert.equal(defaults.closeTabPolicy,'native');assert.equal(defaults.loadedBudget,150);assert.equal(defaults.workspaces.length,0)
+  assert.equal(await settings('appearance',{fontSize:19,rowHeight:44,showHeader:false}),true)
+  assert.equal(await settings('closeTabPolicy',{policy:'siblings'}),true)
+  assert.equal(await settings('loadedBudget',{cap:75}),true)
+  assert.equal(await settings('pauseAutomaticUnloading',{paused:true}),true)
+  assert.equal(await settings('navigationSafeMode',{enabled:true}),true)
+  assert.equal(await settings('autoBackupPolicy',{enabled:false}),true)
+  const result=await settings('state')
+  assert.equal(result.appearance.fontSize,19);assert.equal(result.appearance.rowHeight,44);assert.equal(result.appearance.showHeader,false)
+  assert.equal(result.closeTabPolicy,'siblings');assert.equal(result.loadedBudget,75)
+  assert.ok(result.automaticUnloadingPaused&&result.navigationSafeMode);assert.equal(result.autoBackup.enabled,false)
+  assert.equal(f.storage[STORAGE_KEY].closeTabPolicy,'siblings')
+  assert.match((await settings('loadedBudget',{cap:501})).error,/Invalid loaded-tab budget/)
+  assert.match((await settings('deleteWorkspace',{})).error,/Unknown profile settings action/)
+  assert.equal((await settings('state')).loadedBudget,75)
+  const restarted=createWorkspaceController(f.api,{warn:()=>{}});await restarted.start()
+  const persisted=await f.api.runtime.onMessage.handlers.at(-1)({profileCommand:1,action:'state'},sender)
+  assert.equal(persisted.closeTabPolicy,'siblings');assert.equal(persisted.loadedBudget,75);assert.equal(persisted.autoBackup.enabled,false)
+})
+test('profile preferences notify every workspace and global domain rules retain container and destination scoping',async()=>{
+  const f=await fixture(),a=f.first.id,b=f.addWindow({cookieStoreId:f.identity.cookieStoreId,url:'https://second.example/'}).id
+  await f.settle();const ws=(await f.state(b)).workspace,messages=[],send=f.api.runtime.sendMessage
+  f.api.runtime.sendMessage=async m=>{messages.push(m);return send(m)}
+  const listener=f.api.runtime.onMessage.handlers[0],sender={url:f.api.runtime.getURL('workspace/settings.html')}
+  const settings=(action,arg={})=>listener({profileCommand:1,action,arg},sender)
+  await settings('appearance',{fontSize:19,rowHeight:44})
+  await settings('closeTabPolicy',{policy:'siblings'})
+  assert.equal((await f.state(a)).appearance.rowHeight,44);assert.equal((await f.state(b)).appearance.rowHeight,44)
+  assert.equal((await f.state(a)).closeTabPolicy,'siblings');assert.equal((await f.state(b)).closeTabPolicy,'siblings')
+  assert.ok(messages.some(m=>m.workspaceChanged&&m.windowId===a)&&messages.some(m=>m.workspaceChanged&&m.windowId===b)&&messages.some(m=>m.workspaceSettingsChanged))
+  assert.equal(await settings('routeDomain',{workspaceId:ws.id,url:'https://docs.example/path'}),true)
+  const state=await settings('state')
+  assert.ok(state.workspaces.some(w=>w.id===ws.id))
+  assert.deepEqual(state.domainRoutes,[{domain:'docs.example',containerId:ws.containerId,workspaceId:ws.id}])
+  assert.equal(await settings('routeDomain',{workspaceId:ws.id,url:'https://docs.example',remove:true}),true)
+  assert.deepEqual((await settings('state')).domainRoutes,[])
+  await f.settle()
+})

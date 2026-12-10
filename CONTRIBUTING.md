@@ -31,6 +31,7 @@ For optional browser-based UI tests, install Python Playwright and Chromium in y
 python3 -m pip install playwright
 python3 -m playwright install chromium
 python3 tests/workspace/sidebar_ui_test.py
+python3 tests/workspace/settings_ui_test.py
 python3 tests/workspace/setup_ui_test.py
 python3 tests/workspace/sidebar_startup_ui_test.py
 python3 tests/workspace/bookmark_flow_ui_test.py

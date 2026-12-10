@@ -28,6 +28,6 @@ with ZipFile(output) as archive:
     for file in (manifest['background']['page'], manifest['sidebar_action']['default_panel'],
                  manifest['sidebar_action']['default_icon'], manifest['browser_action']['default_icon'],
                  *([manifest['browser_action']['default_popup']] if 'default_popup' in manifest['browser_action'] else []),
-                 *manifest['icons'].values()):
+                 manifest['options_ui']['page'], *manifest['icons'].values()):
         assert file in archive.namelist(), f'Missing {file}'
 print(output)

@@ -189,6 +189,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     }catch(err){if(err.arcberyNoMutation){transactions=transactions.filter(t=>t!==record);await persistTransactions().catch(warn);notifyRegistry();throw err}record.phase='interrupted';record.error=String(err.message??err).slice(0,500);if(!transactions.includes(record))transactions.push(record);await persistTransactions().catch(warn);notifyRegistry();throw err}
   }
   const setupUrl = api.runtime.getURL('workspace/setup.html')
+  const settingsUrl = api.runtime.getURL('workspace/settings.html')
   const emptyUrl = url => isBlank(url) || url === setupUrl
   let lastFocused = null
   const USER=0, VIEW=1, MAINTENANCE=2
@@ -267,7 +268,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   })}
   const save = () => { registry.recoveryLog = undoLog.filter(durableUndo).map(({redoTree,redoGroup,...entry})=>entry); return api.storage.local.set({ [STORAGE_KEY]: registry }) }
   const notify = windowId => { void api.runtime.sendMessage({ workspaceChanged: true, windowId }).catch(() => {}) }
-  const notifyRegistry = () => { for (const id of windows.keys()) notify(id) }
+  const notifyRegistry = () => { for (const id of windows.keys()) notify(id);void api.runtime.sendMessage({workspaceSettingsChanged:true}).catch(()=>{}) }
   const current = id => registry.workspaces[windows.get(id)]
   // Invalidate the last empty observation synchronously, before queued captures.
   function tabsChanged(id) {
@@ -2303,6 +2304,86 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       workspaces: Object.values(registry.workspaces).filter(w => w.id !== ws.id).map(w => ({
         id: w.id, name: w.name, status: [...windows.values()].includes(w.id) ? 'open' : (w.status === 'archived' ? 'archived' : 'closed'), containerId: w.containerId, updated: w.updated })) }
   }
+  // Profile settings have a separate, window-independent entry point, but
+  // all writes still pass through the same serialized registry command queue.
+  async function profileSettingsState(){
+    const identities=await api.contextualIdentities.query({})
+    return {
+      appearance:normalizeAppearance(registry.appearance),
+      closeTabPolicy:closeTabPolicy(),loadedBudget:loadedBudget(),
+      automaticUnloadingPaused:!!registry.automaticUnloadingPaused,navigationSafeMode:safeMode(),
+      autoBackup:{enabled:true,...registry.autoBackup},
+      domainRoutes:structuredClone(registry.domainRoutes??[]),
+      workspaces:Object.values(registry.workspaces).map(w=>({id:w.id,name:w.name,containerId:w.containerId,status:w.status})),
+      identities:identities.map(i=>({cookieStoreId:i.cookieStoreId,name:i.name})),
+      transactions:transactions.filter(t=>t.phase!=='committed').map(t=>({id:t.id,kind:t.kind,startedAt:t.startedAt,error:t.error,hasInput:!!t.input}))
+    }
+  }
+  async function profileCommand(action,arg={},ws=null){
+    const record=edit=>{if(ws)rememberEdit(ws,edit)}
+    switch(action){
+      case 'state': return profileSettingsState()
+      case 'appearance': {
+        const before=registry.appearance,after=normalizeAppearance(arg)
+        registry.appearance=after;record({edit:'registrySetting',key:'appearance',before,after})
+        break
+      }
+      case 'closeTabPolicy': {
+        if(!['native','siblings'].includes(arg.policy))throw Error('Invalid tab close behavior.')
+        registry.closeTabPolicy=arg.policy;await save()
+        for(const wid of windows.keys()){
+          const workspace=current(wid);if(!workspace)continue
+          if(closeTabPolicy()==='native')await syncCloseSuccessors(wid,workspace,[])
+          else await syncCloseSuccessors(wid,workspace,await tabsFor(wid,workspace))
+        }
+        notifyRegistry();return true
+      }
+      case 'loadedBudget': {
+        const cap=arg.cap
+        if(!Number.isSafeInteger(cap)||cap<0||cap>500)throw Error('Invalid loaded-tab budget.')
+        const before=registry.loadedBudget;registry.loadedBudget=cap;record({edit:'registrySetting',key:'loadedBudget',before,after:cap})
+        await save();await unloadIdle();notifyRegistry();return true
+      }
+      case 'pauseAutomaticUnloading': {
+        const before=registry.automaticUnloadingPaused,after=arg.paused===true
+        registry.automaticUnloadingPaused=after;record({edit:'registrySetting',key:'automaticUnloadingPaused',before,after})
+        break
+      }
+      case 'navigationSafeMode': {
+        registry.navigationSafeMode=arg.enabled===true;if(safeMode())routeCandidates.clear();break
+      }
+      case 'autoBackupPolicy': {
+        const before=registry.autoBackup?.enabled!==false
+        registry.autoBackup={...(registry.autoBackup??{}),enabled:arg.enabled===true}
+        record({edit:'autoBackupEnabled',before,after:registry.autoBackup.enabled});break
+      }
+      case 'autoBackupNow': return automaticBackup('scheduled',true)
+      case 'exportBackup': return exportBackup()
+      case 'verifyBackup': {const b=await verifyBackup(arg.text);return {count:b.workspaces.length,checksummed:!!b.integrity}}
+      case 'importBackup': {await verifyBackup(arg.text);return transaction('import',record=>importBackup(arg.text,record),arg.text)}
+      case 'transactionBackup': {
+        const t=transactions.find(t=>t.id===arg.id);if(!t)throw Error('Recovery record not found.')
+        const text=arg.input?t.input:t.backup;if(typeof text!=='string')throw Error('Recovery file not available.')
+        return {text}
+      }
+      case 'dismissTransaction': {
+        if(arg.confirmed!==true)throw Error('Confirm recovery record removal.')
+        transactions=transactions.filter(t=>t.id!==arg.id);await persistTransactions();notifyRegistry();return true
+      }
+      case 'routeDomain': {
+        const host=domainOf(String(arg.url??''))
+        if(!host)throw Error('Only HTTP(S) domains can be routed.')
+        const target=ws??registry.workspaces[arg.workspaceId]
+        if(!target)throw Error('Choose an existing destination workspace.')
+        const routes=registry.domainRoutes??[]
+        registry.domainRoutes=routes.filter(r=>!(r.domain===host&&r.containerId===target.containerId&&(arg.remove!==true||r.workspaceId===target.id)))
+        if(arg.remove!==true)registry.domainRoutes.push({domain:host,containerId:target.containerId,workspaceId:target.id})
+        record({edit:'registrySetting',key:'domainRoutes',before:routes,after:structuredClone(registry.domainRoutes)});break
+      }
+      default: throw Error('Unknown profile settings action.')
+    }
+    await save();notifyRegistry();return true
+  }
   async function command(id, action, arg = {}) {
     const ws = current(id)
     if (action === 'state') {
@@ -2319,33 +2400,24 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       case 'navigationTraceStart': {const result=await startNavigationTrace(id);notify(id);return result}
       case 'navigationTraceStop': {stopNavigationListeners();navigationTrace=null;notifyRegistry();return true}
       case 'navigationDiagnostics': return navigationReport(id)
-      case 'navigationSafeMode': {registry.navigationSafeMode=arg.enabled===true;if(safeMode())routeCandidates.clear();await save();notifyRegistry();return true}
+      case 'navigationSafeMode': return profileCommand(action,arg,ws)
       case 'saveDiagnostics': {
         const report=saveDiagnostics.get(id)??{version:api.runtime.getManifest?.().version??'0.32.0',stage:'no-save-command'}
         const active=(await tabsFor(id,ws)).find(t=>t.active), nodes=(await treeFor(ws)).nodes
         const activeTab=active?{url:bookmarkUrlKind(active.url,setupUrl),nativePinned:!!active.pinned,attached:!!active.bookmarkId,savedUrl:bookmarkUrlKind(nodes.get(active.bookmarkId)?.url,setupUrl)}:null
         return {text:JSON.stringify({...report,activeTab},null,2)}
       }
-      case 'exportBackup': return exportBackup()
-      case 'autoBackupPolicy': {const before=registry.autoBackup?.enabled!==false;registry.autoBackup={...(registry.autoBackup??{}),enabled:arg.enabled===true};rememberEdit(ws,{edit:'autoBackupEnabled',before,after:registry.autoBackup.enabled});await save();notifyRegistry();return true}
-      case 'autoBackupNow': return automaticBackup('scheduled',true)
-      case 'importBackup': {await verifyBackup(arg.text);return transaction('import',record=>importBackup(arg.text,record),arg.text)}
-      case 'verifyBackup': {const b=await verifyBackup(arg.text);return {count:b.workspaces.length,checksummed:!!b.integrity}}
-      case 'transactionBackup': {const t=transactions.find(t=>t.id===arg.id);if(!t)throw Error('Recovery record not found.');return {text:arg.input?t.input:t.backup}}
-      case 'dismissTransaction': {if(arg.confirmed!==true)throw Error('Confirm recovery record removal.');transactions=transactions.filter(t=>t.id!==arg.id);await persistTransactions();notifyRegistry();return true}
-      case 'appearance': {const before=registry.appearance,after=normalizeAppearance(arg);registry.appearance=after;rememberEdit(ws,{edit:'registrySetting',key:'appearance',before,after});await save();notifyRegistry();return true}
+      case 'exportBackup':
+      case 'autoBackupPolicy':
+      case 'autoBackupNow':
+      case 'importBackup':
+      case 'verifyBackup':
+      case 'transactionBackup':
+      case 'dismissTransaction':
+      case 'appearance': return profileCommand(action,arg,ws)
       case 'folderColor': {const node=(await treeFor(ws)).nodes.get(arg.folderId);if(!node||node.url||node.type==='separator')throw Error('Choose a workspace folder.');const colors=registry.folderColors??={},before=colors[node.id];if(arg.color==='default')delete colors[node.id];else{if(!/^#[0-9a-f]{6}$/i.test(arg.color??''))throw Error('Invalid folder color.');colors[node.id]=arg.color}rememberEdit(ws,{edit:'folderColor',folderId:node.id,before,after:colors[node.id]});await save();notifyRegistry();return true}
       case 'unloadFolder': return unloadFolder(id,ws,arg.folderId)
-      case 'closeTabPolicy': {
-        if(!['native','siblings'].includes(arg.policy))throw Error('Invalid tab close behavior.')
-        registry.closeTabPolicy=arg.policy;await save()
-        for(const wid of windows.keys()){
-          const workspace=current(wid);if(!workspace)continue
-          if(closeTabPolicy()==='native')await syncCloseSuccessors(wid,workspace,[])
-          else await syncCloseSuccessors(wid,workspace,await tabsFor(wid,workspace))
-        }
-        notifyRegistry();return true
-      }
+      case 'closeTabPolicy': return profileCommand(action,arg,ws)
       case 'selectedTabAction': {const result=await selectedTabAction(id,ws,arg);await save();notify(id);return result}
       case 'closeSelection': return closeSelection(id,ws,arg)
       // With no explicit sidebar selection, retain native single-tab closure,
@@ -2385,12 +2457,8 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       case 'muteTab': {
         const t=await tabInWindow(arg.tabId),before=!!t.mutedInfo?.muted;await api.tabs.update(t.id,{muted:!before});rememberEdit(ws,{edit:'mute',tabId:t.id,before,after:!before});break
       }
-      case 'loadedBudget': {
-        const cap=Number(arg.cap)
-        if(!Number.isSafeInteger(cap)||cap<0||cap>500)throw Error('Invalid loaded-tab budget.')
-        const before=registry.loadedBudget;registry.loadedBudget=cap;rememberEdit(ws,{edit:'registrySetting',key:'loadedBudget',before,after:cap});await save();await unloadIdle();notifyRegistry();break
-      }
-      case 'pauseAutomaticUnloading': {const before=registry.automaticUnloadingPaused,after=arg.paused===true;registry.automaticUnloadingPaused=after;rememberEdit(ws,{edit:'registrySetting',key:'automaticUnloadingPaused',before,after});await save();notifyRegistry();break}
+      case 'loadedBudget':
+      case 'pauseAutomaticUnloading': return profileCommand(action,arg,ws)
       case 'suspend': await suspendWorkspace(id);break
       case 'previousVisibleTab':
       case 'nextVisibleTab': {
@@ -2414,14 +2482,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         if(![0,15,30,60,120].includes(minutes)) throw Error('Invalid unload interval.')
         const before=ws.unloadMinutes;ws.unloadMinutes=minutes;rememberEdit(ws,{edit:'workspaceSetting',key:'unloadMinutes',before,after:minutes});break
       }
-      case 'routeDomain': {
-        const host=domainOf(String(arg.url??''))
-        if(!host) throw Error('Only HTTP(S) domains can be routed.')
-        const routes=registry.domainRoutes??[]
-        registry.domainRoutes=routes.filter(r=>!(r.domain===host && r.containerId===ws.containerId && (arg.remove!==true || r.workspaceId===ws.id)))
-        if(arg.remove!==true) registry.domainRoutes.push({domain:host,containerId:ws.containerId,workspaceId:ws.id})
-        rememberEdit(ws,{edit:'registrySetting',key:'domainRoutes',before:routes,after:structuredClone(registry.domainRoutes)});notifyRegistry(); break
-      }
+      case 'routeDomain': return profileCommand(action,arg,ws)
       case 'markdown': return copySelectionMarkdown(id,ws,arg)
       case 'resetBookmark': {
         const t=await tabInWindow(arg.tabId), {nodes}=await treeFor(ws)
@@ -2715,7 +2776,12 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       api.alarms.create('arcbery-idle-unload',{periodInMinutes:1})
       if(api.downloads?.download){api.alarms.onAlarm.addListener(alarm=>{if(alarm.name==='arcbery-auto-backup')void runScheduledBackup().catch(warn)});api.alarms.create('arcbery-auto-backup',{delayInMinutes:1,periodInMinutes:60})}
     }
-    api.runtime.onMessage.addListener(msg => {
+    api.runtime.onMessage.addListener((msg,sender) => {
+      if(msg?.profileCommand===1){
+        // Only the dedicated extension page may use the windowless interface.
+        if(sender?.url?.split(/[?#]/,1)[0]!==settingsUrl)return undefined
+        return enqueue(()=>profileCommand(msg.action,msg.arg)).catch(err=>({error:String(err.message??err)}))
+      }
       if (msg?.workspaceCommand !== 1 || !Number.isInteger(msg.windowId)) return undefined
       return requestCommand(msg.windowId,msg.workspaceAction,msg.arg).catch(err => ({ error: String(err.message ?? err) }))
     })

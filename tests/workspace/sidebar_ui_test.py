@@ -51,7 +51,7 @@ Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{harne
 const browser = {
   windows:{getCurrent:async()=>({id:1,type:'normal',incognito:false})},
   sidebarAction:{close:async()=>{}},
-  runtime:{getURL:p=>'moz-extension://test/'+p, onMessage:{addListener:fn=>listeners.push(fn)},
+  runtime:{getURL:p=>'moz-extension://test/'+p, openOptionsPage:async()=>{calls.push({openOptionsPage:true})}, onMessage:{addListener:fn=>listeners.push(fn)},
     sendMessage:async m=>{
       if(m.workspaceAction==='state')return structuredClone(state);
       calls.push(structuredClone(m));
@@ -545,7 +545,8 @@ with sync_playwright() as p:
     page.locator('.ws-identity').click(button='right')
     labels=page.get_by_role('menuitem').all_text_contents()
     assert labels[:3]==['Hide bookmarks','Close workspace','New bookmark folder…'] and labels[-1]=='Delete workspace permanently…'
-    assert labels.index('Appearance…') > labels.index('Manage workspaces…')
+    assert labels.index('Arcbery settings…') > labels.index('Manage workspaces…')
+    assert not set(labels).intersection({'Appearance…','After closing a tab…','Backup / import…','Loaded-tab budget…','Pause automatic unloading','Domain routing…'})
     assert page.evaluate('document.activeElement.textContent')==labels[0]
     assert 'Unload workspace now' in labels
     page.get_by_role('menuitem',name='Automatic unloading…').click()
@@ -684,20 +685,12 @@ with sync_playwright() as p:
     page.get_by_role('button',name='Cancel workspace merge').click()
     page.evaluate("harness.state.workspaces[0].containerId='firefox-default';harness.emit()")
     print('PASS: compact footer restore warning and conditional cross-identity notice')
-    # File picker and explicit import confirmation, no overwrite-on-selection.
+    # Global settings open Firefox's native options page, not a sidebar panel.
     page.locator('.ws-identity').click(button='right')
-    page.get_by_role('menuitem',name='Backup / import…').click()
-    page.get_by_role('button',name='Export workspace backup').wait_for()
-    with page.expect_download() as download:
-        page.get_by_role('button',name='Export workspace backup').click()
-    assert download.value.suggested_filename.startswith('arcbery-backup-')
-    page.get_by_label('Choose Arcbery backup').set_input_files({'name':'test-backup.json','mimeType':'application/json','buffer':b'{"format":"arcbery-workspaces","version":1}'})
-    page.get_by_role('button',name='Confirm import').wait_for()
-    assert not page.evaluate("harness.calls.some(c=>c.workspaceAction==='importBackup')")
-    page.get_by_role('button',name='Confirm import').click()
-    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='importBackup')")
-    page.get_by_text('Imported 2 workspaces.',exact=False).wait_for()
-    print('PASS: backup download and confirmed import from a local file')
+    page.get_by_role('menuitem',name='Arcbery settings…').click()
+    page.wait_for_function("harness.calls.some(c=>c.openOptionsPage)")
+    assert page.locator('.ws-appearance').count()==0
+    print('PASS: profile settings open the native add-on preferences page')
     page.locator('[data-bookmark-id="b3"] .ws-main').click(button='right')
     page.get_by_role('menuitem',name='Rename…',exact=True).click()
     editor=page.get_by_label('Rename bookmark');editor.fill('Changed title');editor.press('Enter')
@@ -707,17 +700,9 @@ with sync_playwright() as p:
     editor=page.get_by_label('Edit bookmark URL');editor.fill('https://changed.example/');editor.press('Enter')
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='editBookmark'&&c.arg.url==='https://changed.example/')")
     print('PASS: inline bookmark title and saved-URL editing')
-    page.locator('.ws-identity').click(button='right')
-    page.get_by_role('menuitem',name='Appearance…').click()
-    page.get_by_label('Font size',exact=True).select_option('19')
-    page.get_by_label('Row height',exact=True).select_option('44')
-    page.get_by_label('Row spacing',exact=True).select_option('6')
-    page.get_by_label('Show workspace header').uncheck()
-    page.get_by_label('Indentation',exact=True).select_option('24')
-    page.get_by_label('Folder color',exact=True).select_option('#f6a823')
-    page.get_by_label('Show tree lines').uncheck()
-    page.get_by_role('button',name='Save appearance').click()
-    page.wait_for_function("harness.state.appearance?.fontSize===19")
+    # Simulate a profile preferences save and the background's registry notification.
+    page.evaluate("harness.state.appearance={fontSize:19,rowHeight:44,rowSpacing:6,showHeader:false,indent:24,folderColor:'#f6a823',treeLines:false};harness.emit()")
+    page.wait_for_function("document.querySelector('#workspace-shell').style.getPropertyValue('--ws-row-height')==='44px'")
     assert page.locator('.ws-tree-row').first.evaluate('(e)=>e.getBoundingClientRect().height')==44
     assert page.locator('.ws-workspace-header').count()==0
     assert page.locator('#workspace-shell > .ws-footer .ws-identity').count()==1
@@ -726,10 +711,10 @@ with sync_playwright() as p:
     assert page.locator('#workspace-shell').evaluate("e=>e.classList.contains('ws-no-tree-lines')")
     page.locator('.ws-identity').click(button='right')
     assert page.get_by_role('menuitem').all_text_contents()[:3]==['Hide bookmarks','Close workspace','New bookmark folder…']
-    page.get_by_role('menuitem',name='Appearance…').click()
-    page.get_by_role('button',name='Reset appearance defaults').click();page.get_by_role('button',name='Save appearance').click()
-    page.wait_for_function("harness.state.appearance.fontSize===15")
-    print('PASS: appearance preferences apply exact row geometry and reset to defaults')
+    page.keyboard.press('Escape')
+    page.evaluate("harness.state.appearance={};harness.emit()")
+    page.wait_for_function("document.querySelector('#workspace-shell').style.getPropertyValue('--ws-font-size')==='15px'")
+    print('PASS: profile appearance notifications apply exact row geometry and defaults')
     page.locator('[data-bookmark-id="folder"] .ws-main').click(button='right')
     page.get_by_role('menuitem',name='Folder color…').click();page.get_by_role('menuitem',name='Purple',exact=True).click()
     page.wait_for_function("harness.state.folderColors?.folder==='#a36af5'")
@@ -863,11 +848,11 @@ with sync_playwright() as p:
         assert page.evaluate("harness.calls.filter(c=>['openBookmark','expand','activate'].includes(c.workspaceAction)).length")==before+1
     print('PASS: double-click inline rename, native caret placement and mouse text selection, restored dragging for folders, unopened and attached bookmarks, and ordinary tabs')
     pane.evaluate('(el)=>el.scrollTop=el.scrollHeight')
-    page.locator('.ws-identity').click(button='right');page.get_by_role('menuitem',name='Appearance…').click()
-    page.locator('.ws-appearance').wait_for()
+    page.locator('.ws-identity').click(button='right');page.get_by_role('menuitem',name='Import links…').click()
+    page.locator('.ws-bulk').wait_for()
     assert pane.evaluate('(e)=>e.scrollTop')<5
-    assert page.locator('.ws-appearance').evaluate('(e)=>e.contains(document.activeElement)')
-    page.get_by_role('button',name='Cancel appearance').click()
+    assert page.locator('.ws-bulk').evaluate('(e)=>e.contains(document.activeElement)')
+    page.get_by_role('button',name='Cancel link import').click()
     pane.evaluate('(el)=>el.scrollTop=0')
     # Double-click now includes the first click, which folded this folder.
     # A retained active-tab peek may require one click to dismiss it before

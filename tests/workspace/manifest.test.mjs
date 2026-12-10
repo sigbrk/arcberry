@@ -44,3 +44,11 @@ test('range tab actions are assignable without overriding native keys',()=>{
     assert.ok(manifest.commands[name]?.description);assert.equal(manifest.commands[name].suggested_key,undefined);assert.deepEqual(fork.commands[name],manifest.commands[name])
   }
 })
+
+test('native add-on preferences page is packaged with its script and styles',()=>{
+  const options=manifest.options_ui
+  assert.equal(options.page,'workspace/settings.html');assert.equal(options.open_in_tab,false)
+  for(const name of ['settings.html','settings.mjs','settings.css'])assert.ok(existsSync(new URL('workspace/'+name,preview)),name)
+  const html=readFileSync(new URL(options.page,preview),'utf8')
+  assert.ok(html.includes('src="settings.mjs"')&&html.includes('href="settings.css"'))
+})

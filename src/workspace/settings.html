@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Arcbery settings</title>
+  <link rel="stylesheet" href="settings.css">
+</head>
+<body>
+<main>
+  <header class="page-header">
+    <div class="heading"><img src="../icon.svg" width="36" height="36" alt=""><div><h1>Arcbery settings</h1><p>Preferences for all workspaces in this Firefox profile.</p></div></div>
+    <span id="version" class="muted"></span>
+  </header>
+  <p id="notice" role="status" aria-live="polite">Loading settings…</p>
+  <p id="error" role="alert" hidden></p>
+  <button id="retry" type="button" hidden>Retry</button>
+  <fieldset id="controls" disabled>
+    <legend class="sr-only">Profile preferences</legend>
+    <section aria-labelledby="appearance-heading">
+      <h2 id="appearance-heading">Appearance</h2>
+      <div class="setting"><label for="fontSize">Font size</label><select id="fontSize"></select></div>
+      <div class="setting"><label for="rowHeight">Row height</label><select id="rowHeight"></select></div>
+      <div class="setting"><label for="rowSpacing">Row spacing</label><select id="rowSpacing"></select></div>
+      <div class="setting"><label for="indent">Indentation</label><select id="indent"></select></div>
+      <div class="setting"><label for="folderColor">Default folder color</label><select id="folderColor"></select></div>
+      <label class="setting"><span>Show tree lines</span><input type="checkbox" id="treeLines"></label>
+      <label class="setting"><span>Show workspace header</span><input type="checkbox" id="showHeader"></label>
+      <div class="actions"><button type="button" id="reset-appearance">Reset appearance defaults</button></div>
+    </section>
+    <section aria-labelledby="tabs-heading">
+      <h2 id="tabs-heading">Tab behavior</h2>
+      <div class="setting"><div><label for="closeTabPolicy">After closing a tab</label><p class="hint">Prefer the previous or next sibling, then its parent, before falling back to Firefox.</p></div><select id="closeTabPolicy"><option value="native">Firefox default</option><option value="siblings">Prefer tree siblings</option></select></div>
+    </section>
+    <section aria-labelledby="unloading-heading">
+      <h2 id="unloading-heading">Performance and unloading</h2>
+      <div class="setting"><div><label for="loadedBudget">Loaded-tab budget</label><p class="hint">Soft limit across all workspaces. Use 0 for unlimited.</p></div><input id="loadedBudget" type="number" min="0" max="500" step="1"></div>
+      <label class="setting"><span>Pause automatic unloading</span><input type="checkbox" id="automaticUnloadingPaused"></label>
+      <p class="hint">Individual workspace inactivity timers remain in their workspace menus.</p>
+    </section>
+    <section aria-labelledby="routing-heading">
+      <h2 id="routing-heading">Domain routing</h2>
+      <p class="hint">Send new tabs matching a domain to a destination workspace in the same container identity.</p>
+      <form id="route-form" class="route-form">
+        <label>Domain<input id="route-domain" required placeholder="example.com" autocomplete="off"></label>
+        <label>Destination workspace<select id="route-workspace" required></select></label>
+        <button type="submit" id="route-add">Add rule</button>
+      </form>
+      <div id="routes" class="record-list"></div>
+    </section>
+    <section aria-labelledby="backup-heading">
+      <h2 id="backup-heading">Backup and recovery</h2>
+      <label class="setting"><span>Enable automatic backups</span><input type="checkbox" id="autoBackupEnabled"></label>
+      <p id="backup-status" class="hint"></p>
+      <div class="actions"><button id="backup-now" type="button">Back up now</button><button id="export-backup" type="button">Export backup</button></div>
+      <p class="hint">Backups contain browsing URLs and titles, not cookies or passwords. Keep them private.</p>
+      <label for="backup-file">Import backup</label>
+      <input id="backup-file" type="file" accept=".json,application/json">
+      <p id="import-status" class="hint" aria-live="polite"></p>
+      <button id="import-backup" type="button" disabled>Import as new workspaces</button>
+      <div id="recovery" class="record-list"></div>
+    </section>
+    <section aria-labelledby="advanced-heading">
+      <h2 id="advanced-heading">Advanced</h2>
+      <label class="setting"><div><span>Pause automatic tab actions</span><p class="hint">Diagnostic safety mode: pauses automated routing, identity correction and unloading. Explicit actions remain available.</p></div><input id="navigationSafeMode" type="checkbox"></label>
+      <p class="hint">Configure shortcuts in Firefox’s Manage Extension Shortcuts page. Workspace-specific diagnostics remain in the sidebar.</p>
+    </section>
+  </fieldset>
+  <footer class="muted">Changes are saved immediately and apply to all workspaces.</footer>
+</main>
+<script type="module" src="settings.mjs"></script>
+</body>
+</html>
