@@ -37,3 +37,10 @@ test('selection-aware close command is assignable without overriding native Clos
   const name='workspace_close_selection',fork=JSON.parse(readFileSync(new URL('../../src/manifest.json',import.meta.url),'utf8'))
   assert.ok(manifest.commands[name]?.description);assert.equal(manifest.commands[name].suggested_key,undefined);assert.deepEqual(fork.commands[name],manifest.commands[name])
 })
+
+test('range tab actions are assignable without overriding native keys',()=>{
+  const fork=JSON.parse(readFileSync(new URL('../../src/manifest.json',import.meta.url),'utf8'))
+  for(const name of ['workspace_reload_selection','workspace_hard_reload_selection','workspace_mute_selection','workspace_protect_selection']){
+    assert.ok(manifest.commands[name]?.description);assert.equal(manifest.commands[name].suggested_key,undefined);assert.deepEqual(fork.commands[name],manifest.commands[name])
+  }
+})

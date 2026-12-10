@@ -48,11 +48,11 @@ Folders support nesting, per-folder colors, moving between workspaces, promotion
 Opening or closing a bookmark folder or live tab branch keeps the clicked row at its current position, subject to the available scroll range. Children expand below the parent without pulling the unchanged active tab back into view. Activating a different tab still scrolls it into view.
 
 - Ordinary tabs and live bookmarks can have nested live children. Use **New child tab** or drag rows to reparent/reorder. Dragging or manually transferring a live parent carries its descendants, even when folded. Separately saved bookmarks move only when selected or included in a selected folder. Automatic domain routing remains single-tab.
-- Closing a tab closes that tab, not its descendants. Surviving children attach to the nearest surviving parent. Use **Close tab branch** to close a whole subtree explicitly.
+- Closing a tab closes that tab, not its descendants. Surviving children attach to the nearest surviving parent. Use **Close tab branch** to close a whole subtree explicitly. In workspace options → **After closing a tab…**, choose **Prefer tree siblings** (profile-wide opt-in) to activate the nearest preceding sibling, then the next sibling, then the surviving parent. Live bookmarks in a visible non-root folder use bookmark order. Unrelated roots retain native Firefox behavior. Native successor links are refreshed after tree changes; very rapid native closures may still be subject to Firefox timing. **Firefox default** restores the original behavior.
 - Cmd-click (Ctrl-click elsewhere) selects individual rows. Shift-click selects a contiguous range in sidebar order, including offscreen virtualized rows. The active tab can anchor a first range. Right-click a selection for grouping, transfer and close/unload actions. Group into folder creates a child of the deepest common bookmark folder for the selected items. Temporary live children inherit the containing folder of their saved ancestor; selections spanning the bookmark root or ordinary tabs group at the root. An explicit drop destination takes precedence.
 - **Close selected tabs or unload selected folders** closes explicitly selected live tabs and discards eligible live descendants of selected folders. Unopened bookmarks are ignored and folder contents are not deleted. Protected explicit closures require confirmation. With no valid focused sidebar selection, the shortcut falls back to closing the current ordinary tab in the managed window. Modifier selection explicitly focuses the sidebar list and preserves that focus through redraws. For Cmd+W to dispatch Arcbery's batch close command, clear Firefox's native Close Tab binding in `about:keyboard` and assign Cmd+W to the extension command. The native shortcut does not know about Arcbery's independent selection; if remapping is unavailable, use another extension shortcut or the selection context menu.
 - Double-click a tab, bookmark or folder label to rename it; workspace header names use a single click. The editor starts with select-all, then permits ordinary caret placement and mouse text selection. Enter or blur saves; Escape cancels. Dragging rows is disabled while editing. Ordinary tab names are custom labels, independent of the website title.
-- The single-live-tab menu starts with Copy URL, Mute/Unmute tab, Move to workspace, Protect/Remove protection, and New child tab. Unopened bookmarks omit live-tab-only actions.
+- The single-live-tab menu includes Copy URL, Mute/Unmute, Move to workspace, Protect/Remove protection, New child tab, Reload and Hard reload. The multi-selection menu applies reload, hard reload, mute/unmute and protection to explicitly selected live tabs (not unopened bookmarks or folder descendants). Mixed mute/protection toggles enable the state on all selected tabs; when all have it enabled, the toggle disables it. The audio/protection and close controls on a selected live row also respect the range. Native browser commands cannot be intercepted universally; the four assignable Arcbery shortcuts use the same focused-sidebar selection rule as batch close and otherwise target the active tab.
 
 ## Keyboard shortcuts
 
@@ -66,6 +66,10 @@ Configure shortcuts in Firefox: `about:addons` → gear → **Manage Extension S
 | Undo last Arcbery action | Unassigned | Unassigned |
 | Redo last Arcbery action | Unassigned | Unassigned |
 | Close selected tabs or unload selected folders | Unassigned | Unassigned |
+| Reload selected tabs or current tab | Unassigned | Unassigned |
+| Hard reload selected tabs or current tab | Unassigned | Unassigned |
+| Mute or unmute selected tabs or current tab | Unassigned | Unassigned |
+| Toggle unloading protection for selected tabs or current tab | Unassigned | Unassigned |
 | New tab in current workspace identity | Unassigned | Unassigned |
 | Previous tab in Arcbery sidebar order | Control+K | Unassigned |
 | Next tab in Arcbery sidebar order | Control+J | Unassigned |
@@ -77,7 +81,7 @@ See the [README shortcut table](https://github.com/KRIEGER-04/arcberry#recommend
 
 Firefox's built-in shortcuts take precedence. On versions exposing `about:keyboard`, release the conflicting native binding first. Not all native bindings are configurable; choose an unused combination if Firefox refuses. The extension cannot directly focus the native address bar. Direct new-tab creation avoids the container replacement race that can disrupt rapid Cmd+T → Cmd+L; native macOS timing still needs verification.
 
-After upgrading, reload the extension and refresh the add-ons shortcut page if the list looks outdated.
+For macOS Cmd+R and Cmd+Shift+R, release the corresponding native reload bindings in about:keyboard before assigning Arcbery’s reload/hard reload commands. Likewise release the native mute shortcut if customizable, or choose an unused key. No new bindings are assigned automatically. After upgrading, reload the extension and refresh the add-ons shortcut page if the list looks outdated.
 
 ## Appearance and performance
 

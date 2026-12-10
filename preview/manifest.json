@@ -69,6 +69,18 @@
     "workspace_redo": {
       "description": "Redo last Arcbery action"
     },
+    "workspace_reload_selection": {
+      "description": "Reload selected tabs or current tab"
+    },
+    "workspace_hard_reload_selection": {
+      "description": "Hard reload selected tabs or current tab"
+    },
+    "workspace_mute_selection": {
+      "description": "Mute or unmute selected tabs or current tab"
+    },
+    "workspace_protect_selection": {
+      "description": "Toggle unloading protection for selected tabs or current tab"
+    },
     "workspace_close_selection": {
       "description": "Close selected tabs or unload selected folders"
     },

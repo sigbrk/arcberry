@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createWorkspaceController } from '../../src/workspace/controller.mjs'
-import { TAB_KEY, WINDOW_KEY, STORAGE_KEY, matchingTab, projectTabs, projectSidebarRows, bookmarkSaveMode, bookmarkSaveIntent, TREE_KEY } from '../../src/workspace/core.mjs'
+import { TAB_KEY, WINDOW_KEY, STORAGE_KEY, matchingTab, projectTabs, projectSidebarRows, bookmarkSaveMode, bookmarkSaveIntent, TREE_KEY, siblingCloseTargets } from '../../src/workspace/core.mjs'
 
 import { mockBrowser, clone } from './mock-browser.mjs'
 
@@ -2238,4 +2238,48 @@ test('URL-only workspace restoration corrects old snapshot container mismatches'
   const saved=(await f.state(id)).workspace.id;await f.cmd(id,'closeWorkspace');await f.settle()
   const w=f.addWindow();await f.settle();await f.cmd(w.id,'navigationSafeMode',{enabled:false});await f.cmd(w.id,'restore',{workspaceId:saved});await f.settle()
   const s=await f.state(w.id);assert.equal(s.workspace.id,saved);assert.equal(s.tabs.find(t=>t.url===old.url).cookieStoreId,cid);assert.equal(s.identityMismatchCount,0)
+})
+
+test('sibling close policy: previous sibling, next sibling, parent, excluding closing ranges and unrelated roots',()=>{
+  const tabs=[{id:1,index:0},{id:2,index:1,parentId:1},{id:3,index:2,parentId:1},{id:4,index:3,parentId:1},{id:5,index:4,parentId:2},{id:6,index:5},{id:7,index:6,parentId:1,pinned:true}]
+  assert.deepEqual([...siblingCloseTargets(tabs,null)],[[2,3],[3,2],[4,3],[5,2]])
+  assert.equal(siblingCloseTargets(tabs,null,{excluding:[2,3]}).get(3),4)
+  assert.equal(siblingCloseTargets(tabs,null,{excluding:[2,3,4]}).get(3),1)
+  const root={id:'root',children:[{id:'folder',children:[{id:'b',url:'https://b.example'},{id:'a',url:'https://a.example'}]}]}
+  assert.deepEqual([...siblingCloseTargets([{id:10,index:0,bookmarkId:'a'},{id:11,index:1,bookmarkId:'b'}],root)],[[11,10],[10,11]])
+})
+test('selected-tab shortcuts reload, hard reload and mute only explicit live tabs; stale selection never falls back',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0],cid=f.identity.cookieStoreId
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://b.example/',active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://c.example/',active:false})
+  await f.settle();const ws=(await f.state(id)).workspace
+  let target={workspaceId:ws.id,tabIds:[b.id,c.id]}
+  f.api.runtime.sendMessage=async m=>m.workspaceTabActionShortcut?target:undefined
+  await shortcutResult(f,'workspace_reload_selection',await f.api.tabs.get(a.id))
+  await shortcutResult(f,'workspace_hard_reload_selection',await f.api.tabs.get(a.id))
+  assert.deepEqual(f.tabs.get(b.id).reloads,[{bypassCache:false},{bypassCache:true}])
+  assert.deepEqual(f.tabs.get(c.id).reloads,f.tabs.get(b.id).reloads);assert.equal(f.tabs.get(a.id).reloads,undefined)
+  await shortcutResult(f,'workspace_mute_selection',await f.api.tabs.get(a.id))
+  assert.ok(f.tabs.get(b.id).mutedInfo.muted&&f.tabs.get(c.id).mutedInfo.muted)
+  await f.cmd(id,'undo');assert.ok(!f.tabs.get(b.id).mutedInfo.muted&&!f.tabs.get(c.id).mutedInfo.muted)
+  await f.cmd(id,'redo');assert.ok(f.tabs.get(b.id).mutedInfo.muted&&f.tabs.get(c.id).mutedInfo.muted)
+  await shortcutResult(f,'workspace_mute_selection',await f.api.tabs.get(a.id));assert.ok(!f.tabs.get(b.id).mutedInfo.muted&&!f.tabs.get(c.id).mutedInfo.muted)
+  await shortcutResult(f,'workspace_protect_selection',await f.api.tabs.get(a.id));assert.equal(f.tabs.get(b.id).autoDiscardable,false);assert.equal(f.tabs.get(c.id).autoDiscardable,false)
+  target=undefined;await shortcutResult(f,'workspace_reload_selection',await f.api.tabs.get(a.id));assert.deepEqual(f.tabs.get(a.id).reloads,[{bypassCache:false}])
+  await assert.rejects(f.cmd(id,'selectedTabAction',{workspaceId:ws.id,tabIds:[b.id,999999],action:'reload'}),/selection changed/)
+  assert.equal(f.tabs.get(b.id).reloads.length,2)
+  await f.settle()
+})
+test('opt-in native successor policy handles closing siblings, range exclusion and restores default behavior',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0],cid=f.identity.cookieStoreId
+  const make=(name,parent)=>f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://'+name+'.example/',openerTabId:parent?.id,active:false})
+  const b=await make('b',a),c=await make('c',a),d=await make('d',a),other=await make('other')
+  await f.settle();assert.equal((await f.state(id)).closeTabPolicy,'native')
+  await f.cmd(id,'closeTabPolicy',{policy:'siblings'});await f.settle()
+  assert.equal(f.tabs.get(c.id).successorTabId,b.id);assert.equal(f.tabs.get(b.id).successorTabId,c.id)
+  await f.api.tabs.update(c.id,{active:true});await f.api.tabs.remove(c.id);await f.settle();assert.ok(f.tabs.get(b.id).active)
+  await f.cmd(id,'closeTab',{tabId:b.id});await f.settle();assert.ok(f.tabs.get(d.id).active)
+  assert.equal(f.tabs.get(d.id).successorTabId,a.id)
+  await f.cmd(id,'closeTabPolicy',{policy:'native'});await f.settle();assert.equal(f.tabs.get(d.id).successorTabId,-1);assert.equal((await f.state(id)).closeTabPolicy,'native')
+  assert.ok(f.tabs.has(other.id))
 })

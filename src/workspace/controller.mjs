@@ -1,7 +1,7 @@
 import { backupPaths, dayNumber, weekNumber, writeBackup } from './auto-backup.mjs'
 import { BACKUP_FORMAT, portableTree, sealBackup, verifyBackup, verifyImportedTree } from './backup.mjs'
 import { DEFAULT_CONTAINER, WINDOW_KEY, TAB_KEY, TREE_KEY, STORAGE_KEY, isBlank, isManagedWindow,
-  flattenBookmarks, validBinding, collapsedClosures, matchingTab, canAutoReopen, untitledWorkspaceNumber, domainOf, markdownLinks, inSplitView, isManagementPage, matchesIdentity, faviconOrigin, normalizeAppearance, parseLinkImport, tabDescendants, bookmarkSaveMode, bookmarkSaveIntent, bookmarkAttachmentPath, bookmarkTarget, bookmarkUrlKind, titleLooksLikeAddress, canSaveBookmarkUrl, projectSidebarRows } from './core.mjs'
+  flattenBookmarks, validBinding, collapsedClosures, matchingTab, canAutoReopen, untitledWorkspaceNumber, domainOf, markdownLinks, inSplitView, isManagementPage, matchesIdentity, faviconOrigin, normalizeAppearance, parseLinkImport, tabDescendants, bookmarkSaveMode, bookmarkSaveIntent, bookmarkAttachmentPath, bookmarkTarget, bookmarkUrlKind, titleLooksLikeAddress, canSaveBookmarkUrl, projectSidebarRows, siblingCloseTargets } from './core.mjs'
 
 // One writer protects workspace mutations. Interactive commands take precedence
 // over view refreshes and maintenance; slow observation reads run outside it.
@@ -17,6 +17,46 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   // Track only new mismatched tabs, not every navigation of an existing page.
   const identityCandidates = new Map(), pendingIdentityChecks = new Set()
   const recent = new Map(), saveDiagnostics = new Map()
+  // Owned native successors are session-local, never portable backup data.
+  const closeSuccessors=new Map()
+  const closeTabPolicy=()=>registry.closeTabPolicy==='siblings'?'siblings':'native'
+  async function setCloseSuccessor(id,tab,target){
+    const owned=closeSuccessors.get(id)??new Map()
+    if(target==null&&!owned.has(tab.id))return
+    const current=tab.successorTabId??-1,prior=owned.get(tab.id)
+    if(target==null){
+      // Do not clear a successor subsequently assigned by another extension.
+      // Firefox may also have rewired an owned link when its target closed.
+      if(current===prior.target||!await api.tabs.get(prior.target).catch(()=>null)){
+        const original=prior.original<0?null:await api.tabs.get(prior.original).catch(()=>null)
+        const restore=original?.windowId===id&&original.id!==tab.id?original.id:-1
+        if(current!==restore)await api.tabs.update(tab.id,{successorTabId:restore})
+      }
+      owned.delete(tab.id)
+    }else{
+      if(current!==target)await api.tabs.update(tab.id,{successorTabId:target})
+      owned.set(tab.id,{target,original:prior?.original??(current===target?-1:current)})
+      closeSuccessors.set(id,owned)
+    }
+    if(!owned.size)closeSuccessors.delete(id)
+  }
+  async function syncCloseSuccessors(id,ws,tabs,excluding=[],onlyTabId=null){
+    if(closeTabPolicy()==='native'&&!closeSuccessors.has(id))return
+    const live=await api.tabs.query({windowId:id}),byId=new Map(live.map(t=>[t.id,t]))
+    const targets=closeTabPolicy()==='siblings'?siblingCloseTargets(tabs,(await treeFor(ws)).root,{shelfVisible:ws.bookmarksVisible,excluding}):new Map()
+    const owned=closeSuccessors.get(id)
+    if(owned)for(const tid of owned.keys())if(!byId.has(tid))owned.delete(tid)
+    for(const t of live){
+      if(onlyTabId!==null&&t.id!==onlyTabId)continue
+      const target=targets.get(t.id)
+      // A native event can remove or move a tab between observations.
+      if(target!=null&&!byId.has(target))continue
+      try{await setCloseSuccessor(id,t,target)}catch(err){
+        const still=await api.tabs.get(t.id).catch(()=>null),next=target==null?null:await api.tabs.get(target).catch(()=>null)
+        if(still?.windowId===id&&(target==null||next?.windowId===id))warn(err)
+      }
+    }
+  }
   // Debugging is explicitly enabled for one managed window, never persisted.
   // Only categorical fields are retained, not actual URLs, titles or error text.
   let navigationTrace = null, navigationListeners = []
@@ -372,6 +412,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     await persistIcons()
     if (committed || JSON.stringify(snapshot) !== JSON.stringify(ws.snapshot)) {ws.snapshot = snapshot; ws.updated = Date.now(); await save()}
     if (committed) notifyRegistry()
+    await syncCloseSuccessors(id,ws,all)
     return all
   }
   async function bindWindow(id, ws) {
@@ -1787,7 +1828,10 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     if(selected.length===tabs.length)placeholder=await createTab({windowId:id,cookieStoreId:ws.containerId,active:true,index:await firstOrdinaryIndex(id)})
     const records=[]
     try {
-      for(const tab of [...selected].reverse()){
+      const ordered=[...selected].reverse()
+      if(closeTabPolicy()==='siblings')ordered.sort((a,b)=>Number(a.active)-Number(b.active))
+      for(const tab of ordered){
+        if(tab.active&&!placeholder&&closeTabPolicy()==='siblings')await syncCloseSuccessors(id,ws,tabs,included,tab.id)
         const before=await api.sessions.getRecentlyClosed?.().catch(()=>[])??[]
         await api.tabs.remove(tab.id)
         if(await api.tabs.get(tab.id).catch(()=>null))throw Error('Firefox refused to close a tab.')
@@ -1846,6 +1890,16 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     if(e.edit==='autoBackupEnabled'){if((registry.autoBackup?.enabled!==false)!==e.after)throw Error('Backup setting changed.');registry.autoBackup={...registry.autoBackup,enabled:e.before};return}
     if(e.edit==='folderColor'){const colors=registry.folderColors??={};if(colors[e.folderId]!==e.after)throw Error('Folder color has changed.');if(e.before===undefined)delete colors[e.folderId];else colors[e.folderId]=e.before;return}
     if(e.edit==='archive'){const target=registry.workspaces[e.target];if(!target||target.status!==(e.after??'archived'))throw Error('Workspace has changed.');target.status=e.before;return}
+    if(e.edit==='tabProperties'){
+      const muted=e.property==='muted',read=t=>muted?!!t.mutedInfo?.muted:t.autoDiscardable===false,completed=[]
+      for(const change of e.after){
+        const t=await api.tabs.get(change.tabId).catch(()=>null)
+        if(!t||t.windowId!==id||read(t)!==change.value)throw Error('Selected tab state changed; undo/redo refused.')
+      }
+      try{for(const change of e.before){await api.tabs.update(change.tabId,{[e.property]:muted?change.value:!change.value});completed.push(change.tabId)}}
+      catch(err){for(const change of e.after.filter(x=>completed.includes(x.tabId)))await api.tabs.update(change.tabId,{[e.property]:muted?change.value:!change.value}).catch(warn);throw err}
+      return
+    }
     const t=await api.tabs.get(e.tabId).catch(()=>null)
     if(!t||t.windowId!==id)throw Error('Tab no longer belongs to this workspace.')
     if(e.edit==='title'){const current=await api.sessions.getTabValue(t.id,TITLE_KEY);if(current!==e.after)throw Error('Tab title has changed.');if(e.before)await setTabValue(t.id,TITLE_KEY,e.before);else await removeTabValue(t.id,TITLE_KEY);return}
@@ -1985,6 +2039,40 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     return {unloaded,alreadyUnloaded,remaining:Object.values(reasons).reduce((a,b)=>a+b,0),reasons}
   }
   // Explicit tab selections close only the requested tabs, promoting surviving children.
+  // Resolve only explicitly selected live tabs. Never expand folder selections
+  // or substitute the active tab for an explicit bookmark-only selection.
+  async function selectedTabAction(id,ws,arg){
+    if(arg.workspaceId!=null&&arg.workspaceId!==ws.id)throw Error('Workspace selection changed. Select items again.')
+    const all=await api.tabs.query({windowId:id}),byId=new Map(all.map(t=>[t.id,t]))
+    const requested=Array.isArray(arg.tabIds)?[...new Set(arg.tabIds)]:[arg.tabId??all.find(t=>t.active)?.id].filter(Number.isInteger)
+    if(requested.some(tid=>!byId.has(tid)))throw Error('Tab selection changed. Select items again.')
+    const targets=requested.map(tid=>byId.get(tid))
+    if(!targets.length)return {affected:0}
+    const action=arg.action
+    if(action==='reload'||action==='hardReload'){
+      const results=await Promise.allSettled(targets.map(t=>api.tabs.reload(t.id,{bypassCache:action==='hardReload'})))
+      const failed=results.filter(r=>r.status==='rejected').length
+      if(failed)throw Error(`Reloaded ${targets.length-failed} of ${targets.length} selected tabs; Firefox refused ${failed}.`)
+      return {affected:targets.length}
+    }
+    if(action!=='mute'&&action!=='protect')throw Error('Unknown selected-tab action.')
+    const property=action==='mute'?'muted':'autoDiscardable'
+    const read=t=>action==='mute'?!!t.mutedInfo?.muted:t.autoDiscardable===false
+    const value=typeof arg.value==='boolean'?arg.value:targets.some(t=>!read(t))
+    const changes=[]
+    try{
+      for(const t of targets){
+        const live=await api.tabs.get(t.id)
+        if(live.windowId!==id)throw Error('Tab selection changed. Select items again.')
+        const before=read(live);if(before===value)continue
+        await api.tabs.update(t.id,{[property]:action==='mute'?value:!value})
+        changes.push({tabId:t.id,before,after:value})
+      }
+    }finally{
+      if(changes.length)rememberEdit(ws,{edit:'tabProperties',property,before:changes.map(({tabId,before})=>({tabId,value:before})),after:changes.map(({tabId,after})=>({tabId,value:after}))})
+    }
+    return {affected:targets.length}
+  }
   // Folder selections are non-destructive: discard their live descendants,
   // excluding tabs already covered by the explicit close operation.
   async function closeSelection(id,ws,arg) {
@@ -2211,7 +2299,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const {snapshot,...workspace}=ws
     sidebarRows(id,ws,tabs,root)
     const iconRevision=`${ws.containerId}:${faviconRevision}`
-    return { workspace, peekFolders:[...windowPeeks(id,ws)], ...(knownTreeRevision===revision?{}:{root}), treeRevision:revision, tabs, identities, identityMismatchCount:tabs.filter(t=>!matchesIdentity(t,ws.containerId)).length, loadedBudget:loadedBudget(), automaticUnloadingPaused:!!registry.automaticUnloadingPaused, navigationSafeMode:safeMode(), navigationRecording:navigationTrace?.windowId===id, autoBackup:{enabled:true,...registry.autoBackup}, appearance:normalizeAppearance(registry.appearance), folderColors:Object.fromEntries(Object.entries(registry.folderColors??{}).filter(([id])=>nodes.has(id))), transactions:transactions.filter(t=>t.phase!=='committed').map(({id,kind,startedAt,phase,error,input,createdRoots,completedWorkspaces})=>({id,kind,startedAt,phase,error,hasInput:!!input,createdRoots,completedWorkspaces})), faviconRevision:iconRevision, ...(knownTreeRevision===revision&&knownFaviconRevision===iconRevision?{}:{favicons:bookmarkIcons(ws,nodes)}), undoAvailable: !!lastUndo(ws), redoAvailable: !!lastRedo(ws), domainRoutes: registry.domainRoutes ?? [],
+    return { workspace, peekFolders:[...windowPeeks(id,ws)], ...(knownTreeRevision===revision?{}:{root}), treeRevision:revision, tabs, identities, identityMismatchCount:tabs.filter(t=>!matchesIdentity(t,ws.containerId)).length, loadedBudget:loadedBudget(), automaticUnloadingPaused:!!registry.automaticUnloadingPaused, navigationSafeMode:safeMode(), navigationRecording:navigationTrace?.windowId===id, autoBackup:{enabled:true,...registry.autoBackup}, appearance:normalizeAppearance(registry.appearance), closeTabPolicy:closeTabPolicy(), folderColors:Object.fromEntries(Object.entries(registry.folderColors??{}).filter(([id])=>nodes.has(id))), transactions:transactions.filter(t=>t.phase!=='committed').map(({id,kind,startedAt,phase,error,input,createdRoots,completedWorkspaces})=>({id,kind,startedAt,phase,error,hasInput:!!input,createdRoots,completedWorkspaces})), faviconRevision:iconRevision, ...(knownTreeRevision===revision&&knownFaviconRevision===iconRevision?{}:{favicons:bookmarkIcons(ws,nodes)}), undoAvailable: !!lastUndo(ws), redoAvailable: !!lastRedo(ws), domainRoutes: registry.domainRoutes ?? [],
       workspaces: Object.values(registry.workspaces).filter(w => w.id !== ws.id).map(w => ({
         id: w.id, name: w.name, status: [...windows.values()].includes(w.id) ? 'open' : (w.status === 'archived' ? 'archived' : 'closed'), containerId: w.containerId, updated: w.updated })) }
   }
@@ -2248,12 +2336,26 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       case 'appearance': {const before=registry.appearance,after=normalizeAppearance(arg);registry.appearance=after;rememberEdit(ws,{edit:'registrySetting',key:'appearance',before,after});await save();notifyRegistry();return true}
       case 'folderColor': {const node=(await treeFor(ws)).nodes.get(arg.folderId);if(!node||node.url||node.type==='separator')throw Error('Choose a workspace folder.');const colors=registry.folderColors??={},before=colors[node.id];if(arg.color==='default')delete colors[node.id];else{if(!/^#[0-9a-f]{6}$/i.test(arg.color??''))throw Error('Invalid folder color.');colors[node.id]=arg.color}rememberEdit(ws,{edit:'folderColor',folderId:node.id,before,after:colors[node.id]});await save();notifyRegistry();return true}
       case 'unloadFolder': return unloadFolder(id,ws,arg.folderId)
+      case 'closeTabPolicy': {
+        if(!['native','siblings'].includes(arg.policy))throw Error('Invalid tab close behavior.')
+        registry.closeTabPolicy=arg.policy;await save()
+        for(const wid of windows.keys()){
+          const workspace=current(wid);if(!workspace)continue
+          if(closeTabPolicy()==='native')await syncCloseSuccessors(wid,workspace,[])
+          else await syncCloseSuccessors(wid,workspace,await tabsFor(wid,workspace))
+        }
+        notifyRegistry();return true
+      }
+      case 'selectedTabAction': {const result=await selectedTabAction(id,ws,arg);await save();notify(id);return result}
       case 'closeSelection': return closeSelection(id,ws,arg)
       // With no explicit sidebar selection, retain native single-tab closure,
       // rather than closing a whole tree or using an old sidebar selection.
       case 'closeCurrentTab': {
         const tab=arg.tabId!=null?await tabInWindow(arg.tabId):(await api.tabs.query({windowId:id})).find(t=>t.active)
-        if(tab&&!tab.pinned)await api.tabs.remove(tab.id)
+        if(tab&&!tab.pinned){
+          if(closeTabPolicy()==='siblings')await syncCloseSuccessors(id,ws,await tabsFor(id,ws),[tab.id],tab.id)
+          await api.tabs.remove(tab.id)
+        }
         return true
       }
       case 'saveBranch': return transaction('save branch',async()=>{await saveBranch(id,ws,arg);await save();await capture(id);notify(id);return true},null,[ws.id])
@@ -2554,7 +2656,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     })
     api.windows.onFocusChanged.addListener(id => { if (windows.has(id)) lastFocused = id })
     api.windows.onRemoved.addListener(id => { void enqueue(async () => {
-      const ws = current(id); if(navigationTrace?.windowId===id){stopNavigationListeners();navigationTrace=null} windows.delete(id); treeOverrides.delete(id); tabRevisions.delete(id); recent.delete(id); saveDiagnostics.delete(id); sidebarPeeks.delete(id)
+      closeSuccessors.delete(id);const ws = current(id); if(navigationTrace?.windowId===id){stopNavigationListeners();navigationTrace=null} windows.delete(id); treeOverrides.delete(id); tabRevisions.delete(id); recent.delete(id); saveDiagnostics.delete(id); sidebarPeeks.delete(id)
       for(const [tid,candidate] of identityCandidates)if(candidate.windowId===id){identityCandidates.delete(tid);pendingIdentityChecks.delete(tid)}
       if (ws) {
         ws.status = [...windows.values()].includes(ws.id) ? 'open' : 'closed'
@@ -2606,7 +2708,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     api.tabs.onDetached.addListener((tabId, info) => { identityCandidates.delete(tabId); tabsChanged(info.oldWindowId); void refresh(info.oldWindowId).catch(warn) })
     let bookmarkNotifyTimer
     for (const event of [api.bookmarks.onCreated, api.bookmarks.onRemoved, api.bookmarks.onMoved, api.bookmarks.onChanged]) {
-      event.addListener(() => {trees.clear();clearTimeout(bookmarkNotifyTimer);bookmarkNotifyTimer=setTimeout(()=>{for(const id of windows.keys())notify(id)},80)})
+      event.addListener(() => {trees.clear();clearTimeout(bookmarkNotifyTimer);bookmarkNotifyTimer=setTimeout(()=>{for(const id of windows.keys()){notify(id);if(closeTabPolicy()==='siblings')void refresh(id).catch(warn)}},80)})
     }
     if(api.alarms && api.tabs.discard) {
       api.alarms.onAlarm.addListener(alarm=>{if(alarm.name==='arcbery-idle-unload')void enqueue(()=>unloadIdle(Date.now(),true),MAINTENANCE).catch(warn)})
@@ -2637,12 +2739,13 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       }).catch(warn)})
     }
     api.commands.onCommand.addListener((name, tab) => {
-      if (!['workspace_toggle_bookmarks','workspace_save_active_tab','workspace_close_selection','workspace_undo','workspace_redo','workspace_new_tab','workspace_mru','workspace_previous_visible_tab','workspace_next_visible_tab'].includes(name)) return
+      if (!['workspace_toggle_bookmarks','workspace_save_active_tab','workspace_close_selection','workspace_undo','workspace_redo','workspace_new_tab','workspace_mru','workspace_previous_visible_tab','workspace_next_visible_tab','workspace_reload_selection','workspace_hard_reload_selection','workspace_mute_selection','workspace_protect_selection'].includes(name)) return
       if (tab?.incognito) return
       // Ask the existing sidebar for its selection without changing focus.
       // Only a focused sidebar can claim the shortcut. A webpage-focused
       // shortcut must continue to operate on Firefox's active tab.
-      const selectionMessage = name==='workspace_save_active_tab'?'workspaceBookmarkShortcut':name==='workspace_close_selection'?'workspaceCloseShortcut':null
+      const tabAction=({workspace_reload_selection:'reload',workspace_hard_reload_selection:'hardReload',workspace_mute_selection:'mute',workspace_protect_selection:'protect'})[name]
+      const selectionMessage = tabAction?'workspaceTabActionShortcut':name==='workspace_save_active_tab'?'workspaceBookmarkShortcut':name==='workspace_close_selection'?'workspaceCloseShortcut':null
       const selection = selectionMessage && Number.isInteger(tab?.windowId)
         ? api.runtime.sendMessage({[selectionMessage]:true,windowId:tab.windowId}).catch(()=>undefined)
         : null
@@ -2658,6 +2761,11 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         try {
           const target=await (selection ?? (selectionMessage?api.runtime.sendMessage({[selectionMessage]:true,windowId:win.id}).catch(()=>undefined):undefined))
           if(target?.ignore)return
+          if(tabAction){
+            await command(win.id,'selectedTabAction',{...(target?.workspaceId?target:{tabId:tab?.id}),action:tabAction})
+            void api.runtime.sendMessage({workspaceCommandResult:true,windowId:win.id,error:''}).catch(()=>{})
+            return
+          }
           if(name==='workspace_close_selection'){
             const result=target?.workspaceId?await command(win.id,'closeSelection',target):await command(win.id,'closeCurrentTab',{tabId:tab?.id})
             void api.runtime.sendMessage({workspaceCommandResult:true,windowId:win.id,error:'',...(target?.workspaceId?{closeResult:result,selectionKey:target.selectionKey,workspaceId:target.workspaceId}:{})}).catch(()=>{})

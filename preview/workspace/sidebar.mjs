@@ -88,7 +88,7 @@ function init() {
       if (!classicMode) { shell.hidden = false; document.body.classList.add('workspace-mode') }
       // Do not destroy controls on irrelevant session writes.
       const { snapshot, updated, ...workspace } = next.workspace
-      const key = JSON.stringify([workspace, next.tabs, next.treeRevision??next.root, next.identities, next.workspaces.map(({updated,...w})=>w), next.undoAvailable, next.redoAvailable, next.domainRoutes, next.loadedBudget, next.automaticUnloadingPaused, next.navigationSafeMode, next.navigationRecording, next.autoBackup, next.appearance, next.folderColors, next.peekFolders, next.transactions, next.faviconRevision, error, status])
+      const key = JSON.stringify([workspace, next.tabs, next.treeRevision??next.root, next.identities, next.workspaces.map(({updated,...w})=>w), next.undoAvailable, next.redoAvailable, next.domainRoutes, next.loadedBudget, next.automaticUnloadingPaused, next.navigationSafeMode, next.navigationRecording, next.autoBackup, next.appearance, next.closeTabPolicy, next.folderColors, next.peekFolders, next.transactions, next.faviconRevision, error, status])
       // A read begun after activation completed can retire a stale reveal
       // (for example if the target closed or the user switched tabs again).
       if(completedReveal&&mismatchReveal===completedReveal&&(next.workspace.id!==completedReveal.workspaceId||!next.tabs.some(t=>t.id===completedReveal.tabId&&t.active)))mismatchReveal=null
@@ -334,11 +334,29 @@ function init() {
       ...(index>=0&&index<siblings.length-1?[['Move down',()=>run('moveBookmark',{bookmarkId:b.id,parentId:parent.id,index:index+1})]]:[])]
   }
   function offerTransfer(arg) { pendingTransfer = arg; render() }
+  function tabActionMenu(args) {
+    const tabs=state.tabs.filter(t=>args.tabIds.includes(t.id))
+    if(!tabs.length)return []
+    const suffix=tabs.length===1?'tab':`${tabs.length} tabs`,allMuted=tabs.every(t=>t.muted),allProtected=tabs.every(t=>t.protected)
+    const act=(action,value)=>run('selectedTabAction',{workspaceId:state.workspace.id,tabIds:args.tabIds,action,value})
+    return [[`Reload ${suffix}`,()=>act('reload')],[`Hard reload ${suffix}`,()=>act('hardReload')],
+      [`${allMuted?'Unmute':'Mute'} ${suffix}`,()=>act('mute',!allMuted)],
+      [allProtected?`Remove protection from ${suffix}`:`Protect ${suffix} from unloading`,()=>act('protect',!allProtected)]]
+  }
+  function actOnTab(tab,action) {
+    if(selected.size>1&&selected.has(tabKey(tab.id)))return run('selectedTabAction',{workspaceId:state.workspace.id,tabIds:selectionArgs().tabIds,action})
+    if(action==='mute')return run('muteTab',{tabId:tab.id})
+    if(action==='protect')return run('protectTab',{tabId:tab.id,protected:!tab.protected})
+  }
+  function closeTabRow(tab) {
+    if(selected.size>1&&selected.has(tabKey(tab.id)))return closeSelectedItems()
+    return run('closeTab',{tabId:tab.id})
+  }
   function selectionMenu({includeTransfer=true}={}) {
     const n=selected.size,args=selectionArgs(),{mode,hasNew,extend}=bookmarkSaveMode(state.tabs,state.root,args)
     const label=extend?'Save child tabs':hasNew?`Save to bookmarks${n>1?` (${n} items)`:''}${mode==='group'?'…':''}`:'Group into folder…'
     return [...(mode==='none'?[]:[[label,()=>groupSelected(args)]]),
-      ...(includeTransfer?[['Move to workspace…', () => offerTransfer(args)]]:[]), ['Copy links as Markdown',()=>copyMarkdown(args)],
+      ...(n>1?tabActionMenu(args):[]), ...(includeTransfer?[['Move to workspace…', () => offerTransfer(args)]]:[]), ['Copy links as Markdown',()=>copyMarkdown(args)],
       ...(n>1?[[args.bookmarkIds.length?'Close selected tabs / unload folders':`Close ${n} tabs`,closeSelectedItems]]:[])]
   }
   function tabContext(e, tab) {
@@ -350,6 +368,7 @@ function init() {
         ['Move to workspace…',()=>offerTransfer(args)],
         [tab.protected?'Remove tab protection':'Protect tab from unloading',()=>run('protectTab',{tabId:tab.id,protected:!tab.protected})],
         ['New child tab',()=>run('newTab',{parentId:tab.id})],
+        ...tabActionMenu(args).slice(0,2),
         ...selectionMenu({includeTransfer:false}))
       if(tab.bookmarkId){const b=flattenBookmarks(state.root).get(tab.bookmarkId);if(b)items.push(...bookmarkActions(b));}else items.push(['Rename…',()=>editTab(tab)]);
       if(tab.bookmarkId)items.push(['Reset to original bookmark URL',()=>run('resetBookmark',{tabId:tab.id})],['Remove bookmark (keep tab)',()=>run('removeLiveBookmark',{tabId:tab.id})],['Detach live tab from bookmark',()=>run('detach',{tabId:tab.id})])
@@ -406,7 +425,7 @@ function init() {
     row.dataset.tabId = String(tab.id)
     registerItem(row,tabKey(tab.id))
     row.addEventListener('contextmenu', e => tabContext(e,tab))
-    row.addEventListener('auxclick', e=>{if(e.button===1){e.preventDefault();run('closeTab',{tabId:tab.id})}})
+    row.addEventListener('auxclick', e=>{if(e.button===1){e.preventDefault();closeTabRow(tab)}})
   }
   let dropIndicator=null, dropHighlight=null
   function startDrag(e, item) {
@@ -536,6 +555,7 @@ function init() {
         [state.navigationRecording?'Stop navigation recording':'Start navigation recording…',()=>state.navigationRecording?run('navigationTraceStop'):startNavigationDiagnostics()],
         [state.navigationSafeMode?'Resume automatic tab actions':'Pause automatic tab actions',()=>run('navigationSafeMode',{enabled:!state.navigationSafeMode})]])],
       ['Appearance…',()=>{appearanceOpen=true;appearanceDraft=normalizeAppearance(state.appearance);appearanceDraft.folderColor=displayFolderColor(appearanceDraft.folderColor);render()}],
+      ['After closing a tab…',()=>footerSubmenu([['native','Firefox default'],['siblings','Prefer tree siblings']].map(([policy,label])=>[`${(state.closeTabPolicy??'native')===policy?'✓ ':''}${label}`,()=>run('closeTabPolicy',{policy})]))],
       ['Backup / import…',()=>{backupOpen=!backupOpen;render()}],
       ['Loaded-tab budget…',()=>footerSubmenu([0,30,50,100,150,200,300,500].map(cap=>[`${(state.loadedBudget??150)===cap?'✓ ':''}${cap?`${cap} loaded tabs`:'Unlimited'}`,()=>run('loadedBudget',{cap})]))],
       [state.automaticUnloadingPaused?'Resume automatic unloading':'Pause automatic unloading',()=>run('pauseAutomaticUnloading',{paused:!state.automaticUnloadingPaused})],
@@ -794,12 +814,12 @@ function init() {
     const appendTabStatus = (row,t) => {
       if(!t)return
       {
-        const lock=btn('',t.protected?'Remove tab protection':'Protect tab from unloading',e=>{e.stopPropagation();run('protectTab',{tabId:t.id,protected:!t.protected})},`ws-protection${t.protected?' ws-protected':''}`)
+        const lock=btn('',t.protected?'Remove tab protection':'Protect tab from unloading',e=>{e.stopPropagation();actOnTab(t,'protect')},`ws-protection${t.protected?' ws-protected':''}`)
         lock.setAttribute('aria-pressed',String(!!t.protected))
         const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('fill','none');svg.setAttribute('stroke','currentColor');svg.setAttribute('stroke-width','1.9');svg.setAttribute('stroke-linecap','round');svg.setAttribute('stroke-linejoin','round');svg.setAttribute('aria-hidden','true')
         const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',t.protected?'M7 10V7a5 5 0 0 1 10 0v3 M5 10h14v11H5z M12 14v3':'M7 10V7a5 5 0 0 1 10-1 M5 10h14v11H5z M12 14v3');svg.append(path);lock.append(svg);row.append(lock)
       }
-      if(t.audible||t.muted){const audio=btn('',t.muted?'Unmute tab':'Mute playing tab',e=>{e.stopPropagation();run('muteTab',{tabId:t.id})},'ws-audio');const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('fill','none');svg.setAttribute('stroke','currentColor');svg.setAttribute('stroke-width','1.8');const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',t.muted?'M3 9h4l5-4v14l-5-4H3z M16 9l5 6m0-6-5 6':'M3 9h4l5-4v14l-5-4H3z M16 9a5 5 0 0 1 0 6m3-9a9 9 0 0 1 0 12');svg.append(path);audio.append(svg);row.append(audio)}
+      if(t.audible||t.muted){const audio=btn('',t.muted?'Unmute tab':'Mute playing tab',e=>{e.stopPropagation();actOnTab(t,'mute')},'ws-audio');const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('fill','none');svg.setAttribute('stroke','currentColor');svg.setAttribute('stroke-width','1.8');const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',t.muted?'M3 9h4l5-4v14l-5-4H3z M16 9l5 6m0-6-5 6':'M3 9h4l5-4v14l-5-4H3z M16 9a5 5 0 0 1 0 6m3-9a9 9 0 0 1 0 12');svg.append(path);audio.append(svg);row.append(audio)}
       else if(t.loading){const mark=h('span','ws-loading','');mark.title='Loading';row.append(mark)}
     }
     const makeTabRow = (t, path, children, peek = false, inBookmarks = false) => {
@@ -816,7 +836,7 @@ function init() {
       const main = titleClick(btn(t.title || t.url || 'New tab', t.url || 'New tab', ()=>{}, 'ws-main'),e=>selectTab(e,t,()=>run('activate',{tabId:t.id,...(t.bookmarkId?{bookmarkId:t.bookmarkId}:{})})),()=>editTab(t,row),t.bookmarkId?bookmarkKey(t.bookmarkId):tabKey(t.id))
       if (t.active) main.setAttribute('aria-current','page')
       main.draggable = true; row.append(main); markIdentity(row, t); appendTabStatus(row,t)
-      row.append(btn('×', 'Close tab', e=>{e.stopPropagation();run('closeTab',{tabId:t.id})}, 'ws-tab-close'))
+      row.append(btn('×', 'Close tab', e=>{e.stopPropagation();closeTabRow(t)}, 'ws-tab-close'))
       return row
     }
     function toggleFolder(b){
@@ -882,7 +902,7 @@ function init() {
         const main = titleClick(btn(b.title || b.url,b.url,()=>{},'ws-main'),e=>t?selectTab(e,t,()=>run('activate',{tabId:t.id,bookmarkId:b.id})):selectItem(e,bookmarkKey(b.id),()=>run('openBookmark',{bookmarkId:b.id})),()=>editBookmark(b,'title',row),bookmarkKey(b.id))
         if (t?.active) main.setAttribute('aria-current','page')
         row.append(main); markIdentity(row, t); appendTabStatus(row,t)
-        if(t) row.append(btn('×', 'Close live bookmark tab', e=>{e.stopPropagation();run('closeTab',{tabId:t.id})}, 'ws-tab-close'))
+        if(t) row.append(btn('×', 'Close live bookmark tab', e=>{e.stopPropagation();closeTabRow(t)}, 'ws-tab-close'))
         else {row.addEventListener('contextmenu',e=>bookmarkContext(e,b,folderForm));row.append(btn('×','Remove bookmark',e=>{e.stopPropagation();run('removeBookmark',{workspaceId:state.workspace.id,bookmarkId:b.id})},'ws-tab-close'))}
         main.draggable = true
       }
@@ -1003,6 +1023,13 @@ function init() {
   shell.addEventListener('keydown',e=>{if(e.key==='Escape'&&!editing){if(launcher){e.preventDefault();launcher=false;deleteTarget=null;pendingMerge=null;render()}else clearSelection()}e.stopPropagation()})
   browser.runtime.onMessage.addListener(m=>{
     if(m?.windowId!==win.id)return
+    if(m.workspaceTabActionShortcut){
+      if(!state||classicMode||shell.hidden||!document.hasFocus())return
+      if(editing||document.activeElement?.closest('input,textarea,select,[contenteditable=true]'))return Promise.resolve({ignore:true})
+      if(!selected.size||selected.size===1&&followActiveAnchor&&[...selected][0].startsWith('t:'))return
+      const {tabIds}=selectionArgs()
+      return Promise.resolve(tabIds.length?{workspaceId:state.workspace.id,tabIds}:{ignore:true})
+    }
     if(m.workspaceCloseShortcut){
       if(!state||classicMode||shell.hidden||!document.hasFocus())return
       if(editing||document.activeElement?.closest('input,textarea,select,[contenteditable=true]'))return Promise.resolve({ignore:true})

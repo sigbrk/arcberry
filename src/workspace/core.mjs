@@ -147,6 +147,35 @@ export function projectSidebarRows(tabs, root, { shelfVisible=true, expanded=[],
   return {projection,active,nodeIndex,expandedSet,tabById,bookmarkParents,activeFolderIds,activeTabAncestors,visibleBookmark,bookmarkRows,tabRows,tabOrder}
 }
 
+// Tree-aware native close succession. Prefer preceding siblings, then following
+// siblings, then the nearest surviving live parent. Attached bookmarks follow
+// their containing folder's order, not unrelated native tab-strip positions.
+export function siblingCloseTargets(tabs,root,{shelfVisible=true,excluding=[]}={}) {
+  const excluded=new Set(excluding),byId=new Map(tabs.map(t=>[t.id,t])),parents=new Map(),positions=new Map()
+  for(const node of flattenBookmarks(root).values())for(const [i,child] of (node.children??[]).entries()){parents.set(child.id,node.id);positions.set(child.id,i)}
+  const groups=new Map(),keys=new Map(),eligible=t=>!t.pinned&&!inSplitView(t)
+  for(const t of tabs){
+    if(!eligible(t))continue
+    const folder=shelfVisible&&t.bookmarkId?parents.get(t.bookmarkId):null
+    const key=folder&&folder!==root?.id?'b:'+folder:!folder&&byId.has(t.parentId)?'t:'+t.parentId:null
+    if(!key)continue
+    keys.set(t.id,key);const list=groups.get(key)??[];list.push(t);groups.set(key,list)
+  }
+  for(const [key,list] of groups)list.sort((a,b)=>key.startsWith('b:')?(positions.get(a.bookmarkId)??0)-(positions.get(b.bookmarkId)??0):a.index-b.index)
+  const result=new Map()
+  for(const [key,list] of groups){
+    let previous=null;const following=new Array(list.length);let next=null
+    for(let i=list.length-1;i>=0;i--){following[i]=next;if(!excluded.has(list[i].id))next=list[i].id}
+    for(let i=0;i<list.length;i++){
+      const t=list[i],parent=byId.get(t.parentId)
+      const target=previous??following[i]??(key.startsWith('t:')&&parent&&eligible(parent)&&!excluded.has(parent.id)?parent.id:null)
+      if(target!=null&&target!==t.id)result.set(t.id,target)
+      if(!excluded.has(t.id))previous=t.id
+    }
+  }
+  return result
+}
+
 // Firefox 149+ exposes splitViewId, -1 when there is no split.
 export const inSplitView = tab => Number.isInteger(tab.splitViewId) && tab.splitViewId >= 0
 export function domainOf(url) {
