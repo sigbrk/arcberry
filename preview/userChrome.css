@@ -12,3 +12,11 @@
 }
 
 /* Arcbery v0.8 retains Firefox's native sidebar title and close button. */
+
+/* Optional: if hiding Firefox's native sidebar header leaves square corners,
+ * uncomment this rule. The host browser needs the native panel's rounding.
+#sidebar-box[sidebarcommand$="-sidebar-action"] #sidebar {
+  border-start-start-radius: var(--sidebar-box-start-start-radius, var(--border-radius-medium, 8px)) !important;
+  border-start-end-radius: var(--sidebar-box-start-end-radius, var(--border-radius-medium, 8px)) !important;
+}
+ */

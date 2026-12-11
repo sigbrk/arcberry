@@ -42,6 +42,23 @@ Arcbery now has an optional fixed workspace header of its own. If you want to re
 
 This affects other sidebars too and may hide native close controls. Keep Arcbery's toolbar toggle or a working shortcut. If a collapsed native icon rail remains, disable native vertical tabs first; styling the host rail directly may break other Firefox sidebar controls.
 
+## Rounded corners when hiding the native header
+
+If Arcbery's top corners appear square and cover the rounded Firefox panel border, the extension's own radius may already be correct. Firefox draws a separate native browser surface (`#sidebar`) inside the outer panel (`#sidebar-box`). Hiding the header with CSS can leave that surface without the matching native corner radii.
+
+Append this optional rule **after** any existing sidebar styles in your profile's `chrome/userChrome.css`, then restart Firefox:
+
+```css
+#sidebar-box[sidebarcommand$="-sidebar-action"] #sidebar {
+  border-start-start-radius: var(--sidebar-box-start-start-radius, var(--border-radius-medium, 8px)) !important;
+  border-start-end-radius: var(--sidebar-box-start-end-radius, var(--border-radius-medium, 8px)) !important;
+}
+```
+
+This targets WebExtension sidebars, not the content area, and uses Firefox's own start-corner radius variables where available. To limit it to one extension, replace the suffix selector with that extension's exact `sidebarcommand` value from the Browser Toolbox. If your existing custom CSS removes rounding from the outer `#sidebar-box`, restore its native radius first. Temporarily showing the native sidebar header is another useful diagnostic.
+
+Firefox's [sidebar stylesheet](https://github.com/mozilla-firefox/firefox/blob/main/browser/themes/shared/sidebar.css) applies matching radii to the native browser for certain headerless panels. A WebExtension cannot apply that chrome-side rule itself. This workaround is source-informed but not verified in a running Firefox profile; remove it if it causes problems.
+
 ## Troubleshooting and reversal
 
 Arcbery paints its own startup background immediately. A remaining flash may be from Firefox's outer sidebar host; the exact host selectors/theme colors depend on the browser version. There is no universal verified host fix here.
