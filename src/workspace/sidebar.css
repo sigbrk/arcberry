@@ -1,8 +1,15 @@
 #workspace-shell[hidden], #workspace-return[hidden] { display: none !important; }
+/* Let the browser's native border show through the four rounded corners.
+ * Scope this to workspace mode so classic Sidebery retains its own canvas. */
+:root { --ws-panel-radius: 8px; }
+:root:has(> body.workspace-mode), body.workspace-mode {
+  background: transparent !important;
+}
 body.workspace-mode #root_container { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
 #workspace-shell {
   position: absolute; inset: 0; box-sizing: border-box; display: flex; flex-direction: column;
   gap: 5px; padding: 10px 8px 8px; overflow: hidden; font: 13px/1.35 system-ui,sans-serif;
+  border-radius: var(--ws-panel-radius, 8px);
   color: light-dark(#272b32,#e3e6ec); background: light-dark(#f3f4f6,#202226); color-scheme: light dark;
   --ws-hover: light-dark(#e6e8ed,#31343b); --ws-active: light-dark(#dce5f6,#3b465a);
   --ws-muted: light-dark(#636a75,#a9afb9); --ws-border: light-dark(#d9dce2,#41454e);

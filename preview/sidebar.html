@@ -1,5 +1,12 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>Arcbery</title><style>
-/* Paint the extension canvas before workspace modules or state are loaded.
- * Match the shell background in both color schemes. */
-:root { color-scheme: light dark; background-color: light-dark(#f3f4f6, #202226); }
+/* Paint the same rounded surface before workspace modules or state load.
+ * Keep the document canvas transparent so Firefox's border remains visible.
+ * A root/body background would propagate to the square viewport instead. */
+:root { color-scheme: light dark; background: transparent; }
+body { margin: 0; background: transparent; }
+body:has(> #workspace-shell[hidden])::before {
+  content: ""; position: fixed; inset: 0; pointer-events: none;
+  border-radius: var(--ws-panel-radius, 8px);
+  background: light-dark(#f3f4f6, #202226);
+}
 </style><link rel="stylesheet" href="workspace/sidebar.css"></head><body><div id="workspace-shell" hidden></div><script type="module" src="workspace/sidebar.mjs"></script></body></html>

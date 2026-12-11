@@ -89,10 +89,27 @@ with sync_playwright() as p:
     page.set_default_timeout(5000)
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
+    # Verify startup and live surfaces using the actual standalone HTML.
+    startup=page.context.new_page()
+    startup.set_viewport_size({'width':360,'height':780})
+    preview_html=(root/'preview/sidebar.html').read_text()
+    startup.set_content(preview_html.replace('<link rel="stylesheet" href="workspace/sidebar.css">','<style>'+(source/'sidebar.css').read_text()+'</style>').replace('<script type="module" src="workspace/sidebar.mjs"></script>',''))
+    for scheme in ('dark','light'):
+        startup.emulate_media(color_scheme=scheme)
+        assert startup.evaluate("getComputedStyle(document.documentElement).backgroundColor")=='rgba(0, 0, 0, 0)'
+        assert startup.evaluate("getComputedStyle(document.body).backgroundColor")=='rgba(0, 0, 0, 0)'
+        assert startup.evaluate("getComputedStyle(document.body,'::before').borderRadius")=='8px'
+        assert startup.evaluate("getComputedStyle(document.body,'::before').backgroundColor")==('rgb(32, 34, 38)' if scheme=='dark' else 'rgb(243, 244, 246)')
+    startup.close()
     page.set_content('<style>'+(source/'sidebar.css').read_text()+'</style><div id="workspace-shell" hidden></div>')
     page.evaluate('''()=>{const storage=new Map();Object.defineProperty(window,'sessionStorage',{value:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)}})}''')
     page.evaluate('async()=>{\n'+core+'\n'+mock+'\n'+sidebar+'\n}')
     page.locator('.ws-identity').wait_for()
+    assert page.locator('#workspace-shell').evaluate("e=>getComputedStyle(e).borderRadius")=='8px'
+    assert page.locator('#workspace-shell').evaluate("e=>getComputedStyle(e).overflow")=='hidden'
+    assert page.evaluate("getComputedStyle(document.documentElement).backgroundColor")=='rgba(0, 0, 0, 0)'
+    assert page.evaluate("getComputedStyle(document.body).backgroundColor")=='rgba(0, 0, 0, 0)'
+    print('PASS: rounded startup and live sidebar, transparent native panel corners')
     assert page.locator('.ws-header,.ws-title,.ws-search,.ws-section-head,.ws-row-action').count() == 0
     assert page.locator('.ws-workspace-header .ws-workspace-name').inner_text()=='Project'
     assert page.locator('.ws-workspace-header .ws-identity').count()==1
