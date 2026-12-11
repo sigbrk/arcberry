@@ -172,6 +172,35 @@ with sync_playwright() as p:
     page.wait_for_function("!!document.querySelector('[data-tab-id=\"7\"]')&&!document.querySelector('.ws-page-unloaded .ws-favicon:not([hidden])')")
     page.emulate_media(color_scheme=original_scheme)
     print('PASS: consistent unloaded favicon and fallback styling, no redundant live dots')
+    # Default-following and fixed bookmark titles share the same label path.
+    page.evaluate("""()=>{harness.state.bookmarkPageTitles={'b2':'Renamed conversation'};
+      harness.state.tabs.find(t=>t.id===3).title='Renamed conversation';
+      harness.state.tabs.find(t=>t.id===7).title='Underlying title changed';
+      harness.emit()}""")
+    page.wait_for_function("""document.querySelector('[data-tab-id="3"] .ws-main')?.textContent==='Renamed conversation'""")
+    assert page.locator('[data-tab-id="7"] .ws-main').inner_text()=='Root live bookmark'
+    page.evaluate("""()=>{harness.state.bookmarkPageTitles={'b2':'Second conversation title'};harness.emit()}""")
+    page.wait_for_function("""document.querySelector('[data-tab-id="3"] .ws-main')?.textContent==='Second conversation title'""")
+    # Shift-click closes just the clicked subtree, even if there is a range.
+    page.locator('.ws-content').focus()
+    page.keyboard.press('Escape')
+    for tid in (1,3):
+        page.locator(f'[data-tab-id="{tid}"] .ws-main').click(modifiers=['Meta'])
+    assert page.locator('[data-tab-id="1"].ws-selected').count()==1
+    assert page.locator('[data-tab-id="3"].ws-selected').count()==1
+    page.evaluate("harness.state.tabs.find(t=>t.id===4).protected=true;harness.emit()")
+    page.locator('[data-tab-id="4"] .ws-protection.ws-protected').wait_for()
+    for tid in (1,3):
+        row=page.locator(f'[data-tab-id="{tid}"]')
+        row.scroll_into_view_if_needed();row.hover()
+        if tid==3: page.once('dialog',lambda dialog: dialog.accept())
+        row.locator('.ws-tab-close').click(modifiers=['Shift'])
+        page.wait_for_function("tid=>harness.calls.some(c=>c.workspaceAction==='closeTab'&&c.arg.tabId===tid&&c.arg.includeDescendants===true&&(tid!==3||c.arg.confirmed===true))",arg=tid)
+    assert not page.evaluate("harness.calls.some(c=>c.workspaceAction==='closeSelection')")
+    page.locator('.ws-content').focus();page.keyboard.press('Escape')
+    page.evaluate("""fixture=>{Object.assign(harness.state,fixture);delete harness.state.bookmarkPageTitles;harness.calls.length=0;harness.emit()}""",fixture)
+    page.wait_for_function("""document.querySelector('[data-tab-id="3"] .ws-main')?.textContent==='Docs'""")
+    print('PASS: live title updates, fixed bookmark labels, and Shift-click branch closure')
     def check_native_editor_selection(editor):
         # Real pointer events, not programmatic selectionRange changes.
         value = editor.input_value()

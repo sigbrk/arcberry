@@ -138,7 +138,7 @@ function init() {
       if (!classicMode) { shell.hidden = false; document.body.classList.add('workspace-mode') }
       // Do not destroy controls on irrelevant session writes.
       const { snapshot, updated, ...workspace } = next.workspace
-      const key = JSON.stringify([workspace, next.tabs, next.treeRevision??next.root, next.identities, next.workspaces.map(({updated,...w})=>w), next.undoAvailable, next.redoAvailable, next.domainRoutes, next.navigationSafeMode, next.navigationRecording, next.appearance, next.folderColors, next.peekFolders, next.transactions, next.faviconRevision, error, status])
+      const key = JSON.stringify([workspace, next.tabs, next.treeRevision??next.root, next.identities, next.workspaces.map(({updated,...w})=>w), next.undoAvailable, next.redoAvailable, next.domainRoutes, next.navigationSafeMode, next.navigationRecording, next.appearance, next.bookmarkPageTitles, next.folderColors, next.peekFolders, next.transactions, next.faviconRevision, error, status])
       // A read begun after activation completed can retire a stale reveal
       // (for example if the target closed or the user switched tabs again).
       if(completedReveal&&mismatchReveal===completedReveal&&(next.workspace.id!==completedReveal.workspaceId||!next.tabs.some(t=>t.id===completedReveal.tabId&&t.active)))mismatchReveal=null
@@ -332,9 +332,10 @@ function init() {
     const finish=async save=>{if(finished)return;finished=true;editing=false;if(wasDraggable)row.draggable=true;const val=input.value.trim();if(save&&val!==value)await commit(val);lastKey='';schedule()}
     input.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();void finish(true)}else if(e.key==='Escape'){e.preventDefault();void finish(false)}e.stopPropagation()});input.addEventListener('blur',()=>void finish(true))
   }
+  const bookmarkTitle=b=>state.bookmarkPageTitles?.[b.id]??b.title
   function editBookmark(b,key,row) {
     row??=[...shell.querySelectorAll('[data-bookmark-id]')].find(r=>r.dataset.bookmarkId===b.id)
-    inlineEdit(row,b[key],key==='title'?'Rename bookmark':'Edit bookmark URL',val=>val&&run('editBookmark',{bookmarkId:b.id,[key]:val}))
+    inlineEdit(row,key==='title'?bookmarkTitle(b):b[key],key==='title'?'Rename bookmark':'Edit bookmark URL',val=>val&&run('editBookmark',{bookmarkId:b.id,[key]:val}))
   }
   function editTab(t,row) {
     row??=[...shell.querySelectorAll('[data-tab-id]')].find(r=>Number(r.dataset.tabId)===t.id)
@@ -364,7 +365,9 @@ function init() {
   }
   function bookmarkActions(b) {
     const nodes=flattenBookmarks(state.root),parent=nodes.get(b.parentId)??[...nodes.values()].find(n=>n.children?.some(c=>c.id===b.id)),siblings=parent?.children??[],index=siblings.findIndex(n=>n.id===b.id)
-    return [['Rename…',()=>editBookmark(b,'title')],...(b.url?[['Edit saved URL…',()=>editBookmark(b,'url')]]:[]),
+    return [['Rename…',()=>editBookmark(b,'title')],...(b.url?[
+      Object.hasOwn(state.bookmarkPageTitles??{},b.id)?['Keep current title',()=>run('editBookmark',{bookmarkId:b.id,title:bookmarkTitle(b)})]:['Follow page title',()=>run('editBookmark',{bookmarkId:b.id,followTitle:true})],
+      ['Edit saved URL…',()=>editBookmark(b,'url')]]:[]),
       ...(index>0?[['Move up',()=>run('moveBookmark',{bookmarkId:b.id,parentId:parent.id,index:index-1})]]:[]),
       ...(index>=0&&index<siblings.length-1?[['Move down',()=>run('moveBookmark',{bookmarkId:b.id,parentId:parent.id,index:index+1})]]:[])]
   }
@@ -383,7 +386,8 @@ function init() {
     if(action==='mute')return run('muteTab',{tabId:tab.id})
     if(action==='protect')return run('protectTab',{tabId:tab.id,protected:!tab.protected})
   }
-  function closeTabRow(tab) {
+  function closeTabRow(tab,event=null) {
+    if(event?.shiftKey)return run('closeTab',{tabId:tab.id,includeDescendants:true})
     if(selected.size>1&&selected.has(tabKey(tab.id)))return closeSelectedItems()
     return run('closeTab',{tabId:tab.id})
   }
@@ -827,10 +831,11 @@ function init() {
         const slot=row.querySelector('.ws-page-icon')
         if(slot){const mark=h('span','ws-temporary-status');mark.title='Unsaved child tab';mark.setAttribute('aria-label',mark.title);slot.append(mark)}
       }
-      const main = titleClick(btn(t.title || t.url || 'New tab', t.url || 'New tab', ()=>{}, 'ws-main'),e=>selectTab(e,t,()=>run('activate',{tabId:t.id,...(t.bookmarkId?{bookmarkId:t.bookmarkId}:{})})),()=>editTab(t,row),t.bookmarkId?bookmarkKey(t.bookmarkId):tabKey(t.id))
+      const saved=t.bookmarkId&&nodeIndex.get(t.bookmarkId),label=saved?bookmarkTitle(saved):t.title
+      const main = titleClick(btn(label || t.url || 'New tab', t.url || 'New tab', ()=>{}, 'ws-main'),e=>selectTab(e,t,()=>run('activate',{tabId:t.id,...(t.bookmarkId?{bookmarkId:t.bookmarkId}:{})})),()=>saved?editBookmark(saved,'title',row):editTab(t,row),t.bookmarkId?bookmarkKey(t.bookmarkId):tabKey(t.id))
       if (t.active) main.setAttribute('aria-current','page')
       main.draggable = true; row.append(main); markIdentity(row, t); appendTabStatus(row,t)
-      row.append(btn('×', 'Close tab', e=>{e.stopPropagation();closeTabRow(t)}, 'ws-tab-close'))
+      const close=btn('×', 'Close tab', e=>{e.stopPropagation();closeTabRow(t,e)}, 'ws-tab-close');close.title='Close tab · Shift-click to close branch';row.append(close)
       return row
     }
     function toggleFolder(b){
@@ -893,10 +898,10 @@ function init() {
         row.append(tabControl(t, children, {favIconUrl: state.favicons?.[faviconOrigin(b.url)]}))
         // Live rows activate the existing tab ID. Only unopened bookmarks use
         // the open-bookmark command (which may need to navigate a new tab).
-        const main = titleClick(btn(b.title || b.url,b.url,()=>{},'ws-main'),e=>t?selectTab(e,t,()=>run('activate',{tabId:t.id,bookmarkId:b.id})):selectItem(e,bookmarkKey(b.id),()=>run('openBookmark',{bookmarkId:b.id})),()=>editBookmark(b,'title',row),bookmarkKey(b.id))
+        const main = titleClick(btn(bookmarkTitle(b) || b.url,b.url,()=>{},'ws-main'),e=>t?selectTab(e,t,()=>run('activate',{tabId:t.id,bookmarkId:b.id})):selectItem(e,bookmarkKey(b.id),()=>run('openBookmark',{bookmarkId:b.id})),()=>editBookmark(b,'title',row),bookmarkKey(b.id))
         if (t?.active) main.setAttribute('aria-current','page')
         row.append(main); markIdentity(row, t); appendTabStatus(row,t)
-        if(t) row.append(btn('×', 'Close live bookmark tab', e=>{e.stopPropagation();closeTabRow(t)}, 'ws-tab-close'))
+        if(t){const close=btn('×', 'Close live bookmark tab', e=>{e.stopPropagation();closeTabRow(t,e)}, 'ws-tab-close');close.title='Close tab · Shift-click to close branch';row.append(close)}
         else {row.addEventListener('contextmenu',e=>bookmarkContext(e,b,folderForm));row.append(btn('×','Remove bookmark',e=>{e.stopPropagation();run('removeBookmark',{workspaceId:state.workspace.id,bookmarkId:b.id})},'ws-tab-close'))}
         main.draggable = true
       }

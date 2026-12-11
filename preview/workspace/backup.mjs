@@ -37,6 +37,7 @@ export function validateBackup(input) {
     // Detect cycles in linear time, and reject dangling parents before writes.
     const done=new Set();for(const t of w.tabs){let x=t;const path=new Set();while(x&&!done.has(x.id)){check(!path.has(x.id),'cyclic tab tree');path.add(x.id);check(x.parentId==null||tabs.has(x.parentId),'missing tab parent');x=byTab.get(x.parentId)}for(const id of path)done.add(id)}
     check(w.folderColors===undefined||object(w.folderColors)&&Object.entries(w.folderColors).every(([id,color])=>folderIds.has(id)&&/^#[0-9a-f]{6}$/i.test(color)),'invalid folder color')
+    check(w.bookmarkPageTitles===undefined||object(w.bookmarkPageTitles)&&Object.entries(w.bookmarkPageTitles).every(([id,title])=>leafIds.has(id)&&text(title)&&title.trim()),'invalid page-following bookmark titles')
     check(w.expanded===undefined||Array.isArray(w.expanded)&&w.expanded.every(x=>folderIds.has(x)),'invalid expanded folder')
   }
   check(b.routes===undefined||Array.isArray(b.routes)&&b.routes.length<=10000&&b.routes.every(r=>object(r)&&text(r.domain,253)&&/^[a-z0-9.-]+$/i.test(r.domain)&&wsIds.has(r.workspaceId)&&ids.has(r.containerId)),'invalid routing rules')

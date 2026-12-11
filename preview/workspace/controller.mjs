@@ -475,11 +475,15 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       // not when the displayed parent is a temporary surviving ancestor.
       if(!navigationOnly&&directParentId!==null&&preferred!==directParentId&&ref.sameRef){const value={parentId:directParentId,folded:!!(override?.folded??data?.folded)};await setTabValue(t.id,TREE_KEY,value);overrides.delete(t.id)}
       if(!navigationOnly&&JSON.stringify(next)!==JSON.stringify(identity))await setTabValue(t.id,TREE_ID_KEY,next).catch(warn)
-      return {id:t.id,treeKey:next.key,index:t.index,url:t.url??'',title:customTitle||t.title||'',...(customTitle?{customTitle}:{}),active:!!t.active,pinned:!!t.pinned,
+      const bookmarkId=validBinding(ws,t,binding,nodes)
+      // Explicit Follow page title can opt in even after a tab was renamed
+      // before pinning. Its ordinary-tab custom name remains available if unpinned.
+      const follows=bookmarkId&&autoTitleRecord(nodes.get(bookmarkId))
+      return {id:t.id,treeKey:next.key,index:t.index,url:t.url??'',title:(follows?t.title:customTitle||t.title)||'',...(customTitle?{customTitle}:{}),active:!!t.active,pinned:!!t.pinned,
         discarded:!!t.discarded,splitViewId:t.splitViewId,favIconUrl:navigationOnly?undefined:getIcon(t),cookieStoreId:t.cookieStoreId,
         protected:t.autoDiscardable===false,audible:!!t.audible,muted:!!t.mutedInfo?.muted,loading:t.status==='loading',
         parentId,folded:!!(override?.folded??data?.folded),...(t.pendingUrl?{pendingUrl:t.pendingUrl}:{}),
-        bookmarkId:validBinding(ws,t,binding,nodes)}
+        bookmarkId}
     }))
     // Firefox's duplicate-tab/session restore can copy session values. Retain one attachment;
     // the other tabs stay visible as ordinary tabs instead of being silently closed.
@@ -493,6 +497,51 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     }
     return result
   }
+  // Only positively identified default titles follow the page. Legacy
+  // bookmarks have no title-provenance flag and remain fixed until opted in.
+  // The native saved title and URL are never rewritten by automatic updates.
+  function autoTitleRecord(node){
+    const record=registry.autoBookmarkTitles?.[node?.id]
+    return node?.url&&record?.baseTitle===node.title&&record?.baseUrl===node.url&&typeof record.title==='string'?record:null
+  }
+  function setAutoTitle(node,title=node.title){
+    (registry.autoBookmarkTitles??={})[node.id]={baseTitle:node.title,baseUrl:node.url,title:typeof title==='string'&&title.trim()&&title.length<=16384?title:node.url}
+  }
+  function restoreAutoTitle(id,record){
+    if(record)(registry.autoBookmarkTitles??={})[id]=structuredClone(record)
+    else if(registry.autoBookmarkTitles)delete registry.autoBookmarkTitles[id]
+  }
+  function sameTitleUrl(a,b){
+    if(a===b)return true
+    try{return new URL(a).href===new URL(b).href}catch{return false}
+  }
+  function pageTitleFor(node,tab){
+    // A bookmark is a saved resource, not an alias for every unrelated page
+    // visited in the same native tab. Never persist a transient loading title.
+    if(!tab||tab.discarded||tab.loading||!sameTitleUrl(tab.url,node.url)||
+      tab.pendingUrl&&!sameTitleUrl(tab.pendingUrl,node.url))return null
+    const title=typeof tab.title==='string'?tab.title.trim():''
+    return title&&title.length<=16384&&!titleLooksLikeAddress(title)?title:null
+  }
+  function bookmarkPageTitles(nodes,tabs=[]){
+    const result=Object.create(null),records=registry.autoBookmarkTitles
+    if(!records)return result
+    const attached=new Map(tabs.filter(t=>t.bookmarkId).map(t=>[t.bookmarkId,t]))
+    const ids=Object.keys(records),candidates=ids.length<nodes.size?ids:nodes.keys()
+    for(const id of candidates){
+      const n=nodes.get(id),record=autoTitleRecord(n)
+      if(record)result[id]=pageTitleFor(n,attached.get(id))??record.title
+    }
+    return result
+  }
+  function reconcilePageTitles(nodes,tabs){
+    let changed=false
+    for(const [id,title] of Object.entries(bookmarkPageTitles(nodes,tabs))){
+      const record=registry.autoBookmarkTitles[id]
+      if(record.title!==title){record.title=title;changed=true}
+    }
+    return changed
+  }
   async function capture(id,prepared=null,{successors=true}={}) {
     const ws = current(id)
     if (!ws || !await getWindow(id)) return
@@ -504,11 +553,12 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const tabs = all.filter(t => t.url !== setupUrl || !isEmptyTab(t))
     ws.emptyOnClose = all.every(isEmptyTab)
     const snapshot = tabs.map(({ favIconUrl, audible, loading, ...t }) => t)
+    const titlesChanged=registry.autoBookmarkTitles&&reconcilePageTitles((trees.get(ws.id)??await treeFor(ws)).nodes,tabs)
     // A picker window is not a new numbered workspace until it is kept.
     const committed = ws.pendingUntitledName && (hasWorkspaceContent(all) || (await treeFor(ws)).root.children?.length)
       ? await commitProvisionalName(ws) : false
     await persistIcons()
-    if (committed || JSON.stringify(snapshot) !== JSON.stringify(ws.snapshot)) {ws.snapshot = snapshot; ws.updated = Date.now(); await save()}
+    if (committed || titlesChanged || JSON.stringify(snapshot) !== JSON.stringify(ws.snapshot)) {ws.snapshot = snapshot; ws.updated = Date.now(); await save()}
     if (committed) notifyRegistry()
     if(successors)await syncCloseSuccessors(id,ws,all)
     return all
@@ -1070,6 +1120,10 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         }
       }
     } catch(err) {diagnostics.failureStage=diagnostics.stage;diagnostics.stage='rolled-back';await rollbackChanges(undo);throw err}
+    // Register only bookmarks actually created by this successful save.
+    // A reused bookmark can have a deliberately chosen title; leave it fixed.
+    const newPages=new Map(added.filter(n=>n.url).map(n=>[n.id,n]))
+    for(const t of selected){const n=newPages.get(bindings.get(t.id));if(n&&!t.customTitle)setAutoTitle(n)}
     diagnostics.stage='complete';diagnostics.saved=bindings.size;diagnostics.nativeFolders=branchFolders.size
     ws.bookmarksVisible=true;ws.fresh=false
     ws.expanded=[...new Set([...ws.expanded,dest.id,parent.id,...expandedFolders,...added.filter(n=>!n.url).map(n=>n.id)])]
@@ -1311,12 +1365,21 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     trees.delete(ws.id)
     const {nodes}=await treeFor(ws),n=nodes.get(arg.bookmarkId)
     if(!n||n.id===ws.folderId||n.type==='separator')throw Error('Choose a workspace bookmark or folder.')
-    const change={},previous={}
+    const change={},previous={},beforeAuto=autoTitleRecord(n)
     if(typeof arg.title==='string') {if(!arg.title.trim())throw Error('Title is required.');change.title=arg.title.trim();previous.title=n.title}
     if(arg.url!==undefined) {if(!n.url||!canSaveBookmarkUrl(arg.url))throw Error('Enter an HTTP or HTTPS URL.');change.url=arg.url;previous.url=n.url}
-    if(!Object.keys(change).length)return
-    const updated=await api.bookmarks.update(n.id,change);for(const k of Object.keys(change))if(updated?.[k]!==undefined)change[k]=updated[k];trees.delete(ws.id)
-    pushUndo({kind:'bookmarkEdit',source:ws.id,bookmarkId:n.id,previous,change})
+    if(arg.followTitle===true&&(!n.url||Object.keys(change).length))throw Error('Choose a page bookmark to follow its page title.')
+    if(!Object.keys(change).length&&arg.followTitle!==true)return
+    if(arg.followTitle===true&&beforeAuto)return
+    if(Object.keys(change).length){
+      const updated=await api.bookmarks.update(n.id,change)
+      for(const k of Object.keys(change))if(updated?.[k]!==undefined)change[k]=updated[k]
+      restoreAutoTitle(n.id,null)
+    }else setAutoTitle(n)
+    const afterAuto=autoTitleRecord({...n,...change})
+    trees.delete(ws.id)
+    pushUndo({kind:'bookmarkEdit',source:ws.id,bookmarkId:n.id,previous,change,
+      previousAutoTitle:beforeAuto?structuredClone(beforeAuto):null,nextAutoTitle:afterAuto?structuredClone(afterAuto):null})
   }
   async function moveBookmark(ws,arg) {
     trees.delete(ws.id)
@@ -1339,7 +1402,11 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     if(entry.kind==='bookmarkEdit') {
       const n=nodes.get(entry.bookmarkId)
       if(!n||Object.entries(entry.change).some(([key,value])=>n[key]!==value))throw Error('Bookmark changed since editing; undo refused.')
-      await api.bookmarks.update(n.id,entry.previous)
+      if(Object.hasOwn(entry,'nextAutoTitle')&&!!autoTitleRecord(n)!==!!entry.nextAutoTitle)throw Error('Bookmark title mode changed; undo refused.')
+      const restored={...n,...entry.previous}
+      if(entry.previousAutoTitle&&(restored.title!==entry.previousAutoTitle.baseTitle||restored.url!==entry.previousAutoTitle.baseUrl))throw Error('Saved bookmark changed; undo refused.')
+      if(Object.keys(entry.previous).length)await api.bookmarks.update(n.id,entry.previous)
+      if(Object.hasOwn(entry,'previousAutoTitle'))restoreAutoTitle(n.id,entry.previousAutoTitle)
     } else if(entry.kind==='bookmarkMove') {
       const n=nodes.get(entry.bookmarkId),p=nodes.get(entry.previous.parentId)
       if(!n||n.parentId!==entry.afterParent||(Number.isInteger(entry.afterIndex)&&n.index!==entry.afterIndex)||!p||p.url||flattenBookmarks(n).has(p.id))throw Error('Bookmark location changed; undo refused.')
@@ -1824,8 +1891,11 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       await api.bookmarks.move(node.id,{parentId,...(Number.isInteger(index)?{index}:{})})
       if((await api.bookmarks.get(node.id))[0]?.parentId!==parentId)throw Error('Firefox did not move a workspace bookmark.')
     }
+    const newAutomaticTitles=new Map()
     const branchPlan={children,visited,existing:t=>sourceNodes.get(t.bookmarkId),keepLocation:()=>true,
-      create:createBookmark,move:moveBookmarkNative,bind:async(t,b)=>bindings.set(t.id,b.id)}
+      create:createBookmark,move:moveBookmarkNative,bind:async(t,b)=>{
+        bindings.set(t.id,b.id);if(!sourceNodes.has(b.id)&&!t.customTitle)newAutomaticTitles.set(b.id,b)
+      }}
     const saveTabTree=(t,parentId)=>writeNativeTabBranch(t,parentId,branchPlan)
     let placeholder=null,replacementRoot=null,committed=false,retainedPages=0
     const originalsById=new Map(original.map(t=>[t.id,t]))
@@ -1901,6 +1971,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       if(retainedPages)dest.restoreNotice=`${retainedPages} restricted browser page(s) could not reopen. Their existing bookmarks were preserved.`
       trees.delete(source.id);trees.delete(dest.id)
       if(destId!==null){const all=await tabsFor(destId,dest),byTab=new Map(all.map(t=>[t.id,t]));if([...mapped].some(([old,tid])=>byTab.get(tid)?.bookmarkId!==bindings.get(old)))throw Error('Destination bookmark attachments could not be verified.');dest.snapshot=all.map(({favIconUrl,audible,loading,...t})=>t)}
+      for(const n of newAutomaticTitles.values())setAutoTitle(n)
       await save();committed=true
       // No destructive step before verified, persisted destination. After
       // commit retain destination even if closing the old window fails.
@@ -1913,7 +1984,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       if(destId!==null){await capture(destId);await api.windows.update(destId,{focused:true}).catch(warn);lastFocused=destId}
       return {folderId:sourceRoot.id,bookmarks:actual.size,transferredTabs:mapped.size,retainedPages}
     }catch(err){
-      if(!committed){Object.assign(source,beforeSource);Object.assign(dest,beforeDest);if(!('nativeSessionId'in beforeSource))delete source.nativeSessionId;if(!('nativeSessionId'in beforeDest))delete dest.nativeSessionId;await rollbackChanges(undo);await save().catch(warn)}
+      if(!committed){for(const id of newAutomaticTitles.keys())restoreAutoTitle(id,null);Object.assign(source,beforeSource);Object.assign(dest,beforeDest);if(!('nativeSessionId'in beforeSource))delete source.nativeSessionId;if(!('nativeSessionId'in beforeDest))delete dest.nativeSessionId;await rollbackChanges(undo);await save().catch(warn)}
       notifyRegistry();throw err
     }
   }
@@ -1934,6 +2005,9 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     if(!requested.size||[...requested].some(tid=>!tabs.some(t=>t.id===tid)))throw Error('Select tabs in this workspace.')
     const included=includeDescendants?tabDescendants(tabs,requested):requested,selected=tabs.filter(t=>included.has(t.id))
     if(!confirmed&&selected.some(t=>t.protected))throw Error('Confirm closure of protected tabs first.')
+    // Preserve titles observed during the close preflight, even if the last
+    // background title refresh has not yet completed.
+    if(registry.autoBookmarkTitles)reconcilePageTitles((trees.get(ws.id)??await treeFor(ws)).nodes,selected)
     // Keep the workspace available for undo even when the whole branch is
     // the last thing open. Native Cmd+W / window close remain untouched.
     let placeholder
@@ -2063,7 +2137,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   async function redoEntry(id,ws,e){
     if(e.kind==='bookmarkGroup')return redoBookmarkGroup(ws,e)
     if(e.kind==='bookmarkEdit'||e.kind==='bookmarkMove'){
-      const inverse=e.kind==='bookmarkEdit'?{...e,previous:e.change,change:e.previous}:{...e,previous:{parentId:e.afterParent,index:e.afterIndex},afterParent:e.previous.parentId,afterIndex:e.previous.index}
+      const inverse=e.kind==='bookmarkEdit'?{...e,previous:e.change,change:e.previous,...(Object.hasOwn(e,'previousAutoTitle')?{previousAutoTitle:e.nextAutoTitle,nextAutoTitle:e.previousAutoTitle}:{})}:{...e,previous:{parentId:e.afterParent,index:e.afterIndex},afterParent:e.previous.parentId,afterIndex:e.previous.index}
       await undoBookmarkChange(ws,inverse);pushUndo(e);return
     }
     if(e.kind==='deleteFolder'||e.kind==='deleteBookmark'){
@@ -2272,7 +2346,8 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         if(cid!==DEFAULT_CONTAINER&&!identities.some(i=>i.id===cid))identities.push({id:cid,name:'Missing identity '+cid,color:'blue',icon:'fingerprint'})
       }
       const ids=new Set(tabs.map(t=>t.id));for(const t of tabs)if(!ids.has(t.parentId))t.parentId=null
-      workspaces.push({id:ws.id,name:ws.name,containerId:ws.containerId,status:ws.status,bookmarksVisible:!!ws.bookmarksVisible,expanded:(ws.expanded??[]).filter(bid=>nodes.get(bid)&&!nodes.get(bid).url&&nodes.get(bid).type!=='separator'),unloadMinutes:ws.unloadMinutes??0,folderColors:Object.fromEntries(Object.entries(registry.folderColors??{}).filter(([id])=>nodes.get(id)&&!nodes.get(id).url&&nodes.get(id).type!=='separator')),tabs,root:portableTree(root)})
+      const pageTitles=bookmarkPageTitles(nodes)
+      workspaces.push({id:ws.id,name:ws.name,containerId:ws.containerId,status:ws.status,...(Object.keys(pageTitles).length?{bookmarkPageTitles:pageTitles}:{}),bookmarksVisible:!!ws.bookmarksVisible,expanded:(ws.expanded??[]).filter(bid=>nodes.get(bid)&&!nodes.get(bid).url&&nodes.get(bid).type!=='separator'),unloadMinutes:ws.unloadMinutes??0,folderColors:Object.fromEntries(Object.entries(registry.folderColors??{}).filter(([id])=>nodes.get(id)&&!nodes.get(id).url&&nodes.get(id).type!=='separator')),tabs,root:portableTree(root)})
     }
     const trash=registry.deletedFoldersId&&await getNode(registry.deletedFoldersId)
     return {text:await sealBackup({format:BACKUP_FORMAT,version:1,createdAt:new Date().toISOString(),identities,workspaces,routes:(registry.domainRoutes??[]).filter(r=>!scope||scope.includes(r.workspaceId)),...(!scope&&trash?{trash:portableTree((await api.bookmarks.getSubTree(trash.id))[0])}:{})})}
@@ -2340,7 +2415,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const used=new Set(backup.workspaces.flatMap(w=>[w.containerId,...w.tabs.map(t=>t.cookieStoreId)]))
     const previousRoutes=registry.domainRoutes??[]
     const previousTrash=registry.deletedFoldersId
-    const createdIdentities=[];const previousFolderColors={...registry.folderColors}
+    const createdIdentities=[];const previousFolderColors={...registry.folderColors},previousAutoTitles={...registry.autoBookmarkTitles}
     const colors=new Set(['blue','turquoise','green','yellow','orange','red','pink','purple','toolbar']), icons=new Set(['fingerprint','briefcase','dollar','cart','circle','gift','vacation','food','fruit','pet','tree','chill','fence'])
     const copyChildren=async (node,parent,map)=>{
       for(const child of node.children??[]) {
@@ -2359,7 +2434,10 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         const id=uuid(),folder=await createNativeBookmark({parentId:rootId,title:name});createdRoots.push(folder.id)
         if(record){record.createdRoots=[...createdRoots];await persistTransactions()}
         const map=new Map([[w.root.id,folder.id]]);await copyChildren(w.root,folder.id,map)
-        verifyImportedTree(w.root,(await api.bookmarks.getSubTree(folder.id))[0],map,true,`workspace ${createdIds.length+1}, root`)
+        const importedRoot=(await api.bookmarks.getSubTree(folder.id))[0]
+        verifyImportedTree(w.root,importedRoot,map,true,`workspace ${createdIds.length+1}, root`)
+        const importedNodes=flattenBookmarks(importedRoot)
+        for(const [oldId,title] of Object.entries(w.bookmarkPageTitles??{})){const n=importedNodes.get(map.get(oldId));if(n?.url)setAutoTitle(n,title)}
         const ws={id,name,containerId:idMap.get(w.containerId),folderId:folder.id,status:w.status==='archived'?'archived':'closed',fresh:false,bookmarksVisible:!!w.bookmarksVisible,expanded:(w.expanded??[]).map(x=>map.get(x)).filter(Boolean),unloadMinutes:[0,15,30,60,120].includes(w.unloadMinutes)?w.unloadMinutes:0,snapshot:w.tabs.map(t=>({id:t.id,index:Number.isInteger(t.index)?t.index:0,title:t.title??'',...(typeof t.customTitle==='string'&&t.customTitle?{customTitle:t.customTitle}:{}),url:t.url,active:!!t.active,pinned:!!t.pinned,protected:!!t.protected,muted:!!t.muted,discarded:!!t.discarded,folded:!!t.folded,parentId:Number.isInteger(t.parentId)?t.parentId:null,cookieStoreId:idMap.get(t.cookieStoreId??w.containerId),bookmarkId:map.get(t.bookmarkId)??null})),updated:Date.now()}
         registry.workspaces[id]=ws;createdIds.push(id);workspaceMap.set(w.id,id)
         for(const [oldId,color] of Object.entries(w.folderColors??{})){if(map.has(oldId))(registry.folderColors??={})[map.get(oldId)]=color}
@@ -2380,7 +2458,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       await save();notifyRegistry();return {count:createdIds.length}
     } catch(err) {
       for(const id of createdIds)forgetWorkspace(registry.workspaces[id])
-      registry.domainRoutes=previousRoutes;registry.folderColors=previousFolderColors
+      registry.domainRoutes=previousRoutes;registry.folderColors=previousFolderColors;registry.autoBookmarkTitles=previousAutoTitles
       for(const id of createdRoots.reverse())await api.bookmarks.removeTree(id).catch(warn)
       // Remove only identities created by this import, never existing ones.
       if(api.contextualIdentities.remove)for(const cid of createdIdentities)await api.contextualIdentities.remove(cid).catch(warn)
@@ -2393,9 +2471,10 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const {nodes}=await treeFor(ws),tabs=await tabsFor(id,ws),results=[]
     const paths=new Map(), visit=(n,path)=>{paths.set(n.id,path);for(const c of n.children??[])visit(c,n.id===ws.folderId?path:[...path,n.title??''])};visit(nodes.get(ws.folderId),[])
     const terms=query.split(/\s+/),match=(title,url,path)=>terms.every(q=>`${title??''} ${url??''} ${(path??[]).join(' / ')}`.toLowerCase().includes(q))
-    for(const t of tabs){const path=paths.get(t.bookmarkId);if(!emptyUrl(t.url)&&match(t.title,t.url,path))results.push({kind:'tab',id:t.id,title:t.title,url:t.url,path:path?.join(' / ')})}
+    const pageTitles=bookmarkPageTitles(nodes,tabs)
+    for(const t of tabs){const path=paths.get(t.bookmarkId),title=pageTitles[t.bookmarkId]??nodes.get(t.bookmarkId)?.title??t.title;if(!emptyUrl(t.url)&&match(`${title} ${t.title}`,t.url,path))results.push({kind:'tab',id:t.id,title,url:t.url,path:path?.join(' / ')})}
     const attached=new Set(tabs.map(t=>t.bookmarkId)),openUrls=new Set(results.filter(r=>r.kind==='tab'&&tabs.some(t=>t.id===r.id&&matchesIdentity(t,ws.containerId))).map(t=>t.url))
-    for(const b of nodes.values()){const path=paths.get(b.id);if(b.url&&!attached.has(b.id)&&!openUrls.has(b.url)&&match(b.title,b.url,path))results.push({kind:'bookmark',id:b.id,title:b.title,url:b.url,path:path?.join(' / ')})}
+    for(const b of nodes.values()){const path=paths.get(b.id),title=pageTitles[b.id]??b.title;if(b.url&&!attached.has(b.id)&&!openUrls.has(b.url)&&match(title,b.url,path))results.push({kind:'bookmark',id:b.id,title,url:b.url,path:path?.join(' / ')})}
     return results.slice(0,12)
   }
   // Transient, window-scoped state; never imported or persisted. Reset when
@@ -2411,7 +2490,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const {snapshot,...workspace}=ws
     sidebarRows(id,ws,tabs,root)
     const iconRevision=`${ws.containerId}:${faviconRevision}`
-    return { workspace, peekFolders:[...windowPeeks(id,ws)], ...(knownTreeRevision===revision?{}:{root}), treeRevision:revision, tabs, identities, identityMismatchCount:tabs.filter(t=>!matchesIdentity(t,ws.containerId)).length, loadedBudget:loadedBudget(), automaticUnloadingPaused:!!registry.automaticUnloadingPaused, navigationSafeMode:safeMode(), navigationRecording:navigationTrace?.windowId===id, autoBackup:{enabled:true,...registry.autoBackup}, appearance:normalizeAppearance(registry.appearance), closeTabPolicy:closeTabPolicy(), folderColors:Object.fromEntries(Object.entries(registry.folderColors??{}).filter(([id])=>nodes.has(id))), transactions:transactions.filter(t=>t.phase!=='committed').map(({id,kind,startedAt,phase,error,input,createdRoots,completedWorkspaces})=>({id,kind,startedAt,phase,error,hasInput:!!input,createdRoots,completedWorkspaces})), faviconRevision:iconRevision, ...(knownTreeRevision===revision&&knownFaviconRevision===iconRevision?{}:{favicons:bookmarkIcons(ws,nodes)}), undoAvailable: !!lastUndo(ws), redoAvailable: !!lastRedo(ws), domainRoutes: registry.domainRoutes ?? [],
+    return { workspace, bookmarkPageTitles:bookmarkPageTitles(nodes,tabs), peekFolders:[...windowPeeks(id,ws)], ...(knownTreeRevision===revision?{}:{root}), treeRevision:revision, tabs, identities, identityMismatchCount:tabs.filter(t=>!matchesIdentity(t,ws.containerId)).length, loadedBudget:loadedBudget(), automaticUnloadingPaused:!!registry.automaticUnloadingPaused, navigationSafeMode:safeMode(), navigationRecording:navigationTrace?.windowId===id, autoBackup:{enabled:true,...registry.autoBackup}, appearance:normalizeAppearance(registry.appearance), closeTabPolicy:closeTabPolicy(), folderColors:Object.fromEntries(Object.entries(registry.folderColors??{}).filter(([id])=>nodes.has(id))), transactions:transactions.filter(t=>t.phase!=='committed').map(({id,kind,startedAt,phase,error,input,createdRoots,completedWorkspaces})=>({id,kind,startedAt,phase,error,hasInput:!!input,createdRoots,completedWorkspaces})), faviconRevision:iconRevision, ...(knownTreeRevision===revision&&knownFaviconRevision===iconRevision?{}:{favicons:bookmarkIcons(ws,nodes)}), undoAvailable: !!lastUndo(ws), redoAvailable: !!lastRedo(ws), domainRoutes: registry.domainRoutes ?? [],
       workspaces: Object.values(registry.workspaces).filter(w => w.id !== ws.id).map(w => ({
         id: w.id, name: w.name, status: [...windows.values()].includes(w.id) ? 'open' : (w.status === 'archived' ? 'archived' : 'closed'), containerId: w.containerId, updated: w.updated })) }
   }
@@ -3062,6 +3141,20 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     api.tabs.onMoved.addListener((_, info) => { void refresh(info.windowId).catch(warn) })
     api.tabs.onAttached.addListener((_, info) => { tabsChanged(info.newWindowId); void refresh(info.newWindowId).catch(warn) })
     api.tabs.onDetached.addListener((tabId, info) => { if(nativeActiveTabs.get(info.oldWindowId)?.tabId===tabId)nativeActiveTabs.delete(info.oldWindowId);identityCandidates.delete(tabId); tabsChanged(info.oldWindowId); void refresh(info.oldWindowId).catch(warn) })
+    api.bookmarks.onChanged.addListener((id,change)=>{
+      if(!registry.autoBookmarkTitles?.[id]||change?.title===undefined&&change?.url===undefined)return
+      void enqueue(async()=>{
+        const record=registry.autoBookmarkTitles?.[id];if(!record)return
+        const n=await getNode(id)
+        if(!autoTitleRecord(n)){restoreAutoTitle(id,null);await save();notifyRegistry()}
+      },MAINTENANCE).catch(warn)
+    })
+    api.bookmarks.onRemoved.addListener(id=>{
+      if(!registry.autoBookmarkTitles?.[id])return
+      void enqueue(async()=>{
+        if(registry.autoBookmarkTitles?.[id]&&!await getNode(id)){restoreAutoTitle(id,null);await save()}
+      },MAINTENANCE).catch(warn)
+    })
     let bookmarkNotifyTimer
     for (const event of [api.bookmarks.onCreated, api.bookmarks.onRemoved, api.bookmarks.onMoved, api.bookmarks.onChanged]) {
       event.addListener(() => {trees.clear();clearTimeout(bookmarkNotifyTimer);bookmarkNotifyTimer=setTimeout(()=>{for(const id of windows.keys()){notify(id);if(closeTabPolicy()==='siblings')void refresh(id).catch(warn)}},80)})
