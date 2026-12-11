@@ -126,6 +126,52 @@ with sync_playwright() as p:
     }""")
     assert page.evaluate("harness.navigationOrder.tabIds").index(4) < page.evaluate("harness.navigationOrder.tabIds").index(6)
     print('PASS: keyboard walker receives the actual logical sidebar order')
+
+    # Loaded state applies consistently to cached/native icons, ordinary tabs,
+    # attached bookmarks and no-icon fallbacks, independently of selection.
+    status_icon='data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="18" height="18"%3E%3Crect width="18" height="18" fill="%234589ef"/%3E%3C/svg%3E'
+    page.evaluate("""icon=>{
+      const s=harness.state;
+      s.favicons={'https://root.example':icon};
+      for(const t of s.tabs)if([1,3,6,7].includes(t.id))t.favIconUrl=icon;
+      s.tabs.find(t=>t.id===3).discarded=true;
+      s.tabs.find(t=>t.id===6).discarded=true;
+      s.tabs.find(t=>t.id===5).discarded=true;
+      harness.emit();
+    }""",status_icon)
+    def assert_icon_state(selector, unloaded, image=True):
+        row=page.locator(selector)
+        icon=row.locator('.ws-page-icon')
+        icon.wait_for()
+        page.wait_for_function("""([selector,unloaded])=>{
+          const e=document.querySelector(selector+' .ws-page-icon');
+          return !!e&&e.classList.contains('ws-page-unloaded')===unloaded;
+        }""",arg=[selector,unloaded])
+        if image: row.locator('.ws-favicon:not([hidden])').wait_for()
+        assert icon.evaluate('e=>getComputedStyle(e).opacity')==('0.45' if unloaded else '1')
+        assert icon.evaluate('e=>getComputedStyle(e).filter')==('grayscale(1)' if unloaded else 'none')
+        assert row.locator('.ws-bookmark-status').count()==0
+    original_scheme=page.evaluate("matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'")
+    for scheme in ('dark','light'):
+        page.emulate_media(color_scheme=scheme)
+        assert_icon_state('[data-tab-id="1"]',False)
+        assert_icon_state('[data-tab-id="7"]',False)
+        assert_icon_state('[data-tab-id="3"]',True)
+        assert_icon_state('[data-tab-id="6"]',True)
+        assert_icon_state('[data-tab-id="5"]',True,False)
+        assert_icon_state('[data-bookmark-id="root-b"]',True)
+        assert_icon_state('[data-bookmark-id="b3"]',True,False)
+    # A discarded tab brightens when Firefox loads it again, without a dot.
+    page.evaluate("harness.state.tabs.find(t=>t.id===3).discarded=false;harness.emit()")
+    assert_icon_state('[data-tab-id="3"]',False)
+    # Closing an attached bookmark must not brighten its cached favicon.
+    page.evaluate("""icon=>{harness.state.favicons['https://live.example']=icon;
+      harness.state.tabs=harness.state.tabs.filter(t=>t.id!==7);harness.emit()}""",status_icon)
+    assert_icon_state('[data-bookmark-id="root-live"]',True)
+    page.evaluate("""fixture=>{Object.assign(harness.state,fixture);delete harness.state.favicons;harness.emit()}""",fixture)
+    page.wait_for_function("!!document.querySelector('[data-tab-id=\"7\"]')&&!document.querySelector('.ws-page-unloaded .ws-favicon:not([hidden])')")
+    page.emulate_media(color_scheme=original_scheme)
+    print('PASS: consistent unloaded favicon and fallback styling, no redundant live dots')
     def check_native_editor_selection(editor):
         # Real pointer events, not programmatic selectionRange changes.
         value = editor.input_value()
@@ -821,7 +867,7 @@ with sync_playwright() as p:
         row=page.locator(f'[data-tab-id="{id}"]')
         row.locator('.ws-favicon:not([hidden])').wait_for()
         assert row.locator('.ws-favicon').get_attribute('src')==icon_data
-        assert row.locator('.ws-bookmark-status').count()==int(id!=1)
+        assert row.locator('.ws-bookmark-status').count()==0
     assert page.locator('[data-tab-id="6"] .ws-favicon-fallback').count()==1
     assert page.locator('[data-bookmark-id="root-b"] .ws-icon').text_content()=='☆'
     page.evaluate("""()=>{harness.state.tabs.find(t=>t.id===1).favIconUrl='data:image/png;base64,invalid';harness.emit()}""")
@@ -851,8 +897,8 @@ with sync_playwright() as p:
     pane.evaluate('(el)=>el.scrollTop=0')
     page.locator('[data-tab-id="4"] .ws-temporary-status').wait_for()
     assert page.locator('[data-tab-id="4"] .ws-temporary-status').count()==1
-    assert page.locator('[data-tab-id="3"] .ws-bookmark-status').count()==1
-    print('PASS: immediate live-tab activation and distinct temporary child status')
+    assert page.locator('[data-tab-id="3"] .ws-bookmark-status').count()==0
+    print('PASS: immediate live-tab activation; unsaved-child marker retained without live-bookmark dots')
     # Switch to a top-of-tree bookmark before exercising inline edits. The
     # previous test activated an ordinary tab after 20,000 bookmarks.
     page.evaluate("()=>{harness.state.tabs.forEach(t=>t.active=t.id===3);harness.emit()}")

@@ -776,11 +776,13 @@ function init() {
       }
       return svg
     }
-    const tabIcon = (t, bookmark = false, saved = null) => {
-      // Closed saved bookmarks have no live tab/favIconUrl. Never look up
-      // their URLs via a third-party favicon service (or visit them just for an icon).
-      if (!t && !saved?.favIconUrl) return h('span','ws-icon','☆')
-      const frame = h('span', `ws-page-icon${t?.discarded?' ws-page-discarded':''}`)
+    const tabIcon = (t, saved = null) => {
+      // An unopened bookmark and an existing discarded tab are both unloaded.
+      // Cached site icons must not make either appear loaded. Never fetch an
+      // unopened bookmark's favicon by visiting its page or a third-party service.
+      const unloaded = !t || !!t.discarded
+      const frame = h('span', `ws-page-icon${unloaded?' ws-page-unloaded':''}`)
+      frame.title = !t?'Unopened bookmark':unloaded?'Unloaded tab':'Loaded tab'
       const fallback = t?globeIcon():h('span','ws-icon','☆'); frame.append(fallback)
       const url = t?.favIconUrl??saved?.favIconUrl
       // Only accept image-capable schemes supplied by Firefox's tabs API.
@@ -791,17 +793,10 @@ function init() {
         icon.addEventListener('error',()=>{icon.remove();fallback.removeAttribute('hidden')})
         frame.append(icon); icon.src=url
       }
-      // A small corner marker preserves the live-bookmark distinction without
-      // replacing the site icon. Muted icons identify discarded tabs.
-      if (t && (bookmark || t.bookmarkId)) {
-        const marker=h('span','ws-bookmark-status');marker.title=t.discarded?'Unloaded bookmark tab':'Open bookmark tab'
-        marker.setAttribute('aria-label',marker.title);frame.append(marker)
-      }
-      if (t?.discarded) frame.title='Unloaded tab'
       return frame
     }
-    const tabControl = (t, children, bookmark = false, saved = null) => {
-      const icon = tabIcon(t, bookmark, saved)
+    const tabControl = (t, children, saved = null) => {
+      const icon = tabIcon(t, saved)
       if (!t || !children.length) {
         const slot = h('span','ws-tree-control ws-icon-slot'); slot.append(icon); return slot
       }
@@ -895,7 +890,7 @@ function init() {
       } else {
         const children = t&&!leafOnly ? projection.children.get(t.id) ?? [] : []
         decorateTreeRow(row, path, !!t && (!t.folded && children.length > 0 || t.folded&&active&&active.id!==t.id&&activeTabAncestors.has(t.id)))
-        row.append(tabControl(t, children, true, {favIconUrl: state.favicons?.[faviconOrigin(b.url)]}))
+        row.append(tabControl(t, children, {favIconUrl: state.favicons?.[faviconOrigin(b.url)]}))
         // Live rows activate the existing tab ID. Only unopened bookmarks use
         // the open-bookmark command (which may need to navigate a new tab).
         const main = titleClick(btn(b.title || b.url,b.url,()=>{},'ws-main'),e=>t?selectTab(e,t,()=>run('activate',{tabId:t.id,bookmarkId:b.id})):selectItem(e,bookmarkKey(b.id),()=>run('openBookmark',{bookmarkId:b.id})),()=>editBookmark(b,'title',row),bookmarkKey(b.id))

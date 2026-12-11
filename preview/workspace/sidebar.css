@@ -25,8 +25,7 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 .ws-line.ws-active { background:var(--ws-active); }
 .ws-row-action { opacity:.45; }
 .ws-line:hover .ws-row-action,.ws-row-action:focus-visible,.ws-active .ws-row-action { opacity:1; }
-.ws-icon,.ws-indent,.ws-live { width:16px; text-align:center; flex-shrink:0; color:var(--ws-muted); }
-.ws-live { color:light-dark(#237c55,#72c7a0); font-size:10px; }
+.ws-icon,.ws-indent { width:16px; text-align:center; flex-shrink:0; color:var(--ws-muted); }
 .ws-favicon { width:16px; height:16px; object-fit:contain; flex-shrink:0; }
 .ws-scroll { overflow:auto; min-height:0; scrollbar-width:thin; }
 .ws-current { border-bottom:1px solid var(--ws-border); padding-bottom:4px; max-height:35%; overflow:auto; flex-shrink:0; }
@@ -113,7 +112,7 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 #workspace-shell { font-size: 15px; line-height: 1.35; gap: 3px; padding: 5px 6px 4px; --ws-tree-step: 17px; }
 #workspace-shell .ws-line { min-height: 34px; border-radius: 7px; gap: 5px; }
 #workspace-shell .ws-line .ws-main { padding: 6px 4px; line-height: 21px; }
-.ws-icon,.ws-favicon,.ws-live { width: 18px; flex-basis: 18px; }
+.ws-icon,.ws-favicon { width: 18px; flex-basis: 18px; }
 .ws-favicon { height: 18px; }
 .ws-tree-stem { top: calc(50% + 9px); }
 #workspace-shell .ws-identity { font-size: 12px; padding: 4px 5px; }
@@ -155,13 +154,11 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 #workspace-shell .ws-inline-edit { user-select:text; min-width:0; flex:1; font:inherit; color:inherit; background:var(--ws-bg); border:1px solid #719be9; border-radius:4px; padding:4px; }
 #workspace-shell .ws-more { color:var(--ws-muted); padding:8px; width:100%; }
 
-/* Native site favicons for every live tab, including attached bookmarks. */
+/* Native and cached site favicons. Loaded state is independent of bookmark membership. */
 .ws-page-icon { position:relative; display:inline-flex; width:18px; height:18px; flex:0 0 18px; align-items:center; justify-content:center; color:var(--ws-muted); }
 .ws-favicon-fallback { width:18px; height:18px; flex-shrink:0; }
 .ws-page-icon [hidden] { display:none !important; }
-.ws-page-discarded .ws-favicon,.ws-page-discarded .ws-favicon-fallback { opacity:.55; }
-.ws-bookmark-status { position:absolute; inset-inline-start:-2px; bottom:-2px; width:7px; height:7px; border-radius:50%; background:light-dark(#237c55,#72c7a0); border:1px solid light-dark(#f3f4f6,#202226); }
-.ws-page-discarded .ws-bookmark-status { background:light-dark(#f3f4f6,#202226); border-color:light-dark(#237c55,#72c7a0); }
+.ws-page-icon.ws-page-unloaded { opacity:.45; filter:grayscale(1); }
 
 /* Compact, nonintrusive media and protection indicators. */
 #workspace-shell .ws-audio{width:22px;min-width:22px;flex:0 0 22px;padding:2px;color:var(--ws-muted)}
