@@ -2678,3 +2678,134 @@ test('automatic page-title changes do not invalidate undo or redo of the origina
   assert.equal((await f.state(id)).tabs[0].bookmarkId,bid)
   assert.equal((await f.state(id)).bookmarkPageTitles[bid],'A changed title')
 })
+
+test('open-workspace launcher restores minimized target, retries a missed focus, and refocuses after close',async()=>{
+  const f=await fixture(),id=f.first.id,target=await f.state(id),fresh=f.addWindow();await f.settle()
+  f.wins.get(id).state='minimized'
+  const update=f.api.windows.update,remove=f.api.windows.remove,calls=[]
+  let missed=false
+  f.api.windows.update=async(wid,change)=>{
+    calls.push([wid,{...change}])
+    if(wid===id&&change.focused&&!missed){missed=true;return clone(f.wins.get(id))}
+    return update(wid,change)
+  }
+  f.api.windows.remove=async wid=>{
+    assert.equal(f.wins.get(id).focused,true,'must focus target before closing launcher')
+    await remove(wid)
+    // Simulate native close stealing focus.
+    f.wins.get(id).focused=false
+  }
+  await f.cmd(fresh.id,'restore',{workspaceId:target.workspace.id});await f.settle()
+  assert.equal(f.wins.has(fresh.id),false)
+  assert.equal(f.wins.get(id).focused,true)
+  assert.equal(f.wins.get(id).state,'normal')
+  assert.ok(calls.some(([wid,change])=>wid===id&&change.state==='normal'))
+  assert.equal(calls.filter(([wid,change])=>wid===id&&change.focused).length,3)
+})
+test('failed native focus leaves launcher open and reports error instead of closing it',async()=>{
+  const f=await fixture(),id=f.first.id,target=await f.state(id),fresh=f.addWindow();await f.settle()
+  const update=f.api.windows.update
+  f.api.windows.update=async(wid,change)=>wid===id&&change.focused?clone(f.wins.get(id)):update(wid,change)
+  await assert.rejects(f.cmd(fresh.id,'restore',{workspaceId:target.workspace.id}),/did not focus/)
+  f.errors.length=0;assert.ok(f.wins.has(fresh.id));assert.ok(f.wins.get(fresh.id).focused)
+  await f.settle()
+})
+test('launcher focuses the existing workspace before waiting for an empty-window session check',async()=>{
+  const f=await fixture(),id=f.first.id,target=await f.state(id),fresh=f.addWindow();await f.settle()
+  const query=f.api.tabs.query,started=deferred(),release=deferred()
+  let block=true
+  f.api.tabs.query=async options=>{
+    if(block&&options.windowId===fresh.id){started.resolve();await release.promise}
+    return query(options)
+  }
+  const pending=f.cmd(fresh.id,'restore',{workspaceId:target.workspace.id})
+  try{await beforeDeadline(started.promise,'empty launcher query');assert.ok(f.wins.get(id).focused);assert.ok(f.wins.has(fresh.id))}
+  finally{block=false;release.resolve();await pending;f.api.tabs.query=query;await f.settle()}
+  assert.ok(!f.wins.has(fresh.id))
+})
+test('explicit unload keeps ordinary and saved native tabs and respects protected/loading exclusions',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  await f.cmd(id,'saveTab',{tabId:a.id})
+  const child=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://child.example/',openerTabId:a.id,active:false})
+  const protectedTab=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://protected.example/',autoDiscardable:false,active:false})
+  const slow=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://loading.example/',status:'loading',active:false})
+  await f.settle()
+  const before=await f.state(id),bookmarkId=before.tabs.find(t=>t.id===a.id).bookmarkId
+  const result=await f.cmd(id,'selectedTabAction',{workspaceId:before.workspace.id,tabIds:[a.id,child.id,protectedTab.id,slow.id],action:'unload'})
+  await f.settle();const after=await f.state(id)
+  assert.equal(result.unloaded,2);assert.equal(result.remaining,2)
+  assert.equal(result.reasons.protected,1);assert.equal(result.reasons.loading,1)
+  assert.ok(f.tabs.get(a.id).discarded&&f.tabs.get(child.id).discarded)
+  assert.equal(after.tabs.find(t=>t.id===child.id).parentId,a.id)
+  assert.equal(after.tabs.find(t=>t.id===a.id).bookmarkId,bookmarkId)
+  assert.equal(after.tabs.length,before.tabs.length+1) // active target: blank fallback
+  assert.equal((await f.cmd(id,'selectedTabAction',{tabIds:[child.id],action:'unload'})).alreadyUnloaded,1)
+})
+test('Cmd+D unpins selected attached and unopened saved pages as one undoable operation',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  await f.cmd(id,'saveTab',{tabId:a.id})
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://second.example/',active:false})
+  await f.settle();await f.cmd(id,'saveTab',{tabId:b.id})
+  let s=await f.state(id);const folder=await f.api.bookmarks.create({parentId:s.root.id,title:'Closed entries'})
+  const closed=f.seedLegacyBookmark({parentId:folder.id,title:'Privileged saved page',url:'about:config'})
+  const other=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://ordinary.example/',active:true})
+  await f.settle();await f.api.tabs.discard(b.id);await f.settle();s=await f.state(id)
+  const ids=[s.tabs.find(t=>t.id===a.id).bookmarkId,s.tabs.find(t=>t.id===b.id).bookmarkId,closed.id]
+  const create=f.api.tabs.create,send=f.api.runtime.sendMessage,creates=[]
+  f.api.tabs.create=async options=>{creates.push(options);return create(options)}
+  f.api.runtime.sendMessage=async message=>message.workspaceBookmarkShortcut?{workspaceId:s.workspace.id,bookmarkIds:ids,selectionKey:'range'}:send(message)
+  await shortcutResult(f,'workspace_save_active_tab',await f.api.tabs.get(other.id));await f.settle()
+  let after=await f.state(id)
+  assert.equal(creates.length,0)
+  assert.equal(after.tabs.length,s.tabs.length)
+  assert.ok(after.tabs.every(t=>!t.bookmarkId));assert.ok(f.tabs.get(b.id).discarded)
+  assert.ok(f.tabs.get(other.id).active)
+  assert.equal(after.root.children.find(n=>n.id===folder.id).children.length,0)
+  await f.cmd(id,'undo');await f.settle();after=await f.state(id)
+  assert.equal(after.tabs.find(t=>t.id===a.id).bookmarkId,ids[0])
+  assert.equal(after.tabs.find(t=>t.id===b.id).bookmarkId,ids[1])
+  assert.equal(after.root.children.find(n=>n.id===folder.id).children[0].id,closed.id)
+  await f.cmd(id,'redo');await f.settle();after=await f.state(id)
+  assert.ok(after.tabs.every(t=>!t.bookmarkId));assert.equal(creates.length,0)
+  assert.equal(after.root.children.find(n=>n.id===folder.id).children.length,0)
+})
+test('range unpin refuses stale and folder IDs before changing any bookmarks',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0]
+  await f.cmd(id,'saveTab',{tabId:a.id});await f.cmd(id,'folder',{name:'Keep folder'});await f.settle()
+  const s=await f.state(id),bid=s.tabs[0].bookmarkId,folder=s.root.children.find(n=>!n.url)
+  for(const ids of [[bid,'missing'],[bid,folder.id]]){
+    await assert.rejects(f.cmd(id,'unpinSelection',{workspaceId:s.workspace.id,bookmarkIds:ids}),/Folders stay in bookmarks/)
+    f.errors.length=0;assert.equal((await f.state(id)).tabs[0].bookmarkId,bid)
+  }
+  await assert.rejects(f.cmd(id,'unpinSelection',{workspaceId:'stale',bookmarkIds:[bid]}),/selected workspace changed/)
+  f.errors.length=0;await f.settle()
+})
+test('failed range unpin rolls back earlier attached entries and retains all native tabs',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  await f.cmd(id,'saveTab',{tabId:a.id})
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://second.example/',active:false});await f.settle()
+  await f.cmd(id,'saveTab',{tabId:b.id});await f.settle()
+  const s=await f.state(id),ids=s.root.children.map(n=>n.id),move=f.api.bookmarks.move
+  let count=0
+  f.api.bookmarks.move=async(bid,options)=>{if(ids.includes(bid)&&++count===2)throw Error('Injected second bookmark move failure');return move(bid,options)}
+  await assert.rejects(f.cmd(id,'unpinSelection',{workspaceId:s.workspace.id,bookmarkIds:ids}),/second bookmark move failure/)
+  f.errors.length=0;f.api.bookmarks.move=move;await f.settle()
+  const after=await f.state(id);assert.deepEqual(after.root.children.map(n=>n.id),ids)
+  assert.equal(after.tabs.find(t=>t.id===a.id).bookmarkId,s.tabs.find(t=>t.id===a.id).bookmarkId)
+  assert.equal(after.tabs.find(t=>t.id===b.id).bookmarkId,s.tabs.find(t=>t.id===b.id).bookmarkId)
+  assert.equal(after.transactions.length,0)
+})
+
+test('explicit single ordinary bookmark shortcut targets the selected tab and rejects stale workspace IDs',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0],cid=f.identity.cookieStoreId
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://selected.example/',active:false})
+  await f.settle();const s=await f.state(id),send=f.api.runtime.sendMessage
+  f.api.runtime.sendMessage=async m=>m.workspaceBookmarkShortcut?{workspaceId:s.workspace.id,tabId:b.id}:send(m)
+  await shortcutResult(f,'workspace_save_active_tab',await f.api.tabs.get(a.id));await f.settle()
+  const after=await f.state(id)
+  assert.equal(after.tabs.find(t=>t.id===a.id).bookmarkId,null)
+  assert.ok(after.tabs.find(t=>t.id===b.id).bookmarkId)
+  await assert.rejects(f.cmd(id,'saveActiveTab',{workspaceId:'stale',tabId:a.id}),/selected workspace changed/)
+  f.errors.length=0;await f.settle()
+  assert.equal((await f.state(id)).tabs.find(t=>t.id===a.id).bookmarkId,null)
+})

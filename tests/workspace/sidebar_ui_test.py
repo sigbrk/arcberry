@@ -47,7 +47,7 @@ const toggle = () => {
   if (!state.workspace.bookmarksVisible) state.tabs.forEach(t=>{if(t.bookmarkId&&!t.active&&!t.url.startsWith('about:'))t.discarded=true});
 };
 const activeSignal=tabId=>listeners.forEach(fn=>fn({workspaceActiveTab:true,windowId:1,workspaceId:state.workspace.id,tabId}));
-window.harness = {calls, state, toggle:()=>{toggle();emit()}, emit, activeSignal, activationGate:null, clipboard:'', closeShortcut:async(windowId=1)=>{for(const fn of listeners){const result=await fn({workspaceCloseShortcut:true,windowId});if(result!==undefined)return result}return null}, closeResult:m=>listeners.forEach(fn=>fn({workspaceCommandResult:true,windowId:1,error:'',...m}))};
+window.harness = {calls, state, toggle:()=>{toggle();emit()}, emit, activeSignal, activationGate:null, clipboard:'', closeShortcut:async(windowId=1)=>{for(const fn of listeners){const result=await fn({workspaceCloseShortcut:true,windowId});if(result!==undefined)return result}return null}, bookmarkShortcut:async()=>{for(const fn of listeners){const result=await fn({workspaceBookmarkShortcut:true,windowId:1});if(result!==undefined)return result}return null}, closeResult:m=>listeners.forEach(fn=>fn({workspaceCommandResult:true,windowId:1,error:'',...m}))};
 Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{harness.clipboard=text}}});
 const browser = {
   windows:{getCurrent:async()=>({id:1,type:'normal',incognito:false})},
@@ -64,6 +64,7 @@ const browser = {
       if(m.workspaceAction==='folderColor'){state.folderColors??={};state.folderColors[m.arg.folderId]=m.arg.color}
       if(m.workspaceAction==='bulkImport')return {added:2,skipped:1};
       if(m.workspaceAction==='unloadFolder')return {unloaded:1,remaining:2};
+      if(m.workspaceAction==='selectedTabAction'&&m.arg.action==='unload')return {unloaded:m.arg.tabIds.length,alreadyUnloaded:0,remaining:0,reasons:{}};
       if(m.workspaceAction==='closeSelection')return {closed:m.arg.tabIds.length,unloaded:1,remaining:0,reasons:{}};
       if(m.workspaceAction==='markdown')return {text:'- [Docs](<https://docs.example/>)'};
       if(m.workspaceAction==='protectTab')state.tabs.find(t=>t.id===m.arg.tabId).protected=m.arg.protected;
@@ -218,6 +219,24 @@ with sync_playwright() as p:
     page.evaluate("""fixture=>{Object.assign(harness.state,fixture);delete harness.state.bookmarkPageTitles;harness.calls.length=0;harness.emit()}""",fixture)
     page.wait_for_function("""document.querySelector('[data-tab-id="3"] .ws-main')?.textContent==='Docs'""")
     print('PASS: live title updates, fixed bookmark labels, and Shift-click branch closure')
+    # Range selection from attached to unopened bookmarks must send exact
+    # saved IDs (not the active native tab or the intervening folder).
+    page.locator('.ws-content').focus();page.keyboard.press('Escape')
+    page.locator('[data-tab-id="3"] .ws-main').click(modifiers=['Meta'])
+    page.locator('[data-tab-id="7"] .ws-main').click(modifiers=['Shift'])
+    selection=page.evaluate('harness.bookmarkShortcut()')
+    assert selection['workspaceId']=='test'
+    assert set(selection['bookmarkIds'])=={'b2','b3','root-b','root-live'}
+    page.locator('[data-tab-id="7"] .ws-main').click(button='right')
+    page.get_by_role('menuitem',name='Unload 3 tabs',exact=True).click()
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='selectedTabAction'&&c.arg.action==='unload'&&c.arg.tabIds.length===3)")
+    page.locator('.ws-content').focus();page.keyboard.press('Escape')
+    page.locator('[data-tab-id="1"] .ws-main').click(button='right')
+    page.get_by_role('menuitem',name='Unload tab',exact=True).click()
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='selectedTabAction'&&c.arg.action==='unload'&&c.arg.tabIds.length===1&&c.arg.tabIds[0]===1)")
+    page.locator('.ws-content').focus();page.keyboard.press('Escape')
+    page.evaluate('harness.calls.length=0')
+    print('PASS: range Cmd+D routes saved page IDs and unload menu targets selected live tabs')
     def check_native_editor_selection(editor):
         # Real pointer events, not programmatic selectionRange changes.
         value = editor.input_value()

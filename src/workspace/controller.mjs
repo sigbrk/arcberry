@@ -1200,7 +1200,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     }
     return trash
   }
-  async function deleteFolder(id, ws, folderId, leaf=false) {
+  async function deleteFolder(id, ws, folderId, leaf=false, options={}) {
     // Soft-delete by moving native IDs outside all workspace roots. This keeps
     // even deeply nested bookmarks recoverable after an extension restart.
     trees.delete(ws.id)
@@ -1215,11 +1215,16 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     // ignores IDs outside the workspace, so the tabs appear as ordinary tabs.
     // On undo only unchanged bindings can reattach, never overwrite new ones.
     await api.bookmarks.move(folder.id,{parentId:trash.id})
+    options.rollback?.push(async()=>{
+      await api.bookmarks.move(folder.id,previous)
+      ws.expanded=[...new Set([...ws.expanded,...expanded])]
+    })
     const moved = (await api.bookmarks.get(folder.id))[0]
     if (moved?.parentId !== trash.id) throw Error('Firefox did not remove the folder from this workspace.')
     trees.delete(ws.id)
     ws.expanded = ws.expanded.filter(bid => !branch.has(bid))
-    pushUndo({kind:leaf?'deleteBookmark':'deleteFolder',source:ws.id,folderId,trashId:trash.id,previous,expanded})
+    const entry={kind:leaf?'deleteBookmark':'deleteFolder',source:ws.id,folderId,trashId:trash.id,previous,expanded}
+    if(options.entries)options.entries.push(entry);else pushUndo(entry)
   }
   async function undoFolderDeletion(ws, entry) {
     trees.delete(ws.id)
@@ -1326,7 +1331,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     for(const bid of savedIds){
       const live=all.find(t=>t.bookmarkId===bid)
       if(live)selectedIds.add(live.id)
-      else{const b=nodes.get(bid);if(!canAutoReopen(b.url))throw Error('Firefox cannot reopen this saved page. Open it manually before unpinning.');leaves.push(b)}
+      else{const b=nodes.get(bid);if(!arg.removeUnopened&&!canAutoReopen(b.url))throw Error('Firefox cannot reopen this saved page. Open it manually before unpinning.');leaves.push(b)}
     }
     const branch=tabDescendants(all,[...selectedIds])
     if(arg.targetTabId!=null&&branch.has(arg.targetTabId))throw Error('Cannot move a selection into itself.')
@@ -1346,6 +1351,12 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         advance(tab.id)
       }
       for(const b of leaves){
+        if(arg.removeUnopened){
+          // Match a single Cmd+D on an unopened bookmark. The original native
+          // ID goes to recovery and no tab is created or navigated.
+          await deleteFolder(id,ws,b.id,true,{rollback,entries})
+          continue
+        }
         // Do not steal a tab attached to a different bookmark with the same URL.
         let t=(await tabsFor(id,ws)).find(t=>!t.bookmarkId&&!selectedIds.has(t.id)&&t.id!==arg.targetTabId&&t.url===b.url&&matchesIdentity(t,ws.containerId,b.url))
         if(!t){const n=await createTab({windowId:id,cookieStoreId:ws.containerId,url:b.url,title:b.title||b.url,discarded:true,active:false});created.push(n.id);t=(await tabsFor(id,ws)).find(t=>t.id===n.id)}
@@ -1359,7 +1370,17 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     trees.delete(ws.id)
     return true
     }
-    return leaves.length||chosen.some(t=>t.bookmarkId)?transaction('move into tab list',mutation,null,[ws.id]):mutation()
+    return leaves.length||chosen.some(t=>t.bookmarkId)?transaction(arg.removeUnopened?'unpin selected bookmarks':'move into tab list',mutation,null,[ws.id]):mutation()
+  }
+  async function unpinSelection(id,ws,arg){
+    if(arg.workspaceId!==ws.id)throw Error('The selected workspace changed. Select the bookmarks again.')
+    if(!Array.isArray(arg.bookmarkIds)||!arg.bookmarkIds.length)throw Error('Select saved pages to unpin.')
+    const bookmarkIds=[...new Set(arg.bookmarkIds)]
+    // Resolve exact bookmark IDs (including live attachments) again inside the
+    // mutation queue. Never use URLs or the browser's active tab as a fallback.
+    await dropToTabs(id,ws,{bookmarkIds,side:'before',removeUnopened:true})
+    await save();await captureAfterAction(id)
+    return {unpinned:bookmarkIds.length}
   }
   async function editBookmark(ws,arg) {
     trees.delete(ws.id)
@@ -1475,31 +1496,63 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     try {await requireEmpty(id,from);await api.windows.remove(id)}catch{} // preserve a placeholder that received new content
     await api.windows.update(restored.id,{focused:true});await save();notifyRegistry();return true
   }
+  async function focusWorkspaceWindow(openId,target){
+    for(let attempt=0;attempt<3;attempt++){
+      const live=(await api.windows.getAll({windowTypes:['normal']})).find(w=>w.id===openId&&isManagedWindow(w))
+      if(!live||current(openId)!==target)throw Error('The selected workspace window is no longer available.')
+      if(live.focused&&live.state!=='minimized'){lastFocused=openId;return true}
+      try{
+        if(live.state==='minimized')await api.windows.update(openId,{state:'normal'})
+        await api.windows.update(openId,{focused:true})
+      }catch(err){
+        if(attempt===2)throw err
+      }
+      const confirmed=async()=>{
+        const w=(await api.windows.getAll({windowTypes:['normal']})).find(w=>w.id===openId&&isManagedWindow(w))
+        return w?.focused&&w.state!=='minimized'&&current(openId)===target
+      }
+      if(await confirmed()){lastFocused=openId;return true}
+      // Window-manager transitions can complete after the update response.
+      // Allow confirmation even after the final attempt, without delaying
+      // the normal immediate-focus path.
+      await new Promise(resolve=>setTimeout(resolve,100*(attempt+1)))
+      if(await confirmed()){lastFocused=openId;return true}
+    }
+    throw Error('Firefox did not focus the selected workspace window. Retry from the launcher.')
+  }
+  async function focusExistingWorkspace(id,from,openId,target){
+    // Raise the existing window before consulting potentially slow session
+    // metadata in the provisional launcher. A failed focus never closes it.
+    await focusWorkspaceWindow(openId,target)
+    if(!from.fresh||!from.pendingUntitledName||current(id)!==from)return
+    let empty
+    const revision=tabRevisions.get(id)??0
+    try{empty=await requireEmpty(id,from)}catch{return}
+    if(!empty.length||!empty.every(isEmptyTab))return
+    const live=await api.tabs.query({windowId:id})
+    if(!live.length||!live.every(isEmptyTab)||current(id)!==from||!from.fresh||(tabRevisions.get(id)??0)!==revision)return
+    const windowsNow=await api.windows.getAll({windowTypes:['normal']})
+    if(!windowsNow.some(w=>w.id===openId&&w.focused&&isManagedWindow(w))||current(openId)!==target)return
+    if(current(id)!==from||!from.fresh||(tabRevisions.get(id)??0)!==revision)return
+    // Preserve a last verified empty snapshot for the ordinary cleanup guard.
+    from.snapshot=empty;from.emptyOnClose=true
+    await api.windows.remove(id)
+    if((await api.windows.getAll({windowTypes:['normal']})).some(w=>w.id===id))throw Error('Firefox did not close the empty launcher window.')
+    windows.delete(id);treeOverrides.delete(id);from.status='closed'
+    // Closing a window can cause the OS to raise a different window again.
+    // Reassert the intended target before doing any bookkeeping.
+    try{await focusWorkspaceWindow(openId,target)}
+    finally{
+      try{await cleanupEmptyClosed(from);await commitRetainedName(from)}catch(err){warn(err)}
+      await save();notifyRegistry()
+    }
+  }
   async function restore(id, from, targetId) {
     const target = registry.workspaces[targetId]
     if (!target) throw Error('Workspace no longer exists.')
     if (target.id === from.id) return
     const openId = await openWindowFor(target)
-    if (openId !== null) {
-      // Focus an existing workspace instead of cloning its tabs. Only dispose
-      // of the source when it is still a genuinely empty provisional window.
-      let empty = false
-      if (from.fresh) { try { await requireEmpty(id, from); empty = true } catch {} }
-      await api.windows.update(openId, { focused: true }); lastFocused = openId
-      if (empty) { try { await requireEmpty(id, from) } catch { empty = false } }
-      if (empty) {
-        await api.windows.remove(id)
-        windows.delete(id); treeOverrides.delete(id); from.status = 'closed'; await save(); notifyRegistry()
-        // Do not remove bookmarks added externally while the window was closing.
-        try {
-          if (from.folderId && !(await api.bookmarks.getChildren(from.folderId)).length) {
-            await api.bookmarks.remove(from.folderId)
-            delete registry.workspaces[from.id]; trees.delete(from.id)
-          }
-        } catch (err) { warn(err) }
-      }
-      await commitRetainedName(from); await save(); notifyRegistry(); return
-    }
+    if(openId!==null)return focusExistingWorkspace(id,from,openId,target)
     if(await restoreNativeWindow(id,from,target))return
     const oldTabs = await requireEmpty(id, from)
     if (!await identityExists(target.containerId)) throw Error('The saved container no longer exists.')
@@ -2166,7 +2219,9 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     if(e.kind==='dropTabs'){
       if(e.replayArgs){
         const tabs=await tabsFor(id,ws),{nodes}=await treeFor(ws)
-        for(const sub of e.entries){if(sub.kind==='deleteBookmark'){const t=tabs.find(t=>t.treeKey===sub.tabPosition?.treeKey);const n=nodes.get(sub.folderId);if(!t||t.bookmarkId!==sub.folderId||!n||n.parentId!==sub.previous.parentId||sub.redoTree&&!equal(portableTree(n),sub.redoTree))throw Error('Restored selection changed; redo refused.')}
+        for(const sub of e.entries){if(sub.kind==='deleteBookmark'){
+          const n=nodes.get(sub.folderId),t=sub.tabPosition?tabs.find(t=>t.treeKey===sub.tabPosition.treeKey||sub.tabPosition.epoch===treeEpoch&&t.id===sub.tabPosition.id):null
+          if((sub.tabPosition?(!t||t.bookmarkId!==sub.folderId):tabs.some(t=>t.bookmarkId===sub.folderId))||!n||n.parentId!==sub.previous.parentId||sub.redoTree&&!equal(portableTree(n),sub.redoTree))throw Error('Restored selection changed; redo refused.')}
           else {const t=tabs.find(t=>t.id===sub.tabId);if(!t||t.parentId!==sub.before.parentId||t.folded!==sub.before.folded)throw Error('Tab tree changed; redo refused.')}}
         return dropToTabs(id,ws,e.replayArgs)
       }
@@ -2204,7 +2259,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   }
   async function unloadTabIds(id,ws,selected) {
     const initial=await api.tabs.query({windowId:id}),active=initial.find(t=>t.active&&selected.has(t.id))
-    // Firefox cannot discard its selected tab. For an explicit folder unload,
+    // Firefox cannot discard its selected tab. For an explicit tab or folder unload,
     // switch to a tab outside the folder (or a blank) before discarding it.
     if(active&&canDiscard({...active,active:false})){
       const outside=initial.filter(t=>!selected.has(t.id)&&!t.discarded).sort((a,b)=>(b.lastAccessed??0)-(a.lastAccessed??0))[0]
@@ -2235,6 +2290,11 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const targets=requested.map(tid=>byId.get(tid))
     if(!targets.length)return {affected:0}
     const action=arg.action
+    if(action==='unload'){
+      const result=await unloadTabIds(id,ws,new Set(requested))
+      await captureAfterAction(id)
+      return result
+    }
     if(action==='reload'||action==='hardReload'){
       const results=await Promise.allSettled(targets.map(t=>api.tabs.reload(t.id,{bypassCache:action==='hardReload'})))
       const failed=results.filter(r=>r.status==='rejected').length
@@ -2845,6 +2905,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       }
       case 'openBookmark': await openBookmark(id, ws, arg.bookmarkId); break
       case 'saveActiveTab': {
+        if(arg.workspaceId!=null&&arg.workspaceId!==ws.id)throw Error('The selected workspace changed. Select the tab again.')
         trees.delete(ws.id)
         const tabs = await tabsFor(id, ws)
         const tab = arg.tabId == null ? tabs.find(t => t.active) : tabs.find(t => t.id === arg.tabId)
@@ -2858,6 +2919,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         else return pinTabs(id,ws,{tabIds:[tab.id],source:'shortcut'})
         break
       }
+      case 'unpinSelection': return unpinSelection(id,ws,arg)
       case 'removeBookmark': {
         // A selected saved entry is a bookmark ID, not the browser's active
         // tab. Never try to open its URL just to remove it.
@@ -3242,8 +3304,18 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
             void api.runtime.sendMessage({workspaceCommandResult:true,windowId:win.id,error:'',...(target?.workspaceId?{closeResult:result,selectionKey:target.selectionKey,workspaceId:target.workspaceId}:{})}).catch(()=>{})
             return
           }
+          if(name==='workspace_save_active_tab'&&Array.isArray(target?.bookmarkIds)){
+            const result=await requestCommand(win.id,'unpinSelection',target)
+            void api.runtime.sendMessage({workspaceCommandResult:true,windowId:win.id,error:'',unpinResult:result,selectionKey:target.selectionKey,workspaceId:target.workspaceId}).catch(()=>{})
+            return
+          }
           if(target?.bookmarkId)await requestCommand(win.id,'removeBookmark',{workspaceId:target.workspaceId,bookmarkId:target.bookmarkId})
-          else await requestCommand(win.id, name === 'workspace_save_active_tab' ? 'saveActiveTab' : name==='workspace_undo'?'undo':name==='workspace_redo'?'redo':name==='workspace_new_tab'?'newTab':name==='workspace_mru'?'mru':'toggle', { tabId: tab?.id })
+          else if(name==='workspace_save_active_tab'&&target?.workspaceId){
+            // Explicit single-row selection must never fall back to a different
+            // active tab if the workspace changed before the command ran.
+            if(!Number.isInteger(target.tabId))throw Error('Select a tab or saved page again.')
+            await requestCommand(win.id,'saveActiveTab',{workspaceId:target.workspaceId,tabId:target.tabId})
+          }else await requestCommand(win.id, name === 'workspace_save_active_tab' ? 'saveActiveTab' : name==='workspace_undo'?'undo':name==='workspace_redo'?'redo':name==='workspace_new_tab'?'newTab':name==='workspace_mru'?'mru':'toggle', { tabId:tab?.id })
           void api.runtime.sendMessage({ workspaceCommandResult: true, windowId: win.id, error: '' }).catch(() => {})
         } catch (err) {
           void api.runtime.sendMessage({ workspaceCommandResult: true, windowId: win.id, error: String(err.message ?? err) }).catch(() => {})

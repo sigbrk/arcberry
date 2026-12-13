@@ -372,12 +372,22 @@ function init() {
       ...(index>=0&&index<siblings.length-1?[['Move down',()=>run('moveBookmark',{bookmarkId:b.id,parentId:parent.id,index:index+1})]]:[])]
   }
   function offerTransfer(arg) { pendingTransfer = arg; render() }
+  async function unloadSelectedTabs(args){
+    error='';status=''
+    try{
+      const r=await msg('selectedTabAction',{workspaceId:state.workspace.id,tabIds:args.tabIds,action:'unload'})
+      if(r?.error)throw Error(r.error)
+      report(`Unloaded ${r.unloaded??0} tabs · ${r.alreadyUnloaded??0} already unloaded · ${r.remaining??0} retained${Object.keys(r.reasons??{}).length?' ('+Object.entries(r.reasons).map(([reason,n])=>`${n} ${reason}`).join(', ')+')':''}.`)
+    }catch(err){error=String(err.message??err)}
+    lastKey='';schedule(true)
+  }
   function tabActionMenu(args) {
     const tabs=state.tabs.filter(t=>args.tabIds.includes(t.id))
     if(!tabs.length)return []
     const suffix=tabs.length===1?'tab':`${tabs.length} tabs`,allMuted=tabs.every(t=>t.muted),allProtected=tabs.every(t=>t.protected)
     const act=(action,value)=>run('selectedTabAction',{workspaceId:state.workspace.id,tabIds:args.tabIds,action,value})
     return [[`Reload ${suffix}`,()=>act('reload')],[`Hard reload ${suffix}`,()=>act('hardReload')],
+      [`Unload ${suffix}`,()=>unloadSelectedTabs(args)],
       [`${allMuted?'Unmute':'Mute'} ${suffix}`,()=>act('mute',!allMuted)],
       [allProtected?`Remove protection from ${suffix}`:`Protect ${suffix} from unloading`,()=>act('protect',!allProtected)]]
   }
@@ -407,7 +417,7 @@ function init() {
         ['Move to workspace…',()=>offerTransfer(args)],
         [tab.protected?'Remove tab protection':'Protect tab from unloading',()=>run('protectTab',{tabId:tab.id,protected:!tab.protected})],
         ['New child tab',()=>run('newTab',{parentId:tab.id})],
-        ...tabActionMenu(args).slice(0,2),
+        ...tabActionMenu(args).slice(0,3),
         ...selectionMenu({includeTransfer:false}))
       if(tab.bookmarkId){const b=flattenBookmarks(state.root).get(tab.bookmarkId);if(b)items.push(...bookmarkActions(b));}else items.push(['Rename…',()=>editTab(tab)]);
       if(tab.bookmarkId)items.push(['Reset to original bookmark URL',()=>run('resetBookmark',{tabId:tab.id})],['Remove bookmark (keep tab)',()=>run('removeLiveBookmark',{tabId:tab.id})],['Detach live tab from bookmark',()=>run('detach',{tabId:tab.id})])
@@ -1056,15 +1066,31 @@ function init() {
     if(m.workspaceBookmarkShortcut){
       if(!state||classicMode||shell.hidden||!document.hasFocus())return
       if(editing||document.activeElement?.closest('input,textarea,select,[contenteditable=true]'))return Promise.resolve({ignore:true})
-      const saved=[...selected].filter(k=>k.startsWith('b:'))
-      if(!saved.length)return
-      // Multi-selection or a selected folder cannot be interpreted as a
-      // single unpin. Do not fall through and mutate an unrelated active tab.
-      if(selected.size!==1||!visibleOrder.includes(saved[0]))return Promise.resolve({ignore:true})
-      const bookmarkId=saved[0].slice(2),b=flattenBookmarks(state.root).get(bookmarkId)
-      return Promise.resolve(b?.url?{workspaceId:state.workspace.id,bookmarkId}:{ignore:true})
+      if(!selected.size||selected.size===1&&followActiveAnchor&&[...selected][0].startsWith('t:'))return
+      // Live saved rows use t: keys, unopened pages use b: keys. Resolve
+      // both to exact bookmark IDs, including offscreen logical range rows.
+      // Folder headers and unsaved rows are never implicitly unpinned.
+      const nodes=flattenBookmarks(state.root),byTab=new Map(state.tabs.map(t=>[t.id,t])),visible=new Set(visibleOrder)
+      const bookmarkIds=[...new Set([...selected].filter(k=>visible.has(k)).map(k=>k.startsWith('b:')?k.slice(2):byTab.get(Number(k.slice(2)))?.bookmarkId).filter(id=>nodes.get(id)?.url))]
+      if(bookmarkIds.length){
+        if(selected.size===1)return Promise.resolve({workspaceId:state.workspace.id,bookmarkId:bookmarkIds[0]})
+        return Promise.resolve({workspaceId:state.workspace.id,bookmarkIds,selectionKey:selectionKey()})
+      }
+      if(selected.size===1){
+        const key=[...selected][0],tab=key.startsWith('t:')&&visible.has(key)?byTab.get(Number(key.slice(2))):null
+        if(tab)return Promise.resolve({workspaceId:state.workspace.id,tabId:tab.id})
+      }
+      return Promise.resolve({ignore:true})
     }
-    if(m.workspaceCommandResult){error=m.error??'';if(m.closeResult&&!error)finishCloseSelection(m.closeResult,m.selectionKey,m.workspaceId);lastKey='';schedule(true)}
+    if(m.workspaceCommandResult){
+      error=m.error??''
+      if(m.closeResult&&!error)finishCloseSelection(m.closeResult,m.selectionKey,m.workspaceId)
+      if(m.unpinResult&&!error&&m.workspaceId===state?.workspace.id){
+        if(selectionKey()===m.selectionKey)clearSelection()
+        report(`Unpinned ${m.unpinResult.unpinned} saved pages.`)
+      }
+      lastKey='';schedule(true)
+    }
     else if(m.workspaceChanged)schedule()
   })
   refresh()

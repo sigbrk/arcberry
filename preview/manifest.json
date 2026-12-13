@@ -52,7 +52,7 @@
         "default": "Alt+Shift+D",
         "mac": "MacCtrl+Shift+D"
       },
-      "description": "Toggle active tab or remove selected saved bookmark"
+      "description": "Toggle active tab or remove selected saved bookmarks"
     },
     "workspace_toggle_bookmarks": {
       "suggested_key": {
