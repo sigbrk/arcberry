@@ -114,6 +114,19 @@ with sync_playwright() as p:
     assert page.locator('.ws-header,.ws-title,.ws-search,.ws-section-head,.ws-row-action').count() == 0
     assert page.locator('.ws-workspace-header .ws-workspace-name').inner_text()=='Project'
     assert page.locator('.ws-workspace-header .ws-identity').count()==1
+    def assert_contextual_accent(panel):
+        panel.wait_for()
+        original_scheme=page.evaluate("matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'")
+        try:
+            for scheme, palette in [
+                ('dark', ['rgb(61, 30, 123)', 'rgb(164, 123, 235)', 'rgb(236, 222, 255)']),
+                ('light', ['rgb(237, 229, 255)', 'rgb(120, 80, 196)', 'rgb(50, 21, 104)'])]:
+                page.emulate_media(color_scheme=scheme)
+                actual=panel.evaluate('e=>{const s=getComputedStyle(e);return [s.backgroundColor,s.borderTopColor,s.color,s.borderTopWidth,s.borderTopStyle]}')
+                assert actual == palette+['1px','solid'], (scheme, actual)
+        finally:
+            page.emulate_media(color_scheme=original_scheme)
+    assert (root/'preview/workspace/sidebar.css').read_bytes() == (source/'sidebar.css').read_bytes()
     # Keep one native activation reply pending while switching away. A
     # loading-driven passive refresh between down/up must not lose the click.
     page.evaluate("harness.activationGate={tabId:6};harness.state.tabs.find(t=>t.id===6).loading=true;harness.emit()")
@@ -545,6 +558,7 @@ with sync_playwright() as p:
         page.get_by_role('menuitem',name='Manage workspaces…').click()
         done = page.get_by_role('button',name='Done managing workspaces')
         done.wait_for()
+        assert_contextual_accent(page.locator('.ws-launcher'))
         if use_escape:
             done.focus(); page.keyboard.press('Escape')
         else:
@@ -654,6 +668,7 @@ with sync_playwright() as p:
     page.locator('[data-tab-id="5"] .ws-main').click(modifiers=['Meta'])
     page.locator('[data-tab-id="1"]').click(button='right')
     page.get_by_role('menuitem',name='Move to workspace…').click()
+    assert_contextual_accent(page.locator('.ws-confirm-delete').filter(has=page.get_by_role('combobox',name='Destination workspace')))
     page.get_by_role('combobox',name='Destination workspace').select_option('other')
     page.get_by_role('button',name='Confirm workspace transfer').click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='transfer')")
@@ -777,6 +792,7 @@ with sync_playwright() as p:
         page.wait_for_function("harness.calls.filter(c=>c.workspaceAction==='undo').length>"+str(before))
     page.locator('.ws-identity').click(button='right')
     page.get_by_role('menuitem',name='Rename workspace…').click()
+    assert_contextual_accent(page.locator('.ws-rename-form'))
     rename = page.get_by_placeholder('Workspace name'); rename.fill('Editing')
     before = page.evaluate("harness.calls.filter(c=>c.workspaceAction==='undo').length")
     rename.press('Control+z'); rename.press('Meta+z')
