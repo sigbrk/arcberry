@@ -8,6 +8,9 @@ function init() {
   let state, error = '', status = '', timer, loading = false, refreshAgain = false, lastKey = '', launcher = false, editing = false
   let classicMode = false, drag = null, menu = null, deleteTarget = null
   let pendingTransfer = null, pendingMerge = null, pendingIdentity = null, renameOpen = false
+  let namePrompt=null, namePromptSequence=0
+  const otherPanelSelector='.ws-confirm-delete,.ws-launcher,.ws-rename-form'
+  const contextualPanelSelector=otherPanelSelector+',.ws-name-form'
   let selected = new Set(), anchor = null, visibleOrder = [], followActiveAnchor = false
   let previousActive=null, previousWorkspace=null, previousShelf=null, previousPanelKey='', lastTitle=null
   let activationIntent=0, activeSignalRevision=0, lastActiveSignal=null, heldPointer=null, pointerReleaseTimer
@@ -175,6 +178,28 @@ function init() {
     input.addEventListener('blur', () => { editing = false; schedule() })
     return form
   }
+  // Keep naming prompts in the ordinary contextual-pane render path. Reuse
+  // the form node across passive redraws so an unfinished name is not lost.
+  function openNamePrompt(kind,label,inputLabel,cancelLabel,onSubmit) {
+    const form=h('form',`ws-form ws-name-form ws-${kind}-form`),input=h('input'),submit=h('button','',label)
+    input.placeholder='Folder name';input.required=true;input.setAttribute('aria-label',inputLabel);submit.type='submit'
+    const prompt={key:++namePromptSequence,kind,workspaceId:state.workspace.id,form}
+    let busy=false
+    const close=()=>{if(namePrompt!==prompt)return;namePrompt=null;editing=false;render();schedule()}
+    const cancel=btn('×',cancelLabel,()=>{if(!busy)close()})
+    form.append(input,submit,cancel)
+    form.addEventListener('focusin',()=>{editing=true})
+    form.addEventListener('focusout',e=>{if(!busy&&!form.contains(e.relatedTarget)){editing=false;schedule()}})
+    form.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();if(!busy)close()}})
+    form.addEventListener('submit',async e=>{
+      e.preventDefault();if(busy||namePrompt!==prompt)return
+      const name=input.value.trim();if(!name){input.focus();return}
+      if(state.workspace.id!==prompt.workspaceId){close();return}
+      busy=true;editing=true;submit.disabled=true;cancel.disabled=true
+      try{await onSubmit(name)}finally{close()}
+    })
+    namePrompt=prompt;render();input.focus({preventScroll:true});form.scrollIntoView({block:'nearest'})
+  }
   function closeMenu() {
     menu?.remove(); menu = null; schedule()
   }
@@ -267,14 +292,10 @@ function init() {
       if(await run('saveSelection',args))clearSelection()
       return
     }
-    const existing=shell.querySelector('.ws-group-form');if(existing){existing.querySelector('input').focus();return}
-    const form=h('form','ws-form ws-group-form'),input=h('input'),submit=h('button','','Save')
-    input.placeholder='Folder name';input.required=true;input.setAttribute('aria-label','New bookmark folder name');submit.type='submit'
-    const cancel=()=>{editing=false;form.remove();schedule()}
-    form.append(input,submit,btn('×','Cancel grouping',cancel));shell.prepend(form);editing=true;input.focus();form.scrollIntoView({block:'nearest'})
-    input.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();cancel()}e.stopPropagation()})
-    // Keep the form alive when focus moves from the input to its Save button.
-    form.addEventListener('submit',async e=>{e.preventDefault();const name=input.value.trim();if(!name){input.focus();return}submit.disabled=true;const ok=await run('saveSelection',{...args,name});if(ok)clearSelection();cancel()})
+    if(namePrompt?.kind==='group'&&namePrompt.workspaceId===state.workspace.id){namePrompt.form.querySelector('input').focus();return}
+    openNamePrompt('group','Save','New bookmark folder name','Cancel grouping',async name=>{
+      if(await run('saveSelection',{...args,name}))clearSelection()
+    })
   }
   async function copySaveDiagnostics() {
     try {
@@ -550,7 +571,7 @@ function init() {
     if (!state) return
     const { workspace: ws, root, tabs, identities, workspaces } = state
     const visibleTabs = tabs.filter(t => t.url !== setupUrl)
-    if(previousWorkspace!==ws.id){lastTitle=null;peekFolders.clear();previousActive=null;previousShelf=null;selected.clear();anchor=null;followActiveAnchor=false;previousWorkspace=ws.id}
+    if(previousWorkspace!==ws.id){lastTitle=null;peekFolders.clear();previousActive=null;previousShelf=null;selected.clear();anchor=null;followActiveAnchor=false;if(namePrompt&&namePrompt.workspaceId!==ws.id){namePrompt=null;editing=false}previousWorkspace=ws.id}
     // Background owns the peek history so global commands also work when the
     // sidebar is closed. The local fallback supports older/mock state replies.
     if(Array.isArray(state.peekFolders)){peekFolders.clear();for(const entry of state.peekFolders)peekFolders.set(...entry)}
@@ -565,8 +586,9 @@ function init() {
     const identityName = id => identities.find(i => i.cookieStoreId === id)?.name ?? (id === DEFAULT_CONTAINER ? 'Default identity' : 'Missing identity')
     const hadSidebarFocus=document.hasFocus()&&shell.contains(document.activeElement)
     const focusedTitle=hadSidebarFocus&&document.activeElement===lastTitle?.main?lastTitle.main:null
-    const previousPanelFocus=hadSidebarFocus?document.activeElement?.closest('.ws-confirm-delete,.ws-launcher,.ws-rename-form'):null
-    const previousPanelLabel=previousPanelFocus?document.activeElement?.getAttribute('aria-label'):null
+    const previousPanelFocus=hadSidebarFocus?document.activeElement?.closest(contextualPanelSelector):null
+    const previousPanelControl=previousPanelFocus?document.activeElement:null
+    const previousPanelLabel=previousPanelControl?.getAttribute('aria-label')
     const previousPane=shell.querySelector('.ws-content'),oldActive=previousPane?.querySelector('.ws-active');const oldView=previousPane?.getBoundingClientRect(),oldRect=oldActive?.getBoundingClientRect();const wasVisible=!!(oldView&&oldRect&&oldRect.top>=oldView.top&&oldRect.bottom<=oldView.bottom)
     const scrollTop = previousPane?.scrollTop ?? 0
     // A disclosure is a local edit, not a request to follow the active tab.
@@ -576,10 +598,12 @@ function init() {
     const disclosedRow=holdDisclosure&&previousPane?.querySelector(`[data-selection-key="${CSS.escape(disclosureAnchor.key)}"]`)
     const disclosedRect=disclosedRow?.getBoundingClientRect?.()
     const disclosureOffset=disclosedRect&&oldView&&disclosedRect.bottom>oldView.top&&disclosedRect.top<oldView.bottom?disclosedRect.top-oldView.top:null
-    const panelKey=JSON.stringify([launcher,bulkTarget,renameOpen,pendingIdentity,pendingTransfer,pendingMerge,deleteTarget]);const newPanel=panelKey!==previousPanelKey&&!!(launcher||bulkTarget||renameOpen||pendingIdentity||pendingTransfer||pendingMerge||deleteTarget);previousPanelKey=panelKey
+    const openingNamePrompt=!!namePrompt&&!namePrompt.form.isConnected
+    const panelKey=JSON.stringify([namePrompt?.key,launcher,bulkTarget,renameOpen,pendingIdentity,pendingTransfer,pendingMerge,deleteTarget]);const newPanel=panelKey!==previousPanelKey&&!!(namePrompt||launcher||bulkTarget||renameOpen||pendingIdentity||pendingTransfer||pendingMerge||deleteTarget);previousPanelKey=panelKey
     const expandingShelf=previousShelf===false&&ws.bookmarksVisible;previousShelf=ws.bookmarksVisible
     shell.classList.toggle('ws-shelf-collapsed', !ws.bookmarksVisible)
     const contents = []
+    if(namePrompt)contents.push(namePrompt.form)
     const identityChoices = [{cookieStoreId:DEFAULT_CONTAINER,name:'Default identity'},...identities]
     const footer = h('footer','ws-footer')
     const identity = btn(identityName(ws.containerId), 'Change workspace identity', e=>{
@@ -649,8 +673,7 @@ function init() {
     // Leave workspace operations reachable without any fixed top chrome.
     function folderForm(parentId) {
       if(!ws.bookmarksVisible) { void run('toggle'); }
-      const form=field('Create folder','',name=>{form.remove();run('folder',{name,parentId})},'Folder name')
-      shell.prepend(form);form.querySelector('input').focus()
+      openNamePrompt('folder','Create folder','Create folder','Cancel folder creation',name=>run('folder',{name,parentId}))
     }
     if(bulkTarget!==null){
       const panel=h('section','ws-confirm-delete ws-bulk'),area=h('textarea');area.placeholder='https://example.com/\n[Page title](https://example.org/)';area.setAttribute('aria-label','Links to import');area.value=bulkText;area.addEventListener('input',()=>{bulkText=area.value});area.addEventListener('focus',()=>{editing=true});area.addEventListener('blur',()=>{editing=false;schedule()});area.disabled=bulkBusy
@@ -986,8 +1009,8 @@ function init() {
     if(!holdDisclosure&&!expandingShelf&&!newPanel&&!previousPanelFocus&&active&&(previousActive!==active.id||wasVisible)){for(const {host,rows} of rowSections){const i=rows.findIndex(r=>r.key===tabKey(active.id));if(i<0)continue
       const view=pane.getBoundingClientRect(),row=host.classList.contains('ws-virtual')?null:host.children[i]?.getBoundingClientRect(),top=row?.top??host.getBoundingClientRect().top+i*rowPitch,bottom=row?.bottom??top+rowHeight
       if(top<view.top||bottom>view.bottom)pane.scrollTop+=top-view.top;break}}
-    if(expandingShelf&&!newPanel){const divider=pane.querySelector('.ws-divider');if(divider){const view=pane.getBoundingClientRect(),r=divider.getBoundingClientRect();pane.scrollTop+=r.top+r.height/2-(view.top+view.height/2)}}
-    if(newPanel){pane.scrollTop=0;const panel=pane.querySelector('.ws-confirm-delete,.ws-launcher,.ws-rename-form');if(panel){panel.tabIndex=-1;panel.focus({preventScroll:true});panel.scrollIntoView({block:'start'})}}
+    if(expandingShelf&&!newPanel&&!namePrompt){const divider=pane.querySelector('.ws-divider');if(divider){const view=pane.getBoundingClientRect(),r=divider.getBoundingClientRect();pane.scrollTop+=r.top+r.height/2-(view.top+view.height/2)}}
+    if(newPanel){pane.scrollTop=0;const panel=openingNamePrompt?namePrompt.form:pane.querySelector(otherPanelSelector)??namePrompt?.form;if(panel){panel.tabIndex=-1;panel.focus({preventScroll:true});panel.scrollIntoView({block:'start'})}}
     // A warning click explicitly requests a reveal, even if the tab is
     // already active or the options panel had focus. The normal active-tab
     // projection peeks through folded ancestors without changing disclosure.
@@ -1007,8 +1030,8 @@ function init() {
     previousActive=active?.id??null
     if(virtualSections.length){let queued=false;const scheduleVirtual=()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;if(pane.isConnected)updateVirtual(pane)})};pane.addEventListener('scroll',scheduleVirtual,{passive:true});pane.addEventListener('focusout',scheduleVirtual);pane.addEventListener('dragend',scheduleVirtual);updateVirtual(pane)}
     if(!newPanel&&previousPanelFocus){
-      const panel=[...pane.querySelectorAll('.ws-confirm-delete,.ws-launcher,.ws-rename-form')].find(p=>p.className===previousPanelFocus.className)
-      if(panel){panel.tabIndex=-1;const control=previousPanelLabel?[...panel.querySelectorAll('[aria-label]')].find(e=>e.getAttribute('aria-label')===previousPanelLabel):null;(control??panel).focus({preventScroll:true})}
+      const panel=[...pane.querySelectorAll(contextualPanelSelector)].find(p=>p.className===previousPanelFocus.className)
+      if(panel){panel.tabIndex=-1;const control=panel.contains(previousPanelControl)?previousPanelControl:previousPanelLabel?[...panel.querySelectorAll('[aria-label]')].find(e=>e.getAttribute('aria-label')===previousPanelLabel):null;(control??panel).focus({preventScroll:true})}
     }else if(!newPanel&&focusedTitle?.isConnected)focusedTitle.focus({preventScroll:true})
     // Offscreen and temporarily hidden selections remain selected until cleared.
     // Range selection and global navigation both use the logical rows rather

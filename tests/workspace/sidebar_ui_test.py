@@ -116,6 +116,7 @@ with sync_playwright() as p:
     assert page.locator('.ws-workspace-header .ws-identity').count()==1
     def assert_contextual_accent(panel):
         panel.wait_for()
+        assert panel.evaluate("e=>e.parentElement.id==='workspace-content'")
         original_scheme=page.evaluate("matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'")
         try:
             for scheme, palette in [
@@ -127,6 +128,7 @@ with sync_playwright() as p:
         finally:
             page.emulate_media(color_scheme=original_scheme)
     assert (root/'preview/workspace/sidebar.css').read_bytes() == (source/'sidebar.css').read_bytes()
+    assert (root/'preview/workspace/sidebar.mjs').read_bytes() == (source/'sidebar.mjs').read_bytes()
     # Keep one native activation reply pending while switching away. A
     # loading-driven passive refresh between down/up must not lose the click.
     page.evaluate("harness.activationGate={tabId:6};harness.state.tabs.find(t=>t.id===6).loading=true;harness.emit()")
@@ -294,6 +296,37 @@ with sync_playwright() as p:
     editor.fill('Project');page.locator('#workspace-content').focus()
     page.wait_for_function("document.querySelector('button.ws-workspace-name')?.textContent==='Project'")
     print('PASS: inline header rename, Enter/blur commit, Escape cancellation, stable header height')
+    # New and nested folder prompts live below the fixed header, in the same
+    # scrollable pane as transfers. Preserve a draft across passive refresh.
+    page.get_by_role('button',name='Workspace options').click()
+    page.get_by_role('menuitem',name='New bookmark folder…').click()
+    folder_form=page.locator('.ws-folder-form')
+    assert_contextual_accent(folder_form)
+    assert folder_form.evaluate("e=>e===e.parentElement.firstElementChild&&document.querySelector('.ws-workspace-header').nextElementSibling===e.parentElement")
+    folder_name=folder_form.get_by_placeholder('Folder name')
+    assert folder_name.evaluate('e=>e===document.activeElement')
+    folder_name.fill('Root folder test')
+    page.locator('#workspace-content').focus()
+    page.evaluate("harness.state.tabs.find(t=>t.id===6).title='Refreshed root tab';harness.emit()")
+    page.wait_for_function("document.querySelector('[data-tab-id=\"6\"] .ws-main')?.textContent==='Refreshed root tab'")
+    assert folder_name.input_value()=='Root folder test'
+    folder_form.locator('button[type=submit]').click()
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='folder'&&c.arg.name==='Root folder test'&&c.arg.parentId==='root')")
+    folder_form.wait_for(state='detached')
+    page.evaluate("harness.state.tabs.find(t=>t.id===6).title='Root tab';harness.emit()")
+    page.locator('[data-bookmark-id="nested"] .ws-main').click(button='right')
+    page.get_by_role('menuitem',name='Create nested folder…').click()
+    assert_contextual_accent(folder_form)
+    folder_name.fill('Cancelled nested folder');folder_name.press('Escape')
+    folder_form.wait_for(state='detached')
+    assert not page.evaluate("harness.calls.some(c=>c.workspaceAction==='folder'&&c.arg.name==='Cancelled nested folder')")
+    page.locator('[data-bookmark-id="nested"] .ws-main').click(button='right')
+    page.get_by_role('menuitem',name='Create nested folder…').click()
+    folder_name.fill('Nested folder test');folder_name.press('Enter')
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='folder'&&c.arg.name==='Nested folder test'&&c.arg.parentId==='nested')")
+    folder_form.wait_for(state='detached')
+    page.locator('#workspace-content').focus();page.keyboard.press('Escape')
+    print('PASS: contextual root/nested folder creation, focus, refresh persistence and Escape')
     page.get_by_role('button',name='Workspace options').click()
     page.get_by_role('menuitem',name='Redo last Arcbery action').click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='redo')")
@@ -736,6 +769,8 @@ with sync_playwright() as p:
     assert page.locator('[aria-selected="true"]').count() == 3
     nested.locator('.ws-main').click(button='right')
     page.get_by_role('menuitem',name='Save to bookmarks (3 items)…').click()
+    assert_contextual_accent(page.locator('.ws-group-form'))
+    assert page.locator('.ws-group-form input').evaluate('e=>e===document.activeElement')
     page.get_by_placeholder('Folder name').fill('Mixed folder')
     page.get_by_placeholder('Folder name').press('Enter')
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='saveSelection'&&c.arg.name==='Mixed folder')")
@@ -792,7 +827,6 @@ with sync_playwright() as p:
         page.wait_for_function("harness.calls.filter(c=>c.workspaceAction==='undo').length>"+str(before))
     page.locator('.ws-identity').click(button='right')
     page.get_by_role('menuitem',name='Rename workspace…').click()
-    assert_contextual_accent(page.locator('.ws-rename-form'))
     rename = page.get_by_placeholder('Workspace name'); rename.fill('Editing')
     before = page.evaluate("harness.calls.filter(c=>c.workspaceAction==='undo').length")
     rename.press('Control+z'); rename.press('Meta+z')
@@ -873,7 +907,15 @@ with sync_playwright() as p:
     assert page.locator('#workspace-shell').evaluate("e=>e.classList.contains('ws-no-tree-lines')")
     page.locator('.ws-identity').click(button='right')
     assert page.get_by_role('menuitem').all_text_contents()[:3]==['Hide bookmarks','Close workspace','New bookmark folder…']
-    page.keyboard.press('Escape')
+    page.get_by_role('menuitem',name='New bookmark folder…').click()
+    assert_contextual_accent(page.locator('.ws-folder-form'))
+    page.get_by_role('button',name='Cancel folder creation').click()
+    page.locator('.ws-folder-form').wait_for(state='detached')
+    page.locator('.ws-identity').click(button='right')
+    page.get_by_role('menuitem',name='Rename workspace…').click()
+    assert_contextual_accent(page.locator('.ws-rename-form'))
+    page.get_by_placeholder('Workspace name').press('Escape')
+    page.locator('.ws-rename-form').wait_for(state='detached')
     page.evaluate("harness.state.appearance={};harness.emit()")
     page.wait_for_function("document.querySelector('#workspace-shell').style.getPropertyValue('--ws-font-size')==='15px'")
     print('PASS: profile appearance notifications apply exact row geometry and defaults')
@@ -912,6 +954,7 @@ with sync_playwright() as p:
     page.locator('[data-tab-id="6"] .ws-main').click(modifiers=['Meta'])
     page.locator('[data-tab-id="6"] .ws-main').click(button='right')
     page.get_by_role('menuitem',name='Save to bookmarks (2 items)…',exact=True).click()
+    assert_contextual_accent(page.locator('.ws-group-form'))
     page.get_by_placeholder('Folder name').fill('Two roots')
     page.locator('.ws-group-form button[type=submit]').click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='saveSelection'&&c.arg.name==='Two roots')")

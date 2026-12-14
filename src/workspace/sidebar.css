@@ -62,12 +62,11 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 #workspace-shell .ws-line button { padding: 3px 4px; }
 .ws-selection-count { white-space: nowrap; font-size: 11px; opacity: .9; }
 .ws-selection-count[hidden] { display: none !important; }
-.ws-group-form { padding: 4px 2px; }
 .ws-menu { position: fixed; z-index: 10001; display: flex; flex-direction: column; gap: 2px; min-width: 150px; max-width: calc(100vw - 8px); padding: 4px; border: 1px solid light-dark(#cdd1da,#474d57); border-radius: 7px; box-shadow: 0 5px 15px #0004; background: light-dark(#fff,#292d35); color: light-dark(#272b32,#e3e6ec); color-scheme: light dark; font: 12px/1.35 system-ui,sans-serif; }
 .ws-menu-item { text-align: left; padding: 6px 8px; background: transparent; border: 0; color: inherit; font: inherit; border-radius: 4px; cursor: pointer; }
 .ws-menu-item:hover,.ws-menu-item:focus-visible { background: light-dark(#e6e8ed,#414754); outline: none; }
 
-.ws-confirm-delete,.ws-rename-form { border-radius: 6px; padding: 6px; flex-shrink: 0; }
+.ws-confirm-delete,.ws-rename-form,.ws-name-form { border-radius: 6px; padding: 6px; flex-shrink: 0; }
 .ws-confirm-delete p { margin: 2px 0 6px; font-size: 11px; overflow-wrap: anywhere; }
 #workspace-shell .ws-danger { color: light-dark(#a62e19,#ffb6a6); }
 
@@ -220,7 +219,7 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
   --ws-folder-branch-stroke: light-dark(#bcc9e5,#5e739f);
 }
 /* Contextual panes use the current-tab accent so pending actions stand out. */
-#workspace-shell :is(.ws-launcher,.ws-confirm-delete,.ws-rename-form) {
+#workspace-shell :is(.ws-launcher,.ws-confirm-delete,.ws-rename-form,.ws-name-form) {
   border: 1px solid var(--ws-current-stroke);
   background: var(--ws-current-fill);
   color: var(--ws-current-text);
@@ -271,7 +270,7 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 #workspace-shell .ws-line.ws-folder-row.ws-selected:not(.ws-active) .ws-tab-close,
 #workspace-shell .ws-line.ws-folder-row.ws-active-branch:not(.ws-selected) .ws-tab-close { opacity: 1; pointer-events: auto; }
 @media (forced-colors: active) {
-  #workspace-shell :is(.ws-launcher,.ws-confirm-delete,.ws-rename-form) { border-color: Highlight; }
+  #workspace-shell :is(.ws-launcher,.ws-confirm-delete,.ws-rename-form,.ws-name-form) { border-color: Highlight; }
   #workspace-shell .ws-line.ws-active:not(.ws-drop-inside),
   #workspace-shell .ws-line.ws-selected:not(.ws-active):not(.ws-folder-row):not(.ws-drop-inside),
   #workspace-shell .ws-line.ws-folder-row.ws-selected:not(.ws-active):not(.ws-drop-inside),
