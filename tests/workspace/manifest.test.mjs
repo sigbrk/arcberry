@@ -52,3 +52,10 @@ test('native add-on preferences page is packaged with its script and styles',()=
   const html=readFileSync(new URL(options.page,preview),'utf8')
   assert.ok(html.includes('src="settings.mjs"')&&html.includes('href="settings.css"'))
 })
+
+test('close workspace command is assignable without replacing native Close Window',()=>{
+  const name='workspace_close_workspace',fork=JSON.parse(readFileSync(new URL('../../src/manifest.json',import.meta.url),'utf8'))
+  assert.equal(manifest.commands[name].description,'Close workspace')
+  assert.equal(manifest.commands[name].suggested_key,undefined)
+  assert.deepEqual(fork.commands[name],manifest.commands[name])
+})

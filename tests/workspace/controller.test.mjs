@@ -2809,3 +2809,46 @@ test('explicit single ordinary bookmark shortcut targets the selected tab and re
   f.errors.length=0;await f.settle()
   assert.equal((await f.state(id)).tabs.find(t=>t.id===a.id).bookmarkId,null)
 })
+
+test('close workspace shortcut uses the existing saved-workspace close action, independent of sidebar selection',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  await f.cmd(id,'rename',{name:'Project'})
+  await f.cmd(id,'saveTab',{tabId:a.id})
+  const child=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://child.example/',openerTabId:a.id,active:false})
+  await f.settle()
+  const before=await f.state(id),active=await f.api.tabs.get(a.id)
+  const other=f.addWindow({cookieStoreId:cid,url:'https://other.example/'})
+  await f.settle()
+  let queries=0,opened=0
+  const send=f.api.runtime.sendMessage
+  f.api.runtime.sendMessage=async m=>{if(m.workspaceCloseShortcut||m.workspaceBookmarkShortcut||m.workspaceTabActionShortcut){queries++;return {ignore:true}}return send(m)}
+  f.api.sidebarAction.open=async()=>{opened++}
+  f.api.commands.onCommand.emit('workspace_close_workspace',active);await f.settle()
+  assert.equal(queries,0);assert.equal(opened,0)
+  assert.equal(f.wins.has(id),false);assert.equal(f.wins.has(other.id),true)
+  const saved=f.storage[STORAGE_KEY].workspaces[before.workspace.id]
+  assert.equal(saved.status,'closed');assert.equal(saved.folderId,before.root.id)
+  assert.equal(saved.snapshot.length,2)
+  assert.equal(saved.snapshot.find(t=>t.id===child.id).parentId,a.id)
+  assert.equal(saved.snapshot.find(t=>t.id===a.id).bookmarkId,before.root.children[0].id)
+  const fresh=f.addWindow();await f.settle()
+  await f.cmd(fresh.id,'restore',{workspaceId:before.workspace.id});await f.settle()
+  const restored=await f.state(fresh.id)
+  assert.equal(restored.workspace.id,before.workspace.id)
+  assert.equal(restored.root.id,before.root.id)
+  assert.equal(restored.tabs.find(t=>t.url===child.url).parentId,restored.tabs.find(t=>t.url===a.url).id)
+})
+test('close workspace shortcut ignores private windows and falls back to focused normal window without a keypress tab',async()=>{
+  const f=await fixture(),id=f.first.id
+  const privateWin=f.addWindow({incognito:true,url:'https://private.example/'})
+  await f.settle()
+  const privateTab=(await f.api.tabs.query({windowId:privateWin.id}))[0]
+  f.api.commands.onCommand.emit('workspace_close_workspace',{...privateTab,incognito:true})
+  f.api.commands.onCommand.emit('workspace_close_workspace')
+  await f.settle()
+  assert.ok(f.wins.has(id)&&f.wins.has(privateWin.id))
+  await f.api.windows.update(id,{focused:true})
+  f.api.commands.onCommand.emit('workspace_close_workspace');await f.settle()
+  assert.equal(f.wins.has(id),false)
+  assert.equal(f.wins.has(privateWin.id),true)
+})

@@ -3256,7 +3256,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       }).catch(warn)})
     }
     api.commands.onCommand.addListener((name, tab) => {
-      if (!['workspace_toggle_bookmarks','workspace_save_active_tab','workspace_close_selection','workspace_undo','workspace_redo','workspace_new_tab','workspace_mru','workspace_previous_visible_tab','workspace_next_visible_tab','workspace_reload_selection','workspace_hard_reload_selection','workspace_mute_selection','workspace_protect_selection'].includes(name)) return
+      if (!['workspace_toggle_bookmarks','workspace_save_active_tab','workspace_close_selection','workspace_close_workspace','workspace_undo','workspace_redo','workspace_new_tab','workspace_mru','workspace_previous_visible_tab','workspace_next_visible_tab','workspace_reload_selection','workspace_hard_reload_selection','workspace_mute_selection','workspace_protect_selection'].includes(name)) return
       if (tab?.incognito) return
       // The global keyboard walker has its own ordered, nonblocking queue.
       // Do not serialize it behind background metadata or native updates.
@@ -3297,6 +3297,12 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
           if(tabAction){
             await requestCommand(win.id,'selectedTabAction',{...(target?.workspaceId?target:{tabId:tab?.id}),action:tabAction})
             void api.runtime.sendMessage({workspaceCommandResult:true,windowId:win.id,error:''}).catch(()=>{})
+            return
+          }
+          if(name==='workspace_close_workspace'){
+            // Same saved-window closure as the workspace header menu. No
+            // sidebar focus or selection is required.
+            await requestCommand(win.id,'closeWorkspace')
             return
           }
           if(name==='workspace_close_selection'){

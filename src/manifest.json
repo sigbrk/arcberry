@@ -519,6 +519,9 @@
     "workspace_close_selection": {
       "description": "Close selected tabs or unload selected folders"
     },
+    "workspace_close_workspace": {
+      "description": "Close workspace"
+    },
     "workspace_new_tab": {
       "description": "New tab in current workspace identity"
     },

@@ -59,6 +59,7 @@ Use these mappings for a workspace-centric browsing workflow. **Cmd** (⌘) and 
 | Previous tab in Arcbery sidebar order | Control+K | None normally required |
 | Next tab in Arcbery sidebar order | Control+J | None normally required |
 | Close selected tabs or unload selected folders | Cmd+W | Close Tab |
+| Close workspace | Cmd+Shift+W | Close Window |
 | Reload selected tabs or current tab | Cmd+R | Reload |
 | Hard reload selected tabs or current tab | Cmd+Shift+R | Reload (override cache) |
 | Mute or unmute selected tabs or current tab | Control+M | Mute/Unmute Audio |

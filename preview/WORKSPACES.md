@@ -66,6 +66,7 @@ Configure shortcuts in Firefox: `about:addons` → gear → **Manage Extension S
 | Undo last Arcbery action | Unassigned | Unassigned |
 | Redo last Arcbery action | Unassigned | Unassigned |
 | Close selected tabs or unload selected folders | Unassigned | Unassigned |
+| Close workspace | Unassigned | Unassigned |
 | Reload selected tabs or current tab | Unassigned | Unassigned |
 | Hard reload selected tabs or current tab | Unassigned | Unassigned |
 | Mute or unmute selected tabs or current tab | Unassigned | Unassigned |
@@ -82,6 +83,8 @@ With sidebar focus, Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z are also handled locally for
 See the [README shortcut table](https://github.com/KRIEGER-04/arcberry#recommended-macos-shortcuts) for recommended macOS mappings and the native commands to release first. Control+K/J navigate the visible live-tab order (including bookmark and tree rows), wrap at the ends and work with the sidebar closed; they do not reorder native Firefox tabs. These are macOS-only manifest defaults, not forced updates to existing custom bindings. The previous-workspace-tab command is a separate most-recently-used action.
 
 Firefox's built-in shortcuts take precedence. On versions exposing `about:keyboard`, release the conflicting native binding first. Not all native bindings are configurable; choose an unused combination if Firefox refuses. The extension cannot directly focus the native address bar. Direct new-tab creation avoids the container replacement race that can disrupt rapid Cmd+T → Cmd+L; native macOS timing still needs verification.
+
+**Close workspace** invokes the same saved-workspace closure as the workspace header menu, regardless of sidebar focus or selection. For Cmd+Shift+W on macOS, release Firefox's native Close Window binding in `about:keyboard`, then assign the Arcbery command in Manage Extension Shortcuts. It ships unassigned.
 
 For macOS Cmd+R and Cmd+Shift+R, release the corresponding native reload bindings in about:keyboard before assigning Arcbery’s reload/hard reload commands. Likewise release the native mute shortcut if customizable, or choose an unused key. No new bindings are assigned automatically. After upgrading, reload the extension and refresh the add-ons shortcut page if the list looks outdated.
 
