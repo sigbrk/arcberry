@@ -2685,13 +2685,14 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   // A later click invalidates any earlier request still awaiting validation.
   async function activateTab(id,ws,arg,fromWalker=false){
     if(!fromWalker)cancelVisibleNavigation(id)
-    const ticket={};activationRequests.set(id,ticket)
+    const ticket={dispatched:false};activationRequests.set(id,ticket)
     const latest=()=>activationRequests.get(id)===ticket
     const superseded=()=>({superseded:true})
     const requireTab=async()=>{
       if(current(id)!==ws||arg.workspaceId!=null&&arg.workspaceId!==ws.id)throw Error('Workspace has changed.')
       const tab=await api.tabs.get(arg.tabId)
       if(tab.windowId!==id||tab.incognito||current(id)!==ws)throw Error('Tab is in another workspace.')
+      if(fromWalker&&tab.url===setupUrl)throw Error('The workspace setup page is not a navigable tab.')
       return tab
     }
     let tab=await requireTab()
@@ -2719,18 +2720,34 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     if(!latest())return superseded()
     traceEvent(id,tab.id,'arcbery-activate')
     const before=nativeActiveTabs.get(id)
+    ticket.dispatched=true
     const updated=await api.tabs.update(tab.id,{active:true})
     // Never let an earlier update response replace a more recent native
     // activation event. Some versions resolve update before onActivated.
-    if(latest()&&updated?.active&&current(id)===ws&&nativeActiveTabs.get(id)===before)
-      nativeActiveTabs.set(id,{tabId:tab.id,workspaceId:ws.id,sequence:++activeSequence})
+    if(!fromWalker&&latest()&&updated?.active&&current(id)===ws&&nativeActiveTabs.get(id)===before)
+      confirmObservedActivation(id,ws,tab.id)
     return latest()?true:superseded()
+  }
+  // An acknowledged update or a targeted native read can establish the
+  // activation even when Firefox delays/omits onActivated. Paint it just as
+  // the native event would, rather than leaving a stale active row or MRU.
+  function confirmObservedActivation(id,ws,tabId){
+    if(current(id)!==ws)return false
+    const signal=nativeActiveTabs.get(id)
+    if(signal?.workspaceId===ws.id&&signal.tabId===tabId)return true
+    touch(id,tabId)
+    nativeActiveTabs.set(id,{tabId,workspaceId:ws.id,sequence:++activeSequence})
+    armActiveCloseSuccessor(id,ws,tabId)
+    void api.runtime.sendMessage({workspaceActiveTab:true,windowId:id,workspaceId:ws.id,tabId}).catch(()=>{})
+    void refresh(id,true).catch(warn)
+    return true
   }
   function cancelVisibleNavigation(id){
     visibleNavigationEpochs.set(id,(visibleNavigationEpochs.get(id)??0)+1)
     visibleNavigationWaiters.get(id)?.resolve({superseded:true})
-    // Queued steps from the earlier sequence will check their epoch before
-    // dispatching; a later explicit click takes precedence over them.
+    visibleNavigationQueues.delete(id)
+    // Queued steps from the earlier sequence check their epoch before
+    // dispatching. A new sequence never waits on their abandoned reads.
   }
   function currentNavigationActive(id,ws,tabs){
     const signal=nativeActiveTabs.get(id)
@@ -2751,86 +2768,195 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       if(message.available===false){clear();return}
       if(!ws||message.workspaceId!==ws.id||!Array.isArray(message.tabIds)||
         !message.tabIds.every(tid=>Number.isInteger(tid)&&tid>=0))return
-      displayedNavigation.set(windowId,{port,workspaceId:ws.id,tabIds:[...new Set(message.tabIds)]})
+      displayedNavigation.set(windowId,{port,workspaceId:ws.id,tabIds:[...new Set(message.tabIds)],activeTabId:Number.isInteger(message.activeTabId)?message.activeTabId:null})
     })
     port.onDisconnect.addListener(clear)
   }
-  async function navigationOrder(id,ws){
-    const native=await boundedRead(api.tabs.query({windowId:id}),new Error('Firefox did not return the current tab list. Retry navigation.'))
-    const activeId=currentNavigationActive(id,ws,native)
+  // A targeted read can confirm the active row while a slow whole-window
+  // query or session reconciliation is stalled. Undefined means IPC timed
+  // out, null means the tab no longer exists or could not be read.
+  const readNavigationTab=tid=>boundedRead(api.tabs.get(tid).catch(()=>null),new Error('Tab read timed out.'),150).catch(()=>undefined)
+  function cachedNavigationOrder(id,ws,activeId){
+    const root=trees.get(ws.id)?.root,tabs=ws.snapshot??[]
+    if(!root||activeId==null||!tabs.some(t=>t.id===activeId))return null
+    const {tabOrder}=projectSidebarRows(tabs.filter(t=>t.url!==setupUrl).map(t=>({...t,active:t.id===activeId})),root,
+      {shelfVisible:ws.bookmarksVisible,expanded:ws.expanded,peekFolders:new Map(windowPeeks(id,ws))})
+    return tabOrder.includes(activeId)?{tabOrder,activeId,source:'cached-projection'}:null
+  }
+  async function navigationOrder(id,ws,activeHint){
+    const currentDisplay=()=>{const entry=displayedNavigation.get(id);return entry?.workspaceId===ws.id?entry:null}
+    const displayed=currentDisplay()
+    let rows=displayed?.tabIds
+    const signalBefore=nativeActiveTabs.get(id)
+    const signalId=signalBefore?.workspaceId===ws.id?signalBefore.tabId:null
+    let verifiedActive=null, knownInactive=null
+    // The shortcut callback's native tab is only a hint (queued keypresses
+    // can carry the previous active tab). A fresh targeted read verifies it.
+    // Never wait for a bulk query when the rendered logical order suffices.
+    for(const tid of [...new Set([signalId,activeHint,displayed?.activeTabId])]){
+      if(!Number.isInteger(tid))continue
+      const actual=await readNavigationTab(tid)
+      const signal=nativeActiveTabs.get(id)
+      if(signal!==signalBefore&&signal?.workspaceId===ws.id){
+        verifiedActive=signal.tabId;break
+      }
+      if(actual?.windowId===id&&actual.active&&!actual.incognito){
+        verifiedActive=tid;confirmObservedActivation(id,ws,tid);break
+      }
+      if(tid===signalId){
+        if(actual===undefined&&rows?.includes(tid)){verifiedActive=tid;break}
+        knownInactive=tid
+      }
+    }
+    rows=currentDisplay()?.tabIds
+    if(rows?.includes(verifiedActive))return {tabOrder:rows,activeId:verifiedActive,source:'sidebar'}
+    let native
+    try{native=await boundedRead(api.tabs.query({windowId:id}),new Error('Firefox did not return the current tab list. Retry navigation.'))}
+    catch(err){
+      const latest=nativeActiveTabs.get(id),active=latest?.workspaceId===ws.id&&latest!==signalBefore?latest.tabId:verifiedActive
+      const order=cachedNavigationOrder(id,ws,active);if(order)return order;throw err
+    }
+    const signal=nativeActiveTabs.get(id)
+    let activeId=signal!==signalBefore&&signal?.workspaceId===ws.id?signal.tabId:verifiedActive??currentNavigationActive(id,ws,native)
+    // If Firefox's event cache disagrees with a targeted native read, do not
+    // keep navigating from the stale row merely because it is still alive.
+    if(verifiedActive==null&&activeId===knownInactive){
+      const reported=native.find(t=>t.active&&t.id!==knownInactive)?.id
+      const actual=reported!=null?await readNavigationTab(reported):null
+      activeId=actual?.windowId===id&&actual.active&&!actual.incognito?actual.id:undefined
+      if(activeId==null){
+        // Rare stale query flags: read live candidates in bounded batches.
+        // The current window's actual active tab must win over old signals.
+        const candidates=native.filter(t=>t.id!==knownInactive&&t.id!==reported),until=Date.now()+450
+        for(let i=0;i<candidates.length&&activeId==null&&Date.now()<until;i+=16){
+          if(nativeActiveTabs.get(id)!==signal){
+            const newer=nativeActiveTabs.get(id)
+            if(newer?.workspaceId===ws.id){activeId=newer.tabId;break}
+          }
+          const actuals=await Promise.all(candidates.slice(i,i+16).map(t=>readNavigationTab(t.id)))
+          activeId=actuals.find(t=>t?.windowId===id&&t.active&&!t.incognito)?.id
+        }
+      }
+      const newer=nativeActiveTabs.get(id)
+      if(newer!==signal&&newer?.workspaceId===ws.id)activeId=newer.tabId
+      if(activeId!=null)confirmObservedActivation(id,ws,activeId)
+      else throw Error('Firefox did not identify the active tab. Retry navigation.')
+    }
     const liveIds=new Set(native.filter(t=>!t.incognito&&t.url!==setupUrl).map(t=>t.id))
-    const displayed=displayedNavigation.get(id)
-    if(displayed?.workspaceId===ws.id){
-      const tabOrder=displayed.tabIds.filter(tid=>liveIds.has(tid))
-      // New or newly revealed active tabs may not be in the last render.
-      // In that case compute their current projection instead of guessing.
+    rows=currentDisplay()?.tabIds
+    if(rows){
+      const tabOrder=rows.filter(tid=>liveIds.has(tid))
       if(tabOrder.includes(activeId))return {tabOrder,activeId,source:'sidebar'}
     }
-    const tree=await boundedRead(readNavigationTree(ws),new Error('Firefox did not return the bookmark tree. Retry navigation.'))
-    const tabs=await boundedRead(tabsFor(id,ws,null,true,tree),new Error('Firefox did not return the current tree tabs. Retry navigation.'))
-    const confirmed=currentNavigationActive(id,ws,tabs)
-    if(confirmed!=null)for(const t of tabs)t.active=t.id===confirmed
-    const {tabOrder}=sidebarRows(id,ws,tabs,tree.root)
-    return {tabOrder,activeId:confirmed,source:'projection'}
+    try{
+      const tree=await boundedRead(readNavigationTree(ws),new Error('Firefox did not return the bookmark tree. Retry navigation.'))
+      const tabs=await boundedRead(tabsFor(id,ws,null,true,tree),new Error('Firefox did not return the current tree tabs. Retry navigation.'))
+      const latest=nativeActiveTabs.get(id)
+      const confirmed=latest!==signal&&latest?.workspaceId===ws.id?latest.tabId:activeId
+      if(confirmed!=null)for(const t of tabs)t.active=t.id===confirmed
+      const {tabOrder}=sidebarRows(id,ws,tabs,tree.root)
+      return {tabOrder,activeId:confirmed,source:'projection'}
+    }catch(err){
+      const latest=nativeActiveTabs.get(id),active=latest?.workspaceId===ws.id&&latest!==signal?latest.tabId:activeId
+      const order=cachedNavigationOrder(id,ws,active);if(order)return order;throw err
+    }
   }
   async function activateVisibleStep(id,ws,tabId){
-    let resolve
+    let resolve,finished=false,probeTimer
     const changed=new Promise(r=>resolve=r)
     const waiter={tabId,resolve}
     visibleNavigationWaiters.set(id,waiter)
     const pending=activateTab(id,ws,{tabId},true)
-    const ticket=activationRequests.get(id)
+    const ticket=activationRequests.get(id),latest=()=>current(id)===ws&&activationRequests.get(id)===ticket
+    waiter.ticket=ticket
     const observed=trackObservation(async()=>{
-      const result=await pending
-      if(result?.superseded)return result
-      // The API may return before the activation event. Only release this
-      // step after native activation is confirmed, not on a void response.
-      if(nativeActiveTabs.get(id)?.tabId===tabId)return true
-      const actual=await api.tabs.get(tabId)
-      if(actual.windowId===id&&actual.active&&current(id)===ws&&activationRequests.get(id)===ticket){
-        nativeActiveTabs.set(id,{tabId,workspaceId:ws.id,sequence:++activeSequence})
-        return true
-      }
-      return changed
+      try{
+        const result=await pending
+        if(result?.superseded||!latest())return {superseded:true}
+        if(nativeActiveTabs.get(id)?.tabId===tabId)return true
+        // A void/early API acknowledgement alone doesn't establish activation.
+        // Leave confirmation to the native event or targeted probe below.
+        return changed
+      }catch(err){return latest()?{unavailable:true,error:err}:{superseded:true}}
     })
-    const timer=setTimeout(()=>resolve({unconfirmed:true}),750)
+    // Do not wait for tabs.update to finish before checking active state.
+    // Firefox may already have selected a discarded/loading tab even though
+    // both the update reply and activation event are delayed.
+    const probe=async()=>{
+      if(finished||!latest())return
+      const before=nativeActiveTabs.get(id),actual=await readNavigationTab(tabId)
+      if(finished||!latest())return
+      if(actual?.windowId===id&&actual.active&&!actual.incognito&&actual.url!==setupUrl&&nativeActiveTabs.get(id)===before){
+        confirmObservedActivation(id,ws,tabId);traceEvent(id,tabId,'walker-probe-confirmed');resolve(true);return
+      }
+      probeTimer=setTimeout(probe,45)
+    }
+    probeTimer=setTimeout(probe,35)
+    const timer=setTimeout(()=>resolve({unavailable:true,unconfirmed:true}),750)
     try{
       const result=await Promise.race([changed,observed])
-      if(result?.unconfirmed){
-        // A read that has not dispatched yet must not activate a stale
-        // target after the next command. A dispatched native mutation itself
-        // cannot be cancelled by a WebExtension.
+      if(result?.unavailable){
+        // Invalidate a not-yet-dispatched activation before trying another
+        // row. Already-dispatched native mutations cannot be cancelled.
         if(activationRequests.get(id)===ticket)activationRequests.delete(id)
-        traceEvent(id,tabId,'walker-unconfirmed')
-        throw Error('Firefox did not confirm the requested tab activation. Retry navigation.')
+        traceEvent(id,tabId,result.unconfirmed?'walker-unconfirmed':'walker-refused')
       }
       if(result===true)traceEvent(id,tabId,'walker-confirmed')
       return result
     }finally{
-      clearTimeout(timer);if(visibleNavigationWaiters.get(id)===waiter)visibleNavigationWaiters.delete(id)
+      finished=true;clearTimeout(timer);clearTimeout(probeTimer);if(visibleNavigationWaiters.get(id)===waiter)visibleNavigationWaiters.delete(id)
     }
   }
-  function requestVisibleNavigation(id,ws,action){
+  function requestVisibleNavigation(id,ws,action,activeHint=null){
     const epoch=visibleNavigationEpochs.get(id)??0
     const currentSequence=()=>current(id)===ws&&(visibleNavigationEpochs.get(id)??0)===epoch
     const previous=visibleNavigationQueues.get(id)??Promise.resolve()
     const task=previous.catch(()=>{}).then(async()=>{
       if(!currentSequence())return {superseded:true}
-      const {tabOrder,activeId,source}=await navigationOrder(id,ws)
+      const {tabOrder,activeId,source}=await navigationOrder(id,ws,activeHint)
       if(!currentSequence())return {superseded:true}
       const direction=action==='previousVisibleTab'?-1:1,index=tabOrder.indexOf(activeId)
       if(Number.isInteger(activeId))traceEvent(id,activeId,'walker-order',{direction,source,row:index+1,count:tabOrder.length})
       if(!tabOrder.length)return true
-      const next=tabOrder[index<0?(direction<0?tabOrder.length-1:0):(index+direction+tabOrder.length)%tabOrder.length]
-      if(next===activeId)return true
-      traceEvent(id,next,'walker-target',{direction,source,row:tabOrder.indexOf(next)+1,count:tabOrder.length})
-      return activateVisibleStep(id,ws,next)
+      // A stale/vanished row or a native refusal must not trap every
+      // subsequent keypress at the same boundary. Try the next row in
+      // exactly the requested direction, without repeatedly trying a row.
+      const start=index<0?(direction<0?tabOrder.length: -1):index,deadline=Date.now()+1500
+      let failed=false
+      for(let step=1;step<=tabOrder.length;step++){
+        if(!currentSequence())return {superseded:true}
+        const next=tabOrder[(start+direction*step+tabOrder.length)%tabOrder.length]
+        if(next===activeId)break
+        traceEvent(id,next,'walker-target',{direction,source,row:tabOrder.indexOf(next)+1,count:tabOrder.length})
+        const result=await activateVisibleStep(id,ws,next)
+        if(result===true||result?.superseded)return result
+        if(!result?.unavailable)break
+        // Confirmation can arrive just after the bounded wait. Check once
+        // before passing an actually selected tab, instead of double-stepping.
+        if(result.unconfirmed||nativeActiveTabs.get(id)?.tabId===next){
+          const actual=await readNavigationTab(next)
+          if(!currentSequence())return {superseded:true}
+          if(actual?.windowId===id&&actual.active&&!actual.incognito&&actual.url!==setupUrl){
+            confirmObservedActivation(id,ws,next);traceEvent(id,next,'walker-confirmed');return true
+          }
+        }
+        failed=true;traceEvent(id,next,'walker-skip',{direction,source,row:tabOrder.indexOf(next)+1,count:tabOrder.length})
+        if(Date.now()>=deadline)break
+        // A separate native activation may have superseded the failed step.
+        // Don't override a deliberate switch to some other actual active tab.
+        const signal=nativeActiveTabs.get(id)
+        if(signal?.workspaceId===ws.id&&signal.tabId!==activeId&&signal.tabId!==next){
+          const actual=await readNavigationTab(signal.tabId)
+          if(actual?.windowId===id&&actual.active)return {superseded:true}
+        }
+      }
+      if(failed)throw Error('Firefox could not activate another visible tab. Retry navigation.')
+      return true
     })
     visibleNavigationQueues.set(id,task)
     const done=()=>{if(visibleNavigationQueues.get(id)===task)visibleNavigationQueues.delete(id)}
     task.then(done,done)
-    // Keep this tracked for idle()/tests, but independent of the structural
-    // mutation queue and of earlier native update completion promises.
+    // Independent of structural metadata and earlier native update replies.
     return trackObservation(()=>task)
   }
   async function command(id, action, arg = {}) {
@@ -3233,7 +3359,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       const ws=current(windowId)
       if(ws){nativeActiveTabs.set(windowId,{tabId,workspaceId:ws.id,sequence:++activeSequence});armActiveCloseSuccessor(windowId,ws,tabId)}
       const waiter=visibleNavigationWaiters.get(windowId)
-      if(waiter?.tabId===tabId)waiter.resolve(true)
+      if(waiter?.tabId===tabId&&waiter.ticket?.dispatched)waiter.resolve(true)
       // The sidebar need not wait for a full tree observation to show the
       // native active tab. Structural projection still follows via refresh.
       if(ws)void api.runtime.sendMessage({workspaceActiveTab:true,windowId,workspaceId:ws.id,tabId}).catch(()=>{})
@@ -3317,7 +3443,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         const dispatch=id=>{
           const ws=current(id);if(!ws)return
           if(Number.isInteger(tab?.id))traceEvent(id,tab.id,'walker-key',{direction:action==='previousVisibleTab'?-1:1})
-          void requestVisibleNavigation(id,ws,action).then(
+          void requestVisibleNavigation(id,ws,action,tab?.id).then(
             ()=>api.runtime.sendMessage({workspaceCommandResult:true,windowId:id,error:''}).catch(()=>{}),
             err=>{warn(err);return api.runtime.sendMessage({workspaceCommandResult:true,windowId:id,error:String(err.message??err)}).catch(()=>{})})
         }

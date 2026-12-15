@@ -158,6 +158,7 @@ with sync_playwright() as p:
         JSON.stringify(harness.navigationOrder?.tabIds)===JSON.stringify(order);
     }""")
     assert page.evaluate("harness.navigationOrder.tabIds").index(4) < page.evaluate("harness.navigationOrder.tabIds").index(6)
+    assert page.evaluate('harness.navigationOrder.activeTabId')==1
     print('PASS: keyboard walker receives the actual logical sidebar order')
 
     # Loaded state applies consistently to cached/native icons, ordinary tabs,

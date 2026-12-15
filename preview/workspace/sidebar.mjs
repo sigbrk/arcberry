@@ -35,7 +35,7 @@ function init() {
   function publishNavigationOrder(available=!classicMode&&!shell.hidden&&!!state){
     if(!browser.runtime.connect)return
     const message=available?{
-      windowId:win.id,workspaceId:state.workspace.id,
+      windowId:win.id,workspaceId:state.workspace.id,activeTabId:state.tabs.find(t=>t.active)?.id??null,
       tabIds:[...new Set(visibleOrder.filter(key=>key.startsWith('t:')).map(key=>Number(key.slice(2))))]
     }:{windowId:win.id,available:false}
     const key=JSON.stringify(message)

@@ -2675,6 +2675,133 @@ test('rapid backward and forward navigation use confirmed activation rather than
     await f.cmd(id,'nextVisibleTab');assert.ok(f.tabs.get(c.id).active)
   }finally{f.api.tabs.query=query;connection.disconnect();await f.settle()}
 })
+test('visible walker confirms a silent activation even while the native update reply is blocked',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://middle.example/',active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://last.example/',active:true})
+  await f.settle()
+  const connection=connectDisplayedOrder(f,id,(await f.state(id)).workspace.id,[a.id,b.id,c.id])
+  const update=f.api.tabs.update,started=deferred(),release=deferred()
+  f.api.tabs.update=async(tid,change)=>{
+    if(tid===b.id&&change.active){
+      // Firefox selected the tab, but neither the event nor the update reply
+      // is delivered promptly. A targeted native read can still confirm it.
+      for(const t of f.tabs.values())if(t.windowId===id)t.active=t.id===tid
+      started.resolve();await release.promise;return clone(f.tabs.get(tid))
+    }
+    return update(tid,change)
+  }
+  try{
+    await shortcutResult(f,'workspace_previous_visible_tab',await f.api.tabs.get(c.id))
+    await beforeDeadline(started.promise,'silent activation')
+    assert.ok(f.tabs.get(b.id).active)
+    await shortcutResult(f,'workspace_previous_visible_tab',await f.api.tabs.get(b.id))
+    assert.ok(f.tabs.get(a.id).active)
+  }finally{release.resolve();f.api.tabs.update=update;connection.disconnect();await f.settle()}
+})
+test('visible walker advances beyond a row which Firefox refuses to activate',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://blocked.example/',active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://last.example/',active:true})
+  await f.settle()
+  const connection=connectDisplayedOrder(f,id,(await f.state(id)).workspace.id,[a.id,b.id,c.id])
+  const update=f.api.tabs.update
+  f.api.tabs.update=async(tid,change)=>{if(tid===b.id&&change.active)throw Error('Firefox refused tab activation');return update(tid,change)}
+  try{
+    await shortcutResult(f,'workspace_previous_visible_tab',await f.api.tabs.get(c.id))
+    assert.ok(f.tabs.get(a.id).active)
+    await shortcutResult(f,'workspace_next_visible_tab',await f.api.tabs.get(a.id))
+    assert.ok(f.tabs.get(c.id).active)
+  }finally{f.api.tabs.update=update;connection.disconnect();await f.settle()}
+})
+test('visible walker uses the published rows when a bulk native tab query is blocked',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://middle.example/',active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://last.example/',active:true})
+  await f.settle()
+  const connection=connectDisplayedOrder(f,id,(await f.state(id)).workspace.id,[a.id,b.id,c.id])
+  const query=f.api.tabs.query,release=deferred()
+  f.api.tabs.query=async options=>{if(options.windowId===id)await release.promise;return query(options)}
+  try{
+    await shortcutResult(f,'workspace_previous_visible_tab',await f.api.tabs.get(c.id))
+    assert.ok(f.tabs.get(b.id).active)
+    await shortcutResult(f,'workspace_previous_visible_tab',await f.api.tabs.get(b.id))
+    assert.ok(f.tabs.get(a.id).active)
+  }finally{release.resolve();f.api.tabs.query=query;connection.disconnect();await f.settle()}
+})
+test('visible walker does not mistake a false activation acknowledgement for a successful step',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://stalled.example/',active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://last.example/',active:true})
+  await f.settle()
+  const connection=connectDisplayedOrder(f,id,(await f.state(id)).workspace.id,[a.id,b.id,c.id])
+  const update=f.api.tabs.update
+  f.api.tabs.update=async(tid,change)=>tid===b.id&&change.active?{...clone(f.tabs.get(tid)),active:true}:update(tid,change)
+  try{
+    await shortcutResult(f,'workspace_previous_visible_tab',await f.api.tabs.get(c.id))
+    assert.ok(f.tabs.get(a.id).active)
+  }finally{f.api.tabs.update=update;connection.disconnect();await f.settle()}
+})
+test('visible walker skips a blocked native tab lookup without dispatching a late activation',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://pending.example/',active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://last.example/',active:true})
+  await f.settle()
+  const connection=connectDisplayedOrder(f,id,(await f.state(id)).workspace.id,[a.id,b.id,c.id])
+  const get=f.api.tabs.get,update=f.api.tabs.update,release=deferred();let bActivations=0
+  f.api.tabs.get=async tid=>{if(tid===b.id)await release.promise;return get(tid)}
+  f.api.tabs.update=async(tid,change)=>{if(tid===b.id&&change.active)bActivations++;return update(tid,change)}
+  try{
+    await shortcutResult(f,'workspace_previous_visible_tab',await f.api.tabs.get(c.id))
+    assert.ok(f.tabs.get(a.id).active)
+  }finally{release.resolve();f.api.tabs.get=get;connection.disconnect();await f.settle();f.api.tabs.update=update}
+  assert.equal(bActivations,0);assert.ok(f.tabs.get(a.id).active)
+})
+test('visible walker can recover an externally changed active row without a native activation event',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://middle.example/',active:true})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://last.example/',active:false})
+  await f.settle()
+  const connection=connectDisplayedOrder(f,id,(await f.state(id)).workspace.id,[a.id,b.id,c.id])
+  // Native active state changed outside Arcbery without an onActivated
+  // event. Recover it even without a keypress tab hint.
+  for(const tab of f.tabs.values())if(tab.windowId===id)tab.active=tab.id===c.id
+  try{await f.cmd(id,'previousVisibleTab');assert.ok(f.tabs.get(b.id).active)}
+  finally{connection.disconnect();await f.settle()}
+})
+test('visible walker can leave a collapsed tree peek missing from the published order while bulk queries stall',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,parent=(await f.state(id)).tabs[0]
+  const child=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://child.example/',openerTabId:parent.id,active:true})
+  const other=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://other.example/',active:false})
+  await f.settle();await f.cmd(id,'foldTab',{tabId:parent.id});await f.settle()
+  const connection=connectDisplayedOrder(f,id,(await f.state(id)).workspace.id,[other.id,parent.id])
+  const query=f.api.tabs.query,release=deferred()
+  f.api.tabs.query=async options=>{if(options.windowId===id)await release.promise;return query(options)}
+  try{
+    await shortcutResult(f,'workspace_previous_visible_tab',await f.api.tabs.get(child.id))
+    assert.ok(f.tabs.get(parent.id).active)
+  }finally{release.resolve();f.api.tabs.query=query;connection.disconnect();await f.settle()}
+})
+test('an explicit tab switch supersedes a blocked navigation order read without blocking the new sequence',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://middle.example/',active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://last.example/',active:true})
+  await f.settle()
+  const ws=(await f.state(id)).workspace,query=f.api.tabs.query,started=deferred(),release=deferred()
+  f.api.tabs.query=async options=>{if(options.windowId===id){started.resolve();await release.promise}return query(options)}
+  let settled=false
+  const old=f.cmd(id,'previousVisibleTab').finally(()=>{settled=true})
+  let connection
+  try{
+    await beforeDeadline(started.promise,'blocked navigation order')
+    await f.cmd(id,'activate',{tabId:b.id})
+    connection=connectDisplayedOrder(f,id,ws.id,[a.id,b.id,c.id])
+    await shortcutResult(f,'workspace_previous_visible_tab',await f.api.tabs.get(b.id))
+    assert.ok(f.tabs.get(a.id).active)
+    assert.equal(settled,false,'the new navigation waited for the cancelled sequence')
+  }finally{release.resolve();await old;f.api.tabs.query=query;connection?.disconnect();await f.settle()}
+  assert.ok(f.tabs.get(a.id).active)
+})
 test('navigation diagnostics distinguish delivered shortcut, chosen nested row, and native activation',async()=>{
   const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
   const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://private.example/SECRET',openerTabId:a.id,active:true})
