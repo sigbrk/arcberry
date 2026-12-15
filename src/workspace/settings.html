@@ -31,7 +31,7 @@
     </section>
     <section aria-labelledby="tabs-heading">
       <h2 id="tabs-heading">Tab behavior</h2>
-      <div class="setting"><div><label for="closeTabPolicy">After closing a tab</label><p class="hint">Prefer the previous or next sibling, then its parent, before falling back to Firefox.</p></div><select id="closeTabPolicy"><option value="native">Firefox default</option><option value="siblings">Prefer tree siblings</option></select></div>
+      <div class="setting"><div><label for="closeTabPolicy">After closing a tab</label><p class="hint">Return to the last active tab, or its nearest visible neighbor. Tree siblings and native Firefox behavior are optional.</p></div><select id="closeTabPolicy"><option value="recent">Previous active tab (default)</option><option value="siblings">Prefer tree siblings</option><option value="native">Firefox default</option></select></div>
     </section>
     <section aria-labelledby="unloading-heading">
       <h2 id="unloading-heading">Performance and unloading</h2>

@@ -191,6 +191,33 @@ export function siblingCloseTargets(tabs,root,{shelfVisible=true,excluding=[]}={
   return result
 }
 
+// Choose a neighboring live row, preferring above, then below, and skipping
+// the entire closing selection. Never wrap to the opposite end of the list.
+export function adjacentCloseTargets(order, excluding=[]) {
+  const excluded=new Set(excluding), result=new Map(), following=new Map()
+  let next=null
+  for(let i=order.length-1;i>=0;i--){
+    following.set(order[i],next)
+    if(!excluded.has(order[i]))next=order[i]
+  }
+  let previous=null
+  for(const id of order){
+    const target=previous??following.get(id)
+    if(target!=null)result.set(id,target)
+    if(!excluded.has(id))previous=id
+  }
+  return result
+}
+
+// Use only observed activations: a newly opened background tab can have
+// a native access timestamp even though the user has never selected it.
+// With no known history (e.g. after restart), prefer a neighboring row.
+export function recentCloseTarget(tabs, history, closingId, excluding=[]) {
+  const excluded=new Set([...excluding,closingId])
+  const candidates=new Set(tabs.filter(t=>!excluded.has(t.id)).map(t=>t.id))
+  return history.find(id=>candidates.has(id))??null
+}
+
 // Firefox 149+ exposes splitViewId, -1 when there is no split.
 export const inSplitView = tab => Number.isInteger(tab.splitViewId) && tab.splitViewId >= 0
 export function domainOf(url) {

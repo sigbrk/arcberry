@@ -1,7 +1,7 @@
 import { backupPaths, dayNumber, weekNumber, writeBackup } from './auto-backup.mjs'
 import { BACKUP_FORMAT, portableTree, sealBackup, verifyBackup, verifyImportedTree } from './backup.mjs'
 import { DEFAULT_CONTAINER, WINDOW_KEY, TAB_KEY, TREE_KEY, STORAGE_KEY, isBlank, isManagedWindow,
-  flattenBookmarks, validBinding, collapsedClosures, matchingTab, canAutoReopen, untitledWorkspaceNumber, domainOf, markdownLinks, inSplitView, isManagementPage, matchesIdentity, faviconOrigin, normalizeAppearance, parseLinkImport, tabDescendants, bookmarkSaveMode, bookmarkSaveIntent, bookmarkAttachmentPath, bookmarkTarget, bookmarkUrlKind, titleLooksLikeAddress, canSaveBookmarkUrl, projectSidebarRows, siblingCloseTargets } from './core.mjs'
+  flattenBookmarks, validBinding, collapsedClosures, matchingTab, canAutoReopen, untitledWorkspaceNumber, domainOf, markdownLinks, inSplitView, isManagementPage, matchesIdentity, faviconOrigin, normalizeAppearance, parseLinkImport, tabDescendants, bookmarkSaveMode, bookmarkSaveIntent, bookmarkAttachmentPath, bookmarkTarget, bookmarkUrlKind, titleLooksLikeAddress, canSaveBookmarkUrl, projectSidebarRows, siblingCloseTargets, adjacentCloseTargets, recentCloseTarget } from './core.mjs'
 
 // One writer protects workspace mutations. Interactive commands take precedence
 // over view refreshes and maintenance; slow observation reads run outside it.
@@ -25,8 +25,18 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   const displayedNavigation=new Map(),nativeActiveTabs=new Map()
   let activeSequence=0
   // Owned native successors are session-local, never portable backup data.
-  const closeSuccessors=new Map()
-  const closeTabPolicy=()=>registry.closeTabPolicy==='siblings'?'siblings':'native'
+  const closeSuccessors=new Map(), closeSuccessorQueues=new Map()
+  // New default: return to the last active tab. An explicit native or tree
+  // preference remains available and is not silently overwritten.
+  const closeTabPolicy=()=>['native','siblings'].includes(registry.closeTabPolicy)?registry.closeTabPolicy:'recent'
+  const managedClosePolicy=()=>closeTabPolicy()!=='native'
+  const eligibleCloseTab=t=>!t.incognito&&!t.pinned&&!inSplitView(t)&&t.url!==setupUrl
+  function queueCloseSuccessors(id,task){
+    const pending=closeSuccessorQueues.get(id)
+    const run=(pending??Promise.resolve()).catch(()=>{}).then(task)
+    closeSuccessorQueues.set(id,run)
+    return run.finally(()=>{if(closeSuccessorQueues.get(id)===run)closeSuccessorQueues.delete(id)})
+  }
   async function setCloseSuccessor(id,tab,target){
     const owned=closeSuccessors.get(id)??new Map()
     if(target==null&&!owned.has(tab.id))return
@@ -47,22 +57,58 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     }
     if(!owned.size)closeSuccessors.delete(id)
   }
-  async function syncCloseSuccessors(id,ws,tabs,excluding=[],onlyTabId=null){
-    if(closeTabPolicy()==='native'&&!closeSuccessors.has(id))return
-    const live=await api.tabs.query({windowId:id}),byId=new Map(live.map(t=>[t.id,t]))
-    const targets=closeTabPolicy()==='siblings'?siblingCloseTargets(tabs,(await treeFor(ws)).root,{shelfVisible:ws.bookmarksVisible,excluding}):new Map()
-    const owned=closeSuccessors.get(id)
-    if(owned)for(const tid of owned.keys())if(!byId.has(tid))owned.delete(tid)
-    for(const t of live){
-      if(onlyTabId!==null&&t.id!==onlyTabId)continue
-      const target=targets.get(t.id)
-      // A native event can remove or move a tab between observations.
-      if(target!=null&&!byId.has(target))continue
-      try{await setCloseSuccessor(id,t,target)}catch(err){
-        const still=await api.tabs.get(t.id).catch(()=>null),next=target==null?null:await api.tabs.get(target).catch(()=>null)
-        if(still?.windowId===id&&(target==null||next?.windowId===id))warn(err)
-      }
+  async function writeCloseSuccessor(id,t,target){
+    try{await setCloseSuccessor(id,t,target)}catch(err){
+      const still=await api.tabs.get(t.id).catch(()=>null),next=target==null?null:await api.tabs.get(target).catch(()=>null)
+      if(still?.windowId===id&&(target==null||next?.windowId===id))warn(err)
     }
+  }
+  function syncCloseSuccessors(id,ws,tabs,excluding=[],onlyTabId=null){
+    if(!managedClosePolicy()&&!closeSuccessors.has(id))return
+    return queueCloseSuccessors(id,async()=>{
+      if(current(id)!==ws)return
+      const policy=closeTabPolicy(),live=(await api.tabs.query({windowId:id})).sort((a,b)=>a.index-b.index),byId=new Map(live.map(t=>[t.id,t]))
+      const eligible=live.filter(eligibleCloseTab),eligibleIds=new Set(eligible.map(t=>t.id))
+      const activeId=currentNavigationActive(id,ws,live)
+      if(activeId!=null&&!recent.get(id)?.length)touch(id,activeId)
+      let siblings=new Map(),neighbors=new Map(),nativeNeighbors=new Map()
+      if(policy!=='native'){
+        const root=(await readNavigationTree(ws)).root
+        // The sidebar's tree order, not Firefox's differently ordered strip.
+        // Recompute with the actual current activation and keep peeks local.
+        const projected=tabs.filter(t=>byId.has(t.id)&&t.url!==setupUrl).map(t=>({...t,active:t.id===activeId}))
+        const {tabOrder}=projectSidebarRows(projected,root,{shelfVisible:ws.bookmarksVisible,expanded:ws.expanded,peekFolders:new Map(windowPeeks(id,ws))})
+        neighbors=adjacentCloseTargets(tabOrder.filter(tid=>eligibleIds.has(tid)),excluding)
+        nativeNeighbors=adjacentCloseTargets(eligible.map(t=>t.id),excluding)
+        if(policy==='siblings')siblings=siblingCloseTargets(projected,root,{shelfVisible:ws.bookmarksVisible,excluding})
+      }
+      const owned=closeSuccessors.get(id)
+      if(owned)for(const tid of owned.keys())if(!byId.has(tid))owned.delete(tid)
+      // Arm the active tab first. Inactive tabs have a local pre-armed
+      // fallback, so quick native activate/close need not wait on metadata.
+      for(const t of [...live].sort((a,b)=>Number(b.id===activeId)-Number(a.id===activeId))){
+        if(onlyTabId!==null&&t.id!==onlyTabId)continue
+        let target
+        if(policy!=='native'&&eligibleIds.has(t.id)){
+          const sibling=siblings.get(t.id)
+          target=(policy==='recent'&&(t.id===activeId||onlyTabId===t.id)?recentCloseTarget(eligible,recent.get(id)??[],t.id,excluding):null)??
+            (eligibleIds.has(sibling)?sibling:null)??neighbors.get(t.id)??nativeNeighbors.get(t.id)
+        }
+        await writeCloseSuccessor(id,t,target)
+      }
+    })
+  }
+  // On activation, prepare the MRU link immediately without waiting for
+  // session metadata, bookmark-tree reads or the background mutation writer.
+  function armActiveCloseSuccessor(id,ws,tabId){
+    if(closeTabPolicy()!=='recent')return
+    void trackObservation(()=>queueCloseSuccessors(id,async()=>{
+      if(current(id)!==ws||closeTabPolicy()!=='recent'||nativeActiveTabs.get(id)?.tabId!==tabId)return
+      const live=(await api.tabs.query({windowId:id})).filter(eligibleCloseTab)
+      if(current(id)!==ws||closeTabPolicy()!=='recent'||nativeActiveTabs.get(id)?.tabId!==tabId)return
+      const tab=live.find(t=>t.id===tabId),target=recentCloseTarget(live,recent.get(id)??[],tabId)
+      if(tab&&target!=null)await writeCloseSuccessor(id,tab,target)
+    })).catch(warn)
   }
   // Debugging is explicitly enabled for one managed window, never persisted.
   // Only categorical fields are retained, not actual URLs, titles or error text.
@@ -575,7 +621,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     notify(id)
     // A completed mutation must not wait for an unrelated new tab's session
     // metadata merely to rebuild the persisted snapshot and close successors.
-    if(!captured||closeTabPolicy()==='siblings')void refresh(id).catch(warn)
+    if(!captured||managedClosePolicy())void refresh(id).catch(warn)
   }
   async function bindWindow(id, ws) {
     if ([...windows].some(([owner, workspaceId]) => owner !== id && workspaceId === ws.id)) {
@@ -2068,9 +2114,9 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const records=[]
     try {
       const ordered=[...selected].reverse()
-      if(closeTabPolicy()==='siblings')ordered.sort((a,b)=>Number(a.active)-Number(b.active))
+      if(managedClosePolicy())ordered.sort((a,b)=>Number(a.active)-Number(b.active))
       for(const tab of ordered){
-        if(tab.active&&!placeholder&&closeTabPolicy()==='siblings')await syncCloseSuccessors(id,ws,tabs,included,tab.id)
+        if(!placeholder&&managedClosePolicy()&&(await api.tabs.get(tab.id).catch(()=>null))?.active)await syncCloseSuccessors(id,ws,tabs,included,tab.id)
         const before=await api.sessions.getRecentlyClosed?.().catch(()=>[])??[]
         await api.tabs.remove(tab.id)
         if(await api.tabs.get(tab.id).catch(()=>null))throw Error('Firefox refused to close a tab.')
@@ -2579,7 +2625,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         break
       }
       case 'closeTabPolicy': {
-        if(!['native','siblings'].includes(arg.policy))throw Error('Invalid tab close behavior.')
+        if(!['native','siblings','recent'].includes(arg.policy))throw Error('Invalid tab close behavior.')
         registry.closeTabPolicy=arg.policy;await save()
         for(const wid of windows.keys()){
           const workspace=current(wid);if(!workspace)continue
@@ -2828,7 +2874,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       case 'closeCurrentTab': {
         const tab=arg.tabId!=null?await tabInWindow(arg.tabId):(await api.tabs.query({windowId:id})).find(t=>t.active)
         if(tab&&!tab.pinned){
-          if(closeTabPolicy()==='siblings'){
+          if(managedClosePolicy()){
             const tree=await readNavigationTree(ws)
             await syncCloseSuccessors(id,ws,await tabsFor(id,ws,null,true,tree),[tab.id],tab.id)
           }
@@ -3185,7 +3231,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     api.tabs.onActivated.addListener(({ windowId,tabId }) => {
       touch(windowId,tabId);traceEvent(windowId,tabId,'tab-activated')
       const ws=current(windowId)
-      if(ws)nativeActiveTabs.set(windowId,{tabId,workspaceId:ws.id,sequence:++activeSequence})
+      if(ws){nativeActiveTabs.set(windowId,{tabId,workspaceId:ws.id,sequence:++activeSequence});armActiveCloseSuccessor(windowId,ws,tabId)}
       const waiter=visibleNavigationWaiters.get(windowId)
       if(waiter?.tabId===tabId)waiter.resolve(true)
       // The sidebar need not wait for a full tree observation to show the
@@ -3225,7 +3271,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     })
     let bookmarkNotifyTimer
     for (const event of [api.bookmarks.onCreated, api.bookmarks.onRemoved, api.bookmarks.onMoved, api.bookmarks.onChanged]) {
-      event.addListener(() => {trees.clear();clearTimeout(bookmarkNotifyTimer);bookmarkNotifyTimer=setTimeout(()=>{for(const id of windows.keys()){notify(id);if(closeTabPolicy()==='siblings')void refresh(id).catch(warn)}},80)})
+      event.addListener(() => {trees.clear();clearTimeout(bookmarkNotifyTimer);bookmarkNotifyTimer=setTimeout(()=>{for(const id of windows.keys()){notify(id);if(managedClosePolicy())void refresh(id).catch(warn)}},80)})
     }
     if(api.alarms && api.tabs.discard) {
       api.alarms.onAlarm.addListener(alarm=>{if(alarm.name==='arcbery-idle-unload')void enqueue(()=>unloadIdle(Date.now(),true),MAINTENANCE).catch(warn)})

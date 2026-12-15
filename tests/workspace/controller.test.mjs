@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createWorkspaceController } from '../../src/workspace/controller.mjs'
-import { TAB_KEY, WINDOW_KEY, STORAGE_KEY, matchingTab, projectTabs, projectSidebarRows, collapsedTabDescendantCount, bookmarkSaveMode, bookmarkSaveIntent, TREE_KEY, siblingCloseTargets } from '../../src/workspace/core.mjs'
+import { TAB_KEY, WINDOW_KEY, STORAGE_KEY, matchingTab, projectTabs, projectSidebarRows, collapsedTabDescendantCount, bookmarkSaveMode, bookmarkSaveIntent, TREE_KEY, siblingCloseTargets, adjacentCloseTargets, recentCloseTarget } from '../../src/workspace/core.mjs'
 
 import { mockBrowser, clone } from './mock-browser.mjs'
 
@@ -2286,11 +2286,81 @@ test('selected-tab shortcuts reload, hard reload and mute only explicit live tab
   assert.equal(f.tabs.get(b.id).reloads.length,2)
   await f.settle()
 })
-test('opt-in native successor policy handles closing siblings, range exclusion and restores default behavior',async()=>{
+test('MRU close targets skip closed or excluded tabs and otherwise prefer the nearest visible row',()=>{
+  const tabs=[{id:1,lastAccessed:10},{id:2,lastAccessed:30},{id:3,lastAccessed:20},{id:4,lastAccessed:30}]
+  assert.equal(recentCloseTarget(tabs,[3,99,1],3),1)
+  assert.equal(recentCloseTarget(tabs,[2,3,1],2,[3]),1)
+  assert.equal(recentCloseTarget(tabs,[],2),null)
+  assert.equal(recentCloseTarget(tabs,[],1),null)
+  assert.deepEqual([...adjacentCloseTargets([4,2,1,3],[2,1])],[[4,3],[2,4],[1,4],[3,4]])
+  assert.equal(adjacentCloseTargets([4,2,1,3]).get(4),2)
+})
+test('default close policy returns to the last active live tab for native and Arcbery close commands',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const make=name=>f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://'+name+'.example/',active:false})
+  const b=await make('b'),c=await make('c'),d=await make('d')
+  await f.settle()
+  assert.equal((await f.state(id)).closeTabPolicy,'recent')
+  await f.api.tabs.update(c.id,{active:true});await f.settle()
+  await f.api.tabs.update(b.id,{active:true});await f.settle()
+  assert.equal(f.tabs.get(b.id).successorTabId,c.id)
+  await f.api.tabs.remove(b.id);await f.settle();assert.ok(f.tabs.get(c.id).active)
+  await f.api.tabs.update(d.id,{active:true});await f.settle()
+  await f.cmd(id,'closeTab',{tabId:d.id});await f.settle();assert.ok(f.tabs.get(c.id).active)
+  await f.cmd(id,'closeCurrentTab',{tabId:c.id});await f.settle();assert.ok(f.tabs.get(a.id).active)
+})
+test('activation arms the native MRU successor even while unrelated session metadata is blocked',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://b.example/',active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://c.example/',active:false})
+  const d=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://d.example/',active:false})
+  await f.settle();await f.api.tabs.update(d.id,{active:true});await f.settle()
+  assert.equal(f.tabs.get(b.id).successorTabId,c.id) // inactive neighbor, not MRU
+  const known=new Set(f.tabs.keys()),get=f.api.sessions.getTabValue,update=f.api.tabs.update
+  const started=deferred(),release=deferred(),armed=deferred()
+  f.api.sessions.getTabValue=async(tid,key)=>{if(!known.has(tid)){started.resolve();await release.promise}return get(tid,key)}
+  f.api.tabs.update=async(tid,change)=>{const result=await update(tid,change);if(tid===b.id&&change.successorTabId===d.id)armed.resolve();return result}
+  try{
+    await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://pending.example/',active:false})
+    await beforeDeadline(started.promise,'blocked session metadata')
+    await f.api.tabs.update(b.id,{active:true})
+    await beforeDeadline(armed.promise,'native close successor')
+    await f.api.tabs.remove(b.id);assert.ok(f.tabs.get(d.id).active)
+  }finally{release.resolve();f.api.sessions.getTabValue=get;f.api.tabs.update=update;await f.settle()}
+})
+test('default range close excludes every selected tab and respects the existing activation history',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://b.example/',active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://c.example/',active:false})
+  const d=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://d.example/',active:false})
+  await f.settle()
+  for(const t of [c,b,d]){await f.api.tabs.update(t.id,{active:true});await f.settle()}
+  await f.cmd(id,'closeTabs',{tabIds:[b.id,d.id]});await f.settle()
+  assert.ok(f.tabs.get(c.id).active);assert.ok(f.tabs.has(a.id));assert.ok(!f.tabs.has(b.id)&&!f.tabs.has(d.id))
+})
+test('no observed previous tab falls back to adjacent sidebar rows, including root bookmarks',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://b.example/',active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://c.example/',active:false})
+  await f.settle()
+  f.tabs.get(b.id).lastAccessed=9999999999999
+  // Only the startup tab has been active. Force shelf order to differ
+  // from native strip order and verify the native close link follows it.
+  await f.cmd(id,'saveTabs',{tabIds:[a.id,c.id]});await f.settle()
+  let state=await f.state(id)
+  const order=projectSidebarRows(state.tabs,state.root,{shelfVisible:true,expanded:state.workspace.expanded}).tabOrder
+  assert.ok(order.includes(a.id)&&order.includes(b.id)&&order.includes(c.id))
+  const expected=adjacentCloseTargets(order,[a.id]).get(a.id)
+  assert.equal(expected,c.id)
+  assert.notEqual(expected,adjacentCloseTargets(state.tabs.map(t=>t.id),[a.id]).get(a.id))
+  assert.equal(f.tabs.get(a.id).successorTabId,expected)
+  await f.api.tabs.remove(a.id);await f.settle();assert.ok(f.tabs.get(expected).active)
+})
+test('opt-in sibling policy handles closing siblings, range exclusion and restores explicit Firefox behavior',async()=>{
   const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0],cid=f.identity.cookieStoreId
   const make=(name,parent)=>f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://'+name+'.example/',openerTabId:parent?.id,active:false})
   const b=await make('b',a),c=await make('c',a),d=await make('d',a),other=await make('other')
-  await f.settle();assert.equal((await f.state(id)).closeTabPolicy,'native')
+  await f.settle();assert.equal((await f.state(id)).closeTabPolicy,'recent')
   await f.cmd(id,'closeTabPolicy',{policy:'siblings'});await f.settle()
   assert.equal(f.tabs.get(c.id).successorTabId,b.id);assert.equal(f.tabs.get(b.id).successorTabId,c.id)
   await f.api.tabs.update(c.id,{active:true});await f.api.tabs.remove(c.id);await f.settle();assert.ok(f.tabs.get(b.id).active)
@@ -2306,7 +2376,7 @@ test('native preferences command is windowless, profile-wide and restricted to t
   const listener=f.api.runtime.onMessage.handlers[0],sender={url:f.api.runtime.getURL('workspace/settings.html')}
   const settings=(action,arg={})=>listener({profileCommand:1,action,arg},sender)
   assert.equal(listener({profileCommand:1,action:'state'},{url:'https://example.org/'}),undefined)
-  const defaults=await settings('state');assert.equal(defaults.closeTabPolicy,'native');assert.equal(defaults.loadedBudget,150);assert.equal(defaults.workspaces.length,0)
+  const defaults=await settings('state');assert.equal(defaults.closeTabPolicy,'recent');assert.equal(defaults.loadedBudget,150);assert.equal(defaults.workspaces.length,0)
   assert.equal(await settings('appearance',{fontSize:19,rowHeight:44,showHeader:false}),true)
   assert.equal(await settings('closeTabPolicy',{policy:'siblings'}),true)
   assert.equal(await settings('loadedBudget',{cap:75}),true)
