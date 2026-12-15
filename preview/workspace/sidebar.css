@@ -147,9 +147,9 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 #workspace-shell .ws-icon-slot { position: relative; display: inline-flex; align-items: center; justify-content: center; height: 24px; }
 #workspace-shell .ws-tab-toggle { color: var(--ws-muted); }
 .ws-tab-disclosure { position: absolute; inset-inline-end: -3px; bottom: -1px; font-size: 11px; line-height: 11px; color: var(--ws-muted); background: light-dark(#f3f4f6,#202226); border-radius: 2px; }
-/* Small trailing pill only exists for a collapsed live tab branch. */
-.ws-child-count { flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center; min-width:18px; padding:3px 5px; border-radius:999px; font-size:clamp(10px,.75em,13px); font-weight:600; font-variant-numeric:tabular-nums; line-height:1; white-space:nowrap; color:var(--ws-muted); background:color-mix(in srgb,currentColor 12%,transparent); }
-.ws-line.ws-active .ws-child-count { color:inherit; }
+/* Collapsed live branches use the current-tab accent. An inset outline
+ * keeps the pill prominent without changing its footprint. */
+.ws-child-count { flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center; min-width:18px; padding:3px 5px; border-radius:999px; font-size:clamp(10px,.75em,13px); font-weight:600; font-variant-numeric:tabular-nums; line-height:1; white-space:nowrap; color:var(--ws-current-text); background:var(--ws-current-fill); outline:1px solid var(--ws-current-stroke); outline-offset:-1px; }
 .ws-line.ws-active-branch .ws-folder-toggle { color: light-dark(#416da9,#b5d0ff); }
 .ws-launcher-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .ws-launcher-head .ws-section-label { margin: 0; }
@@ -274,6 +274,7 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 #workspace-shell .ws-line.ws-folder-row.ws-active-branch:not(.ws-selected) .ws-tab-close { opacity: 1; pointer-events: auto; }
 @media (forced-colors: active) {
   #workspace-shell :is(.ws-launcher,.ws-confirm-delete,.ws-rename-form,.ws-name-form) { border-color: Highlight; }
+  #workspace-shell .ws-child-count { outline-color: Highlight; }
   #workspace-shell .ws-line.ws-active:not(.ws-drop-inside),
   #workspace-shell .ws-line.ws-selected:not(.ws-active):not(.ws-folder-row):not(.ws-drop-inside),
   #workspace-shell .ws-line.ws-folder-row.ws-selected:not(.ws-active):not(.ws-drop-inside),

@@ -1249,6 +1249,19 @@ with sync_playwright() as p:
         if t['id'] in (1,3,5): t['folded']=True
         if t['id']==8: t['discarded']=True
     p=disclosure_page(data)
+    # The active and inactive collapsed-badge pills use the same accent
+    # as the current tab in both color schemes, without adding layout width.
+    for scheme in ('light','dark'):
+        p.emulate_media(color_scheme=scheme)
+        accent=p.locator('[data-tab-id="1"]').evaluate("""e=>{
+            const s=getComputedStyle(e,e.classList.contains("ws-nested")?"::before":null);return [s.backgroundColor,getComputedStyle(e).color,s.outlineColor]
+        }""")
+        for tid in (1,3):
+            badge=p.locator(f'[data-tab-id="{tid}"] .ws-child-count')
+            assert badge.evaluate("""e=>{
+                const s=getComputedStyle(e);
+                return [s.backgroundColor,s.color,s.outlineColor,s.outlineStyle,s.outlineWidth,s.outlineOffset]
+            }""")==accent+['solid','1px','-1px']
     for tid in (1,3):
         row=p.locator(f'[data-tab-id="{tid}"]')
         badge=row.locator('.ws-child-count')
