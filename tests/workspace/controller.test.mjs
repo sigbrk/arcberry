@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createWorkspaceController } from '../../src/workspace/controller.mjs'
-import { TAB_KEY, WINDOW_KEY, STORAGE_KEY, matchingTab, projectTabs, projectSidebarRows, bookmarkSaveMode, bookmarkSaveIntent, TREE_KEY, siblingCloseTargets } from '../../src/workspace/core.mjs'
+import { TAB_KEY, WINDOW_KEY, STORAGE_KEY, matchingTab, projectTabs, projectSidebarRows, collapsedTabDescendantCount, bookmarkSaveMode, bookmarkSaveIntent, TREE_KEY, siblingCloseTargets } from '../../src/workspace/core.mjs'
 
 import { mockBrowser, clone } from './mock-browser.mjs'
 
@@ -1798,6 +1798,21 @@ test('sidebar projection follows bookmark order, tree order, retained peeks and 
   tabs[3].discarded=true;tabs[1].discarded=true
   assert.deepEqual(projectSidebarRows(tabs,root,{shelfVisible:false}).tabOrder,[3,4,5])
 })
+test('collapsed tab counts include nested live descendants, not other shelf entries, and refresh with the tree',()=>{
+  const root={id:'root',children:[{id:'saved',url:'https://saved.example/'},{id:'other',url:'https://other.example/'}]}
+  let tabs=[{id:1,folded:true},{id:2,parentId:1,folded:true},{id:3,parentId:2,discarded:true},{id:4,parentId:1,active:true},
+    {id:5,bookmarkId:'saved',folded:true},{id:6,parentId:5},{id:7,parentId:6},{id:8,bookmarkId:'other',parentId:1},{id:9,folded:true}]
+  const counts=()=>{const {projection}=projectSidebarRows(tabs,root);return tabs.map(t=>collapsedTabDescendantCount(t,projection.children))}
+  assert.deepEqual(counts(),[3,1,0,0,2,0,0,0,0])
+  // An active child can peek through a collapsed ancestor; the badge still
+  // reports the entire subtree, and expanding the branch removes the count.
+  assert.ok(projectSidebarRows(tabs,root).tabOrder.includes(4))
+  tabs[0].folded=false;assert.equal(counts()[0],0)
+  tabs[0].folded=true;tabs=tabs.filter(t=>t.id!==3)
+  assert.deepEqual(counts().slice(0,3),[2,0,0])
+  tabs.find(t=>t.id===7).parentId=null
+  assert.equal(counts()[3],1)
+})
 test('global visible-tab navigation follows bookmark/tree projection, wraps, and does not move or create tabs',async()=>{
   const f=await fixture(),id=f.first.id,cookieStoreId=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
   const add=async(name,openerTabId)=>f.api.tabs.create({windowId:id,cookieStoreId,url:`https://${name}.example/`,openerTabId,active:false})
@@ -2768,6 +2783,39 @@ test('Cmd+D unpins selected attached and unopened saved pages as one undoable op
   await f.cmd(id,'redo');await f.settle();after=await f.state(id)
   assert.ok(after.tabs.every(t=>!t.bookmarkId));assert.equal(creates.length,0)
   assert.equal(after.root.children.find(n=>n.id===folder.id).children.length,0)
+})
+test('Cmd+D pins an explicit ordinary range without a wrapper folder, preserving native tabs and undo',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,other=(await f.state(id)).tabs[0]
+  const a=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://first.example/',active:false})
+  const child=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://child.example/',openerTabId:a.id,active:false})
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://second.example/',active:false})
+  await f.settle();const before=await f.state(id),tabIds=[a.id,child.id,b.id],send=f.api.runtime.sendMessage
+  const target={workspaceId:before.workspace.id,tabIds,expectedTree:bookmarkSaveIntent(before.tabs,before.root,{tabIds}),selectionKey:'range'}
+  f.api.runtime.sendMessage=async message=>message.workspaceBookmarkShortcut?target:send(message)
+  await shortcutResult(f,'workspace_save_active_tab',await f.api.tabs.get(other.id));await f.settle()
+  let after=await f.state(id)
+  assert.equal(after.tabs.length,before.tabs.length)
+  assert.ok(after.tabs.find(t=>t.id===other.id).active)
+  assert.equal(after.tabs.find(t=>t.id===other.id).bookmarkId,null)
+  assert.ok(tabIds.every(tid=>after.tabs.find(t=>t.id===tid).bookmarkId))
+  assert.equal(after.tabs.find(t=>t.id===child.id).parentId,a.id)
+  assert.equal(after.root.children.length,2)
+  assert.equal(after.root.children.find(n=>n.url===b.url).url,b.url)
+  assert.deepEqual(after.root.children.find(n=>n.children).children.map(n=>n.url),[a.url,child.url])
+  await f.cmd(id,'undo');await f.settle();after=await f.state(id)
+  assert.equal(after.root.children.length,0);assert.ok(after.tabs.every(t=>!t.bookmarkId))
+  await f.cmd(id,'redo');await f.settle();after=await f.state(id)
+  assert.ok(tabIds.every(tid=>after.tabs.find(t=>t.id===tid).bookmarkId))
+})
+test('range pin rejects stale workspace and changed selection before writing bookmarks',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://second.example/',active:false})
+  await f.settle();const s=await f.state(id),tabIds=[a.id,b.id],expectedTree=bookmarkSaveIntent(s.tabs,s.root,{tabIds})
+  await assert.rejects(f.cmd(id,'pinSelection',{workspaceId:'stale',tabIds,expectedTree}),/selected workspace changed/);f.errors.length=0
+  await f.cmd(id,'saveTab',{tabId:b.id});await f.settle()
+  await assert.rejects(f.cmd(id,'pinSelection',{workspaceId:s.workspace.id,tabIds,expectedTree}),/tab tree changed/);f.errors.length=0
+  const after=await f.state(id);assert.equal(after.root.children.length,1);assert.equal(after.tabs.find(t=>t.id===a.id).bookmarkId,null)
+  await f.settle()
 })
 test('range unpin refuses stale and folder IDs before changing any bookmarks',async()=>{
   const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0]

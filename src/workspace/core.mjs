@@ -104,6 +104,21 @@ export function projectTabs(tabs, { shelfVisible = true } = {}) {
   return { roots, children, attached }
 }
 
+// Count the whole live subtree using the same child map as the sidebar.
+// Only collapsed branches need a count; nested collapsed branches still
+// contribute all their descendants. The root itself is never counted.
+export function collapsedTabDescendantCount(tab, children) {
+  if(!tab?.folded)return 0
+  const seen=new Set([tab.id]), pending=[...(children.get(tab.id)??[])]
+  while(pending.length){
+    const child=pending.pop()
+    if(seen.has(child.id))continue
+    seen.add(child.id)
+    for(const descendant of children.get(child.id)??[])pending.push(descendant)
+  }
+  return seen.size-1
+}
+
 // Single logical row projection for both the sidebar and keyboard navigation.
 // Includes offscreen rows, but not hidden descendants or unopened bookmarks in
 // the tab traversal. The caller owns the transient collapsed-folder peek map.

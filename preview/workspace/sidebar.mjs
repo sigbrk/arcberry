@@ -1,4 +1,4 @@
-import { DEFAULT_CONTAINER, projectSidebarRows, isBlank, domainOf, isManagementPage, matchesIdentity, flattenBookmarks, faviconOrigin, normalizeAppearance, folderColors, displayFolderColor, tabDescendants, bookmarkSaveMode, bookmarkSaveIntent } from './core.mjs'
+import { DEFAULT_CONTAINER, projectSidebarRows, collapsedTabDescendantCount, isBlank, domainOf, isManagementPage, matchesIdentity, flattenBookmarks, faviconOrigin, normalizeAppearance, folderColors, displayFolderColor, tabDescendants, bookmarkSaveMode, bookmarkSaveIntent } from './core.mjs'
 const shell = document.getElementById('workspace-shell')
 const classic = document.getElementById('root_container')
 const win = await browser.windows.getCurrent()
@@ -842,6 +842,17 @@ function init() {
       const disclosure = h('span','ws-tab-disclosure',t.folded?'▸':'▾'); disclosure.setAttribute('aria-hidden','true')
       control.append(icon,disclosure); return control
     }
+    const appendCollapsedTabCount = (row,t,children) => {
+      // Peek-only rows have no disclosure of their own.
+      if(!children.length)return
+      const count=collapsedTabDescendantCount(t,projection.children)
+      if(!count)return
+      const badge=h('span','ws-child-count',String(count))
+      badge.title=`${count} child ${count===1?'tab':'tabs'}`
+      badge.setAttribute('aria-hidden','true')
+      row.querySelector('.ws-tab-toggle')?.setAttribute('aria-description',badge.title)
+      row.append(badge)
+    }
     const appendTabStatus = (row,t) => {
       if(!t)return
       {
@@ -867,7 +878,7 @@ function init() {
       const saved=t.bookmarkId&&nodeIndex.get(t.bookmarkId),label=saved?bookmarkTitle(saved):t.title
       const main = titleClick(btn(label || t.url || 'New tab', t.url || 'New tab', ()=>{}, 'ws-main'),e=>selectTab(e,t,()=>run('activate',{tabId:t.id,...(t.bookmarkId?{bookmarkId:t.bookmarkId}:{})})),()=>saved?editBookmark(saved,'title',row):editTab(t,row),t.bookmarkId?bookmarkKey(t.bookmarkId):tabKey(t.id))
       if (t.active) main.setAttribute('aria-current','page')
-      main.draggable = true; row.append(main); markIdentity(row, t); appendTabStatus(row,t)
+      main.draggable = true; row.append(main); appendCollapsedTabCount(row,t,children); markIdentity(row, t); appendTabStatus(row,t)
       const close=btn('×', 'Close tab', e=>{e.stopPropagation();closeTabRow(t,e)}, 'ws-tab-close');close.title='Close tab · Shift-click to close branch';row.append(close)
       return row
     }
@@ -933,7 +944,7 @@ function init() {
         // the open-bookmark command (which may need to navigate a new tab).
         const main = titleClick(btn(bookmarkTitle(b) || b.url,b.url,()=>{},'ws-main'),e=>t?selectTab(e,t,()=>run('activate',{tabId:t.id,bookmarkId:b.id})):selectItem(e,bookmarkKey(b.id),()=>run('openBookmark',{bookmarkId:b.id})),()=>editBookmark(b,'title',row),bookmarkKey(b.id))
         if (t?.active) main.setAttribute('aria-current','page')
-        row.append(main); markIdentity(row, t); appendTabStatus(row,t)
+        row.append(main); appendCollapsedTabCount(row,t,children); markIdentity(row, t); appendTabStatus(row,t)
         if(t){const close=btn('×', 'Close live bookmark tab', e=>{e.stopPropagation();closeTabRow(t,e)}, 'ws-tab-close');close.title='Close tab · Shift-click to close branch';row.append(close)}
         else {row.addEventListener('contextmenu',e=>bookmarkContext(e,b,folderForm));row.append(btn('×','Remove bookmark',e=>{e.stopPropagation();run('removeBookmark',{workspaceId:state.workspace.id,bookmarkId:b.id})},'ws-tab-close'))}
         main.draggable = true
@@ -1103,11 +1114,19 @@ function init() {
         const key=[...selected][0],tab=key.startsWith('t:')&&visible.has(key)?byTab.get(Number(key.slice(2))):null
         if(tab)return Promise.resolve({workspaceId:state.workspace.id,tabId:tab.id})
       }
+      // With no selected saved pages, pin the selected ordinary live forest
+      // directly. Ignore folder headers and use the logical (not DOM) range.
+      const tabIds=visibleOrder.filter(k=>selected.has(k)&&k.startsWith('t:')).map(k=>Number(k.slice(2))).filter(id=>byTab.has(id)&&!byTab.get(id).bookmarkId)
+      if(tabIds.length)return Promise.resolve({workspaceId:state.workspace.id,tabIds,expectedTree:bookmarkSaveIntent(state.tabs,state.root,{tabIds}),selectionKey:selectionKey()})
       return Promise.resolve({ignore:true})
     }
     if(m.workspaceCommandResult){
       error=m.error??''
       if(m.closeResult&&!error)finishCloseSelection(m.closeResult,m.selectionKey,m.workspaceId)
+      if(m.pinResult&&!error&&m.workspaceId===state?.workspace.id){
+        if(selectionKey()===m.selectionKey)clearSelection()
+        report(`Pinned ${m.pinResult.saved} pages.${m.pinResult.skippedBlank?` ${m.pinResult.skippedBlank} blank tabs left open.`:''}`)
+      }
       if(m.unpinResult&&!error&&m.workspaceId===state?.workspace.id){
         if(selectionKey()===m.selectionKey)clearSelection()
         report(`Unpinned ${m.unpinResult.unpinned} saved pages.`)

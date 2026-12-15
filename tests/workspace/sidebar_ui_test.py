@@ -252,6 +252,24 @@ with sync_playwright() as p:
     page.locator('.ws-content').focus();page.keyboard.press('Escape')
     page.evaluate('harness.calls.length=0')
     print('PASS: range Cmd+D routes saved page IDs and unload menu targets selected live tabs')
+    # The same remapped command pins an ordinary-only range rather than
+    # ignoring it or acting on just the native active tab.
+    page.locator('[data-tab-id="1"] .ws-main').click(modifiers=['Meta'])
+    page.locator('[data-tab-id="6"] .ws-main').click(modifiers=['Shift'])
+    selection=page.evaluate('harness.bookmarkShortcut()')
+    assert selection['workspaceId']=='test'
+    assert set(selection['tabIds'])=={1,5,6}
+    assert {row['id'] for row in selection['expectedTree']}=={1,5,6}
+    assert 'bookmarkIds' not in selection
+    # Preserve unpin priority for a mixed selection.
+    page.locator('[data-tab-id="7"] .ws-main').click(modifiers=['Meta'])
+    mixed=page.evaluate('harness.bookmarkShortcut()')
+    assert mixed['bookmarkIds']==['root-live'] and 'tabIds' not in mixed
+    page.locator('[data-tab-id="7"] .ws-main').click(modifiers=['Meta'])
+    page.evaluate("selection=>harness.closeResult({pinResult:{saved:3,skippedBlank:0},workspaceId:selection.workspaceId,selectionKey:selection.selectionKey})",selection)
+    assert page.locator('.ws-selected').count()==0
+    page.locator('.ws-content').focus();page.keyboard.press('Escape')
+    print('PASS: ordinary range Cmd+D routes exact live IDs and clears matching selection on success')
     def check_native_editor_selection(editor):
         # Real pointer events, not programmatic selectionRange changes.
         value = editor.input_value()
@@ -1222,5 +1240,29 @@ with sync_playwright() as p:
     assert abs(offset(parent)-before)<=1,(before,offset(parent))
     p.close()
     print('PASS: tab-tree disclosure keeps the parent at the same viewport position')
+    # Badges count the whole live branch, including nested unloaded tabs,
+    # but only when collapsed. Cover both ordinary and attached bookmark rows.
+    data=json.loads(json.dumps(fixture))
+    data['tabs'] += [tab(8,'Grandchild','https://grand.example/',parent=5),tab(9,'Saved grandchild','https://saved-grand.example/',parent=4)]
+    for t in data['tabs']:
+        if t['id'] in (1,3,5): t['folded']=True
+        if t['id']==8: t['discarded']=True
+    p=disclosure_page(data)
+    for tid in (1,3):
+        row=p.locator(f'[data-tab-id="{tid}"]')
+        badge=row.locator('.ws-child-count')
+        assert badge.inner_text()=='2'
+        assert row.locator('.ws-tab-toggle').get_attribute('aria-description')=='2 child tabs'
+        row.locator('.ws-tab-toggle').click()
+        row.locator('.ws-tab-toggle[aria-expanded="true"]').wait_for()
+        assert badge.count()==0
+        row.locator('.ws-tab-toggle').click()
+        badge.wait_for()
+        assert badge.inner_text()=='2'
+    p.evaluate("()=>{harness.state.tabs=harness.state.tabs.filter(t=>t.id!==8);harness.emit()}")
+    p.wait_for_function("""document.querySelector('[data-tab-id="1"] .ws-child-count')?.textContent==='1'""")
+    assert p.locator('[data-tab-id="6"] .ws-child-count,.ws-folder-row .ws-child-count').count()==0
+    p.close()
+    print('PASS: collapsed live tab badges count nested descendants and update when children close')
     assert not errors,errors
     browser.close()

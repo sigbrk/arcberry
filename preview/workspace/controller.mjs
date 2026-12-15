@@ -2919,6 +2919,12 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         else return pinTabs(id,ws,{tabIds:[tab.id],source:'shortcut'})
         break
       }
+      case 'pinSelection': {
+        if(arg.workspaceId!==ws.id)throw Error('The selected workspace changed. Select the tabs again.')
+        if(!Array.isArray(arg.tabIds)||!arg.tabIds.length)throw Error('Select unsaved tabs to pin.')
+        // Use the existing atomic forest writer without forcing a named group.
+        return pinTabs(id,ws,{tabIds:arg.tabIds,expectedTree:arg.expectedTree,source:'shortcut'})
+      }
       case 'unpinSelection': return unpinSelection(id,ws,arg)
       case 'removeBookmark': {
         // A selected saved entry is a bookmark ID, not the browser's active
@@ -3313,6 +3319,11 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
           if(name==='workspace_save_active_tab'&&Array.isArray(target?.bookmarkIds)){
             const result=await requestCommand(win.id,'unpinSelection',target)
             void api.runtime.sendMessage({workspaceCommandResult:true,windowId:win.id,error:'',unpinResult:result,selectionKey:target.selectionKey,workspaceId:target.workspaceId}).catch(()=>{})
+            return
+          }
+          if(name==='workspace_save_active_tab'&&Array.isArray(target?.tabIds)){
+            const result=await requestCommand(win.id,'pinSelection',target)
+            void api.runtime.sendMessage({workspaceCommandResult:true,windowId:win.id,error:'',pinResult:result,selectionKey:target.selectionKey,workspaceId:target.workspaceId}).catch(()=>{})
             return
           }
           if(target?.bookmarkId)await requestCommand(win.id,'removeBookmark',{workspaceId:target.workspaceId,bookmarkId:target.bookmarkId})

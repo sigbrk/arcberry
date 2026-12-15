@@ -50,7 +50,7 @@ Use these mappings for a workspace-centric browsing workflow. **Cmd** (⌘) and 
 
 | Arcbery command | Recommended shortcut | Native Firefox binding to release first |
 | --- | --- | --- |
-| Toggle active tab or remove selected saved bookmarks | Cmd+D | Bookmark This Page |
+| Toggle active tab or selected tabs/bookmarks | Cmd+D | Bookmark This Page |
 | Toggle workspace bookmarks | Cmd+B | Bookmarks sidebar |
 | Toggle workspace sidebar | Cmd+S | Save Page As |
 | Undo last Arcbery action | Control+Z | Expand/collapse vertical tabs (search for vertical tabs or sidebar) |
