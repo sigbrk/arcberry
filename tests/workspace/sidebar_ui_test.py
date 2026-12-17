@@ -953,11 +953,22 @@ with sync_playwright() as p:
         page.get_by_role('menuitem',name='Save to bookmarks',exact=True).click()
         page.wait_for_function("tid=>harness.calls.some(c=>c.workspaceAction==='saveSelection'&&c.arg.tabIds.length===1&&c.arg.tabIds[0]===tid&&!c.arg.name)",arg=tid)
         assert page.locator('.ws-group-form').count()==0
-    # No save option on a single already-saved row, whether live or unopened.
+    # No redundant pin action, but a single saved page can seed a new folder.
     for bid in ('b1','b2','root-b','root-live','folder'):
         page.locator(f'[data-bookmark-id="{bid}"] .ws-main').click(button='right')
         assert page.get_by_role('menuitem',name='Save to bookmarks',exact=False).count()==0
+        assert page.get_by_role('menuitem',name='Group into folder…',exact=True).count()==(0 if bid=='folder' else 1)
         page.keyboard.press('Escape')
+    for bid, name, tabs, bookmarks in (('root-live','Single live',[7],[]),('root-b','Single unopened',[],['root-b'])):
+        page.locator(f'[data-bookmark-id="{bid}"] .ws-main').click(button='right')
+        page.get_by_role('menuitem',name='Group into folder…',exact=True).click()
+        assert_contextual_accent(page.locator('.ws-group-form'))
+        page.get_by_placeholder('Folder name').fill(name)
+        page.locator('.ws-group-form button[type=submit]').click()
+        page.wait_for_function("name=>harness.calls.some(c=>c.workspaceAction==='groupTabs'&&c.arg.name===name)",arg=name)
+        args=page.evaluate("name=>harness.calls.find(c=>c.workspaceAction==='groupTabs'&&c.arg.name===name).arg",name)
+        assert args['tabIds']==tabs and args['bookmarkIds']==bookmarks and args['source']=='sidebar-menu'
+        page.locator('.ws-group-form').wait_for(state='detached')
     # Parent plus explicitly selected child is still a single tree.
     page.locator('[data-tab-id="1"] .ws-main').focus();page.keyboard.press('Escape')
     page.locator('[data-tab-id="1"] .ws-main').click(modifiers=['Meta'])
@@ -977,7 +988,7 @@ with sync_playwright() as p:
     page.get_by_placeholder('Folder name').fill('Two roots')
     page.locator('.ws-group-form button[type=submit]').click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='saveSelection'&&c.arg.name==='Two roots')")
-    print('PASS: smart bookmarking prompts only for independent roots; no save on already-saved items')
+    print('PASS: smart bookmarking prompts only for independent roots; single saved pages can seed folders without redundant pin actions')
     page.evaluate("()=>{for(let i=0;i<20000;i++)harness.state.root.children.push({id:'big'+i,title:'Large '+i,url:'https://big.example/'+i});harness.emit()}")
     page.wait_for_function("document.querySelector('#workspace-bookmarks')?.classList.contains('ws-virtual')")
     total=page.locator('#workspace-bookmarks').get_attribute('data-row-count')

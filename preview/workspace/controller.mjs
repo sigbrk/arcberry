@@ -1004,7 +1004,12 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     if(expectedTree!==null && JSON.stringify(bookmarkSaveIntent(tabs,root,{tabIds,bookmarkIds}))!==JSON.stringify(expectedTree))throw Error('The tab tree changed. Retry saving the branch.')
     const title = folderName === undefined ? null : String(folderName).trim()
     if (title === '') throw Error('Enter a folder name.')
-    const parent = nodes.get(parentId ?? (title!==null && ids.size+new Set(bookmarkIds).size>1 ? groupParentId(tabs,root,tabIds,bookmarkIds) : ws.folderId))
+    // An explicit named group of one saved page belongs alongside that
+    // page, not at the shelf root. Ordinary direct pinning is unchanged.
+    const singleSavedId=ids.size===1&&!bookmarkIds.length?explicitlySelected[0].bookmarkId:
+      !ids.size&&new Set(bookmarkIds).size===1?bookmarkIds[0]:null
+    const singleSaved=nodes.get(singleSavedId)
+    const parent = nodes.get(parentId ?? (title!==null && (ids.size+new Set(bookmarkIds).size>1||singleSaved?.url) ? groupParentId(tabs,root,tabIds,bookmarkIds) : ws.folderId))
     if (!parent || parent.url || parent.type === 'separator') throw Error('Choose a workspace folder.')
     const { roots, branch } = bookmarkSelection(ws, nodes, bookmarkIds)
     if (branch.has(parent.id)) throw Error('Cannot move a folder into itself or its descendants.')
@@ -1102,7 +1107,10 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const expandedFolders=new Set()
     // Advance the insertion cursor after each top-level item, preserving
     // multi-selection order and leaving nested children at their own indices.
-    let cursor=placement
+    // A named folder wrapping a single pinned page replaces that page at
+    // its current position. An explicit drag/drop placement still wins.
+    let cursor=placement??(title!==null&&parentId==null&&singleSaved?.url&&singleSaved.parentId===parent.id
+      ?{anchorBookmarkId:singleSaved.id,side:'before'}:null)
     const placeOptions=async (parentId,movingId=null)=>{
       if(!cursor||parentId!==parent.id)return {}
       return {index:await bookmarkDropIndex(parentId,cursor,movingId)}

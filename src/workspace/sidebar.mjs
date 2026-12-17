@@ -284,17 +284,17 @@ function init() {
     lastKey='';schedule(true)
   }
 
-  async function groupSelected(args=selectionArgs()) {
-    const {mode}=bookmarkSaveMode(state.tabs,state.root,args)
-    if(mode==='none')return
+  async function groupSelected(args=selectionArgs(),forceFolder=false) {
+    const {mode,roots}=bookmarkSaveMode(state.tabs,state.root,args)
+    if(forceFolder?roots!==1:mode==='none')return
     args={...args,source:'sidebar-menu',expectedTree:bookmarkSaveIntent(state.tabs,state.root,args)}
-    if(mode==='direct'){
+    if(!forceFolder&&mode==='direct'){
       if(await run('saveSelection',args))clearSelection()
       return
     }
     if(namePrompt?.kind==='group'&&namePrompt.workspaceId===state.workspace.id){namePrompt.form.querySelector('input').focus();return}
     openNamePrompt('group','Save','New bookmark folder name','Cancel grouping',async name=>{
-      if(await run('saveSelection',{...args,name}))clearSelection()
+      if(await run(forceFolder?'groupTabs':'saveSelection',{...args,name}))clearSelection()
     })
   }
   async function copySaveDiagnostics() {
@@ -423,9 +423,13 @@ function init() {
     return run('closeTab',{tabId:tab.id})
   }
   function selectionMenu({includeTransfer=true}={}) {
-    const n=selected.size,args=selectionArgs(),{mode,hasNew,extend}=bookmarkSaveMode(state.tabs,state.root,args)
+    const n=selected.size,args=selectionArgs(),{mode,hasNew,extend,roots}=bookmarkSaveMode(state.tabs,state.root,args)
     const label=extend?'Save child tabs':hasNew?`Save to bookmarks${n>1?` (${n} items)`:''}${mode==='group'?'…':''}`:'Group into folder…'
+    // A saved page can seed a named folder even when there is nothing new
+    // to pin. Keep the separate direct Save child tabs action when applicable.
+    const singlePinned=n===1&&roots===1&&args.tabIds.some(tid=>state.tabs.some(t=>t.id===tid&&t.bookmarkId))
     return [...(mode==='none'?[]:[[label,()=>groupSelected(args)]]),
+      ...(singlePinned?[['Group into folder…',()=>groupSelected(args,true)]]:[]),
       ...(n>1?tabActionMenu(args):[]), ...(includeTransfer?[['Move to workspace…', () => offerTransfer(args)]]:[]), ['Copy links as Markdown',()=>copyMarkdown(args)],
       ...(n>1?[[args.bookmarkIds.length?'Close selected tabs / unload folders':`Close ${n} tabs`,closeSelectedItems]]:[])]
   }
@@ -459,7 +463,7 @@ function init() {
     selectForContext(bookmarkKey(b.id))
     if(selected.size>1){contextMenu(e,selectionMenu());return}
     const items=[]
-    if(b.url)items.push(['Copy URL',()=>copyUrl(b.url)],['Move bookmark to workspace…',()=>offerTransfer({bookmarkId:b.id})])
+    if(b.url)items.push(['Copy URL',()=>copyUrl(b.url)],['Group into folder…',()=>groupSelected({tabIds:[],bookmarkIds:[b.id]},true)],['Move bookmark to workspace…',()=>offerTransfer({bookmarkId:b.id})])
     // Repair live descendants of a saved folder without moving that folder.
     if(!b.url&&bookmarkSaveMode(state.tabs,state.root,{bookmarkIds:[b.id]}).extend)items.push(['Save child tabs',()=>groupSelected({tabIds:[],bookmarkIds:[b.id]})])
     items.push(...bookmarkActions(b))

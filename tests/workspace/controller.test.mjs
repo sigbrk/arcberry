@@ -104,7 +104,7 @@ test('bulk group expands bookmarks and attaches all selected tabs without recrea
   // Preserve the original bookmark URL on re-grouping an attached tab after navigation.
   await f.api.tabs.update(a.id,{url:'https://example.org/navigated'});await f.settle()
   await f.cmd(id,'groupTabs',{tabIds:[a.id],name:'Moved'});await f.settle();s=await f.state(id)
-  const movedBranch=s.root.children.find(x=>x.title==='Moved').children[0];const moved=movedBranch.children[0];assert.equal(moved.url,a.url);assert.equal(movedBranch.children[1].url,child.url)
+  const movedBranch=s.root.children[0].children.find(n=>n.id===branch.id).children.find(n=>n.title==='Moved').children[0];const moved=movedBranch.children[0];assert.equal(moved.url,a.url);assert.equal(movedBranch.children[1].url,child.url)
   assert.equal(s.tabs.find(t=>t.id===a.id).bookmarkId,moved.id);assert.equal(s.tabs.find(t=>t.id===a.id).url,'https://example.org/navigated')
 })
 test('saving a tab to the collapsed shelf reveals it rather than closing it',async()=>{
@@ -795,6 +795,60 @@ test('group selected bookmarks inside their existing nested folder and preserve 
   assert.deepEqual(new Set(group.children.map(n=>n.id)),new Set([...ids,saved.id]));assert.deepEqual(new Set(s.tabs.map(t=>t.id)),new Set([a.id,b.id]));assert.ok(s.workspace.expanded.includes(group.id))
   await f.cmd(id,'undo');await f.settle();s=await f.state(id);assert.deepEqual(s.root,before.root)
   await f.cmd(id,'redo');await f.settle();s=await f.state(id);assert.equal(s.root.children[0].children[0].children.find(n=>!n.url).id,group.id)
+})
+
+test('group a single live pinned page in place and preserve its bookmark, tab and undo history',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0]
+  await f.cmd(id,'saveTab',{tabId:a.id});await f.settle()
+  const {root,tabs}=await f.state(id),original=tabs[0].bookmarkId
+  const left=await f.api.bookmarks.create({parentId:root.id,title:'Before',url:'https://before.example/',index:0})
+  const right=await f.api.bookmarks.create({parentId:root.id,title:'After',url:'https://after.example/'})
+  await f.api.tabs.update(a.id,{url:'https://example.org/navigated'});await f.settle()
+  const before=await f.state(id),args={tabIds:[a.id],bookmarkIds:[]}
+  assert.equal(bookmarkSaveMode(before.tabs,before.root,args).mode,'none')
+  await f.cmd(id,'groupTabs',{...args,name:'Tweets',source:'sidebar-menu',expectedTree:bookmarkSaveIntent(before.tabs,before.root,args)});await f.settle()
+  let s=await f.state(id),group=s.root.children.find(n=>n.title==='Tweets')
+  assert.deepEqual(s.root.children.map(n=>n.id),[left.id,group.id,right.id])
+  assert.deepEqual(group.children.map(n=>n.id),[original]);assert.equal(group.children[0].url,a.url)
+  assert.equal(s.tabs.length,1);assert.equal(s.tabs[0].id,a.id);assert.equal(s.tabs[0].bookmarkId,original)
+  assert.equal(s.tabs[0].url,'https://example.org/navigated');assert.equal(s.tabs[0].active,true)
+  assert.ok(s.workspace.expanded.includes(group.id))
+  await f.cmd(id,'undo');await f.settle();s=await f.state(id)
+  assert.deepEqual(s.root,before.root);assert.equal(s.tabs[0].bookmarkId,original);assert.equal(s.tabs[0].id,a.id)
+  await f.cmd(id,'redo');await f.settle();s=await f.state(id)
+  assert.deepEqual(s.root.children.map(n=>n.id),[left.id,group.id,right.id])
+  assert.equal(s.root.children[1].children[0].id,original);assert.equal(s.tabs[0].bookmarkId,original)
+})
+test('group a single unopened pinned page inside its existing folder without opening it',async()=>{
+  const f=await fixture(),id=f.first.id
+  await f.cmd(id,'folder',{name:'Research'});const parent=(await f.state(id)).root.children[0]
+  const left=await f.api.bookmarks.create({parentId:parent.id,title:'Before',url:'https://before.example/'})
+  const saved=await f.api.bookmarks.create({parentId:parent.id,title:'Tweet',url:'https://tweet.example/'})
+  const right=await f.api.bookmarks.create({parentId:parent.id,title:'After',url:'https://after.example/'})
+  await f.settle()
+  const before=await f.state(id),args={tabIds:[],bookmarkIds:[saved.id]}
+  await f.cmd(id,'groupTabs',{...args,name:'Tweets',source:'sidebar-menu',expectedTree:bookmarkSaveIntent(before.tabs,before.root,args)});await f.settle()
+  let s=await f.state(id),group=s.root.children[0].children.find(n=>n.title==='Tweets')
+  assert.equal(s.root.children.length,1);assert.equal(group.parentId,parent.id)
+  assert.deepEqual(s.root.children[0].children.map(n=>n.id),[left.id,group.id,right.id])
+  assert.deepEqual(group.children.map(n=>n.id),[saved.id]);assert.deepEqual(s.tabs.map(t=>t.id),before.tabs.map(t=>t.id));assert.ok(!s.tabs.some(t=>t.bookmarkId===saved.id))
+  await f.cmd(id,'undo');await f.settle();assert.deepEqual((await f.state(id)).root,before.root)
+  await f.cmd(id,'redo');await f.settle();s=await f.state(id)
+  assert.deepEqual(s.root.children[0].children.map(n=>n.id),[left.id,group.id,right.id]);assert.equal(s.root.children[0].children[1].children[0].id,saved.id)
+})
+test('explicitly grouping a saved parent also saves descendants without changing the direct save action',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0]
+  await f.cmd(id,'saveTab',{tabId:a.id});const original=(await f.state(id)).tabs[0].bookmarkId
+  const child=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://child.example/',openerTabId:a.id,active:false})
+  await f.settle();const before=await f.state(id),args={tabIds:[a.id]}
+  assert.equal(bookmarkSaveMode(before.tabs,before.root,args).extend,true)
+  await f.cmd(id,'groupTabs',{...args,name:'Tweets',expectedTree:bookmarkSaveIntent(before.tabs,before.root,args)});await f.settle()
+  let s=await f.state(id),group=s.root.children[0]
+  assert.equal(group.title,'Tweets');assert.ok(group.children[0].children.some(n=>n.id===original))
+  assert.ok(group.children[0].children.some(n=>n.url===child.url));assert.equal(s.tabs.find(t=>t.id===a.id).bookmarkId,original)
+  assert.ok(s.tabs.find(t=>t.id===child.id).bookmarkId)
+  await f.cmd(id,'undo');await f.settle();s=await f.state(id)
+  assert.deepEqual(s.root,before.root);assert.equal(s.tabs.find(t=>t.id===child.id).bookmarkId,null)
 })
 
 test('group temporary live bookmark children in their containing folder without moving the saved parent',async()=>{
