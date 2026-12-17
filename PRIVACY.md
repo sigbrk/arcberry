@@ -12,6 +12,7 @@ Firefox's own features, such as bookmark synchronization, downloads, network req
 
 - Tabs and sessions: display, organize, activate, discard, close and restore tabs/windows, and preserve workspace metadata.
 - Bookmarks: save and manage native workspace bookmark trees.
+- Menus: show the native Open Link in Workspace submenu for links; use the selected link URL only when the user chooses a destination. No webpage access or injected scripts are required.
 - Cookies and contextual identities: container-aware tab creation and identity management through Firefox.
 - Storage/unlimitedStorage: local registry, snapshots, settings and recovery records.
 - Alarms and downloads: scheduled local backup files and user-requested exports.

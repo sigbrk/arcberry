@@ -59,3 +59,11 @@ test('close workspace command is assignable without replacing native Close Windo
   assert.equal(manifest.commands[name].suggested_key,undefined)
   assert.deepEqual(fork.commands[name],manifest.commands[name])
 })
+
+test('native workspace link menu requires only the menus API, not webpage access',()=>{
+  const fork=JSON.parse(readFileSync(new URL('../../src/manifest.json',import.meta.url),'utf8'))
+  assert.ok(manifest.permissions.includes('menus'))
+  assert.ok(fork.permissions.includes('menus'))
+  assert.ok(!manifest.permissions.includes('<all_urls>'))
+  assert.ok(!manifest.content_scripts?.length)
+})

@@ -1655,6 +1655,140 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     await closeHidden(id, target)
     notifyRegistry()
   }
+  // The native link menu is an explicit workspace choice, not an identity
+  // mismatch or a domain-routing candidate. Open in the destination's actual
+  // container from the first request; never recreate or move a source tab.
+  async function openLinkInWorkspace(source,sourceWorkspaceId,targetId,containerId,url) {
+    if(!canSaveBookmarkUrl(url))throw Error('Only HTTP(S) links can be opened in a workspace.')
+    const live=await api.tabs.get(source.id).catch(()=>null)
+    if(!live||live.incognito||live.windowId!==source.windowId||
+      !isManagedWindow(await getWindow(source.windowId))||current(source.windowId)?.id!==sourceWorkspaceId)
+      throw Error('The source workspace changed. Open the link menu again.')
+    const target=registry.workspaces[targetId]
+    if(!target||target.id===sourceWorkspaceId||target.pendingUntitledName||target.containerId!==containerId)
+      throw Error('The destination workspace or container changed. Open the link menu again.')
+    if(!await identityExists(containerId))throw Error('The destination container no longer exists.')
+    let id=await openWindowFor(target)
+    if(id===null){
+      // Restore in a separate provisional window, never the window where the
+      // user clicked. Native session restoration may return a different ID.
+      const win=await api.windows.create({type:'normal',cookieStoreId:containerId,focused:false})
+      if(!isManagedWindow(win))throw Error('Firefox did not create a normal workspace window.')
+      const provisional=await newWorkspace(win,containerId,true)
+      try{
+        await capture(win.id,null,{successors:false})
+        await restore(win.id,provisional,target.id)
+      }catch(err){
+        // Don't leave an unnecessary launcher on a failed restore, but
+        // never close a window that has received browsing content meanwhile.
+        if(current(win.id)===provisional)try{
+          const revision=tabRevisions.get(win.id)??0,empty=await requireEmpty(win.id,provisional)
+          const native=await api.tabs.query({windowId:win.id})
+          if(empty.length&&empty.every(isEmptyTab)&&native.length&&native.every(isEmptyTab)&&
+            current(win.id)===provisional&&(tabRevisions.get(win.id)??0)===revision){
+            provisional.snapshot=empty;provisional.emptyOnClose=true;await api.windows.remove(win.id)
+          }
+        }catch{}
+        throw err
+      }
+      id=await openWindowFor(target)
+    }
+    const index=id===null?null:await firstOrdinaryIndex(id)
+    if(id===null||current(id)!==target||target.containerId!==containerId||
+      !isManagedWindow(await getWindow(id))||!await identityExists(containerId))
+      throw Error('The destination workspace or container is no longer available.')
+    const tab=await createTab({windowId:id,cookieStoreId:containerId,index,url,active:true})
+    if(tab.windowId!==id||tab.cookieStoreId!==containerId)
+      throw Error('Firefox opened the link outside its requested workspace. The tab has been left open.')
+    target.fresh=false
+    notify(id);void refresh(id).catch(warn)
+    try{await focusWorkspaceWindow(id,target)}
+    catch{throw Error('Link opened in the destination workspace, but Firefox could not focus its window.')}
+    return true
+  }
+  function installWorkspaceLinkMenu(ready){
+    const menus=api.menus
+    if(!menus?.onShown||!menus.onHidden||!menus.onClicked)return
+    const parentId='arcbery-open-link-workspace',prefix=parentId+':'
+    const contexts=['link'],targetUrlPatterns=['http://*/*','https://*/*']
+    // IDs encode both workspace and the container shown at menu creation.
+    // A stale click can never silently select a newly assigned identity.
+    const menuId=ws=>prefix+JSON.stringify([ws.id,ws.containerId])
+    const createMenu=props=>new Promise((resolve,reject)=>{
+      menus.create(props,()=>api.runtime.lastError?reject(Error(api.runtime.lastError.message)):resolve())
+    })
+    const children=new Set()
+    let generation=0,lastSignature='',visible=false
+    // Hidden between menus, especially in private and non-workspace windows.
+    // Only the extension-owned subtree is modified; native menus stay intact.
+    let queue=createMenu({id:parentId,title:'Open Link in Workspace',contexts,targetUrlPatterns,visible:false})
+    void trackObservation(()=>queue).catch(warn)
+    function schedule(info,tab){
+      const turn=++generation
+      const task=queue.catch(()=>{}).then(async()=>{
+        if(turn!==generation)return
+        const show=!!info?.contexts?.includes('link')&&tab&&!tab.incognito&&current(tab.windowId)
+        const wasVisible=visible
+        if(visible){await menus.update(parentId,{visible:false});visible=false}
+        if(!show||info.linkUrl!==undefined&&!canSaveBookmarkUrl(info.linkUrl)){
+          if(info&&wasVisible&&turn===generation)await menus.refresh()
+          return
+        }
+        await ready
+        const source=current(tab.windowId)
+        if(!source||turn!==generation)return
+        const open=new Set(windows.values())
+        const status=ws=>open.has(ws.id)?0:ws.status==='archived'?2:1
+        const targets=Object.values(registry.workspaces).filter(ws=>ws.id!==source.id&&!ws.pendingUntitledName)
+          .sort((a,b)=>status(a)-status(b)||a.name.localeCompare(b.name)||a.id.localeCompare(b.id))
+        if(!targets.length){await menus.refresh();return}
+        const counts=new Map()
+        for(const ws of targets)counts.set(ws.name,(counts.get(ws.name)??0)+1)
+        const identities=targets.some(ws=>counts.get(ws.name)>1)
+          ? await boundedRead(api.contextualIdentities.query({}),Error('Container names unavailable.'),150).catch(()=>[]) : []
+        const identityNames=new Map(identities.map(i=>[i.cookieStoreId,i.name]))
+        const labels=new Map()
+        const items=targets.map(ws=>{
+          let title=ws.name+(counts.get(ws.name)>1?' — '+(identityNames.get(ws.containerId)??ws.containerId):'')+
+            (status(ws)===0?'':status(ws)===1?' (closed)':' (archived)')
+          const count=(labels.get(title)??0)+1;labels.set(title,count)
+          if(count>1)title+=' ('+count+')'
+          return {id:menuId(ws),title:title.replaceAll('&','&&')}
+        })
+        if(turn!==generation)return
+        const signature=JSON.stringify(items)
+        if(signature!==lastSignature){
+          lastSignature=''
+          for(const id of [...children]){await menus.remove(id);children.delete(id)}
+          // Create in display order; callbacks acknowledge actual registration.
+          for(const item of items){
+            await createMenu({...item,parentId,contexts,targetUrlPatterns});children.add(item.id)
+          }
+          lastSignature=signature
+        }
+        if(turn!==generation)return
+        await menus.update(parentId,{visible:true});visible=true
+        if(turn===generation)await menus.refresh()
+      })
+      queue=task
+      void trackObservation(()=>task).catch(warn)
+    }
+    menus.onShown.addListener(schedule)
+    menus.onHidden.addListener(()=>schedule(null,null))
+    menus.onClicked.addListener((info,tab)=>{
+      if(typeof info?.menuItemId!=='string'||!info.menuItemId.startsWith(prefix)||!tab||tab.incognito)return
+      let target
+      try{target=JSON.parse(info.menuItemId.slice(prefix.length))}catch{return}
+      const source=current(tab.windowId)
+      if(!source||!Array.isArray(target)||target.length!==2||!target.every(x=>typeof x==='string')||!Number.isInteger(tab.id))return
+      const url=info.linkUrl
+      // Do not depend on the menu still being visible: Firefox may dispatch
+      // onHidden before onClicked. Revalidate both workspaces in the writer.
+      void enqueue(()=>openLinkInWorkspace(tab,source.id,target[0],target[1],url)).then(
+        ()=>api.runtime.sendMessage({workspaceCommandResult:true,windowId:tab.windowId,error:''}).catch(()=>{}),
+        err=>api.runtime.sendMessage({workspaceCommandResult:true,windowId:tab.windowId,error:String(err.message??err)}).catch(()=>{}))
+    })
+  }
   // Never remove a container, or recursively delete anything during cleanup.
   // The window must have been observed empty before it closed; a pending or
   // unsaved navigation is deliberately not considered an empty workspace.
@@ -3404,6 +3538,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       api.alarms.create('arcbery-idle-unload',{periodInMinutes:1})
       if(api.downloads?.download){api.alarms.onAlarm.addListener(alarm=>{if(alarm.name==='arcbery-auto-backup')void runScheduledBackup().catch(warn)});api.alarms.create('arcbery-auto-backup',{delayInMinutes:1,periodInMinutes:60})}
     }
+    installWorkspaceLinkMenu(ready)
     api.runtime.onConnect?.addListener(connectNavigationSidebar)
     api.runtime.onMessage.addListener((msg,sender) => {
       if(msg?.profileCommand===1){

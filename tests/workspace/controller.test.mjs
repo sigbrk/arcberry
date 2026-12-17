@@ -3097,3 +3097,161 @@ test('close workspace shortcut ignores private windows and falls back to focused
   assert.equal(f.wins.has(id),false)
   assert.equal(f.wins.has(privateWin.id),true)
 })
+
+const linkMenuRoot='arcbery-open-link-workspace'
+const linkMenuItems=f=>[...f.menuItems.values()].filter(m=>m.parentId===linkMenuRoot)
+async function showLinkMenu(f,source,info={contexts:['link'],menuIds:[]}){
+  f.api.menus.onShown.emit(info,source);await f.settle()
+  return linkMenuItems(f)
+}
+async function selectLinkWorkspace(f,source,item,linkUrl){
+  // Firefox can close the native menu before delivering the chosen item.
+  f.api.menus.onHidden.emit()
+  f.api.menus.onClicked.emit({menuItemId:item.id,linkUrl},source)
+  await f.settle()
+}
+test('native link submenu opens directly in the selected existing workspace and its exact container, not a domain-route target',async()=>{
+  const f=await fixture(),id=f.first.id,source=(await f.state(id)).tabs[0]
+  const cid=(await f.api.contextualIdentities.create({name:'Research',color:'blue',icon:'briefcase'})).cookieStoreId
+  const dest=f.addWindow();await f.settle();await f.cmd(dest.id,'initialize',{name:'Research & notes',containerId:cid});await f.settle()
+  const other=f.addWindow();await f.settle();await f.cmd(other.id,'initialize',{name:'Other research',containerId:cid});await f.settle()
+  await f.cmd(id,'routeDomain',{workspaceId:(await f.state(other.id)).workspace.id,url:'https://docs.example/path'})
+  const beforeSource=await f.api.tabs.query({windowId:id}),beforeOther=await f.api.tabs.query({windowId:other.id})
+  const pinned=await f.api.tabs.create({windowId:dest.id,cookieStoreId:cid,url:'https://pinned.example/',pinned:true,active:false,index:0});await f.settle()
+  const url='https://docs.example/path?q=one%20two#section',create=f.api.tabs.create,calls=[]
+  f.api.tabs.create=async conf=>{calls.push(clone(conf));return create(conf)}
+  const items=await showLinkMenu(f,await f.api.tabs.get(source.id))
+  assert.equal(f.menuItems.get(linkMenuRoot).visible,true)
+  assert.deepEqual(f.menuItems.get(linkMenuRoot).contexts,['link'])
+  assert.deepEqual(f.menuItems.get(linkMenuRoot).targetUrlPatterns,['http://*/*','https://*/*'])
+  assert.equal(items.length,2)
+  await selectLinkWorkspace(f,await f.api.tabs.get(source.id),items.find(m=>m.title==='Research && notes'),url)
+  assert.deepEqual(calls,[{windowId:dest.id,cookieStoreId:cid,index:1,url,active:true}])
+  const s=await f.state(dest.id),t=s.tabs.find(t=>t.url===url)
+  assert.ok(t?.active);assert.equal(t.parentId,null);assert.equal(t.bookmarkId,null)
+  assert.equal(s.tabs[0].id,pinned.id);assert.equal(f.wins.get(dest.id).focused,true)
+  assert.deepEqual((await f.api.tabs.query({windowId:id})).map(t=>[t.id,t.url]),beforeSource.map(t=>[t.id,t.url]))
+  assert.deepEqual((await f.api.tabs.query({windowId:other.id})).map(t=>[t.id,t.url]),beforeOther.map(t=>[t.id,t.url]))
+  assert.equal(f.menuItems.get(linkMenuRoot).visible,false)
+})
+test('native link submenu restores a closed workspace in a new window and preserves its saved tree',async()=>{
+  const f=await fixture(),id=f.first.id,source=(await f.state(id)).tabs[0]
+  const dest=f.addWindow();await f.settle();await f.cmd(dest.id,'initialize',{name:'Saved project',newIdentity:'Client'});await f.settle()
+  const t=(await f.state(dest.id)).tabs[0];await f.api.tabs.update(t.id,{url:'https://previous.example/'});await f.settle()
+  await f.cmd(dest.id,'saveActiveTab');await f.settle();const before=await f.state(dest.id)
+  await f.cmd(dest.id,'closeWorkspace');await f.settle()
+  const items=await showLinkMenu(f,await f.api.tabs.get(source.id)),item=items.find(m=>m.title==='Saved project (closed)')
+  assert.ok(item)
+  const url='https://new.example/from-link'
+  await selectLinkWorkspace(f,await f.api.tabs.get(source.id),item,url)
+  const restored=[...f.wins.keys()].find(wid=>wid!==id)
+  assert.ok(restored&&restored!==dest.id)
+  const s=await f.state(restored)
+  assert.equal(s.workspace.id,before.workspace.id);assert.equal(s.workspace.containerId,before.workspace.containerId)
+  assert.equal(s.root.id,before.root.id);assert.ok(s.tabs.some(t=>t.url==='https://previous.example/'&&t.bookmarkId===before.root.children[0].id))
+  assert.ok(s.tabs.some(t=>t.url===url&&t.active&&t.cookieStoreId===before.workspace.containerId))
+  assert.equal(f.wins.get(restored).focused,true);assert.ok(f.tabs.has(source.id))
+  assert.equal(f.wins.size,2);assert.equal(Object.keys(f.storage[STORAGE_KEY].workspaces).length,2)
+})
+test('native link submenu reuses the actual window returned by native session restoration',async()=>{
+  const f=await fixture(),id=f.first.id,source=(await f.state(id)).tabs[0]
+  const dest=f.addWindow();await f.settle();await f.cmd(dest.id,'initialize',{name:'Native session'});await f.settle()
+  const t=(await f.state(dest.id)).tabs[0];await f.api.tabs.update(t.id,{url:'https://native.example/'});await f.settle()
+  const before=await f.state(dest.id),workspaceId=before.workspace.id
+  const nativeRemove=f.api.windows.remove,nativeRecent=f.api.sessions.getRecentlyClosed
+  let recorded=null,restoredId=null
+  f.api.windows.remove=async wid=>{
+    if(wid===dest.id)recorded={window:{id:wid,type:'normal',incognito:false,sessionId:'link-menu-session',tabs:await f.api.tabs.query({windowId:wid})}}
+    return nativeRemove(wid)
+  }
+  f.api.sessions.getRecentlyClosed=async()=>[...(recorded?[clone(recorded)]:[]),...await nativeRecent()]
+  f.api.sessions.restore=async sid=>{
+    assert.equal(sid,'link-menu-session')
+    const old=recorded.window.tabs[0];recorded=null
+    const win=f.addWindow({emit:false,storedId:workspaceId,cookieStoreId:old.cookieStoreId,url:old.url})
+    restoredId=win.id;return {window:win}
+  }
+  await f.cmd(dest.id,'closeWorkspace');await f.settle()
+  const item=(await showLinkMenu(f,await f.api.tabs.get(source.id))).find(m=>m.title==='Native session (closed)')
+  await selectLinkWorkspace(f,await f.api.tabs.get(source.id),item,'https://new.example/native')
+  assert.ok(restoredId);assert.equal(f.wins.size,2);assert.equal(f.wins.get(restoredId).focused,true)
+  const s=await f.state(restoredId)
+  assert.equal(s.workspace.id,workspaceId);assert.equal(s.tabs.length,2)
+  assert.ok(s.tabs.some(t=>t.url==='https://new.example/native'&&t.active))
+  assert.equal(Object.keys(f.storage[STORAGE_KEY].workspaces).length,2)
+})
+test('native link menu updates labels, omits provisional workspaces, and is hidden in private and non-link contexts',async()=>{
+  const f=await fixture(),id=f.first.id,source=(await f.state(id)).tabs[0]
+  const dest=f.addWindow();await f.settle();await f.cmd(dest.id,'initialize',{name:'Project'});await f.settle()
+  const provisional=f.addWindow();await f.settle()
+  const first=await showLinkMenu(f,await f.api.tabs.get(source.id))
+  assert.equal(first.length,1);assert.equal(first[0].title,'Project')
+  await f.cmd(dest.id,'rename',{name:'Project renamed'});await f.settle()
+  f.api.menus.onHidden.emit();await f.settle()
+  assert.equal(f.menuItems.get(linkMenuRoot).visible,false)
+  const second=await showLinkMenu(f,await f.api.tabs.get(source.id))
+  assert.deepEqual(second.map(m=>[m.id,m.title]),[[first[0].id,'Project renamed']])
+  f.api.menus.onShown.emit({contexts:['page']},source);await f.settle()
+  assert.equal(f.menuItems.get(linkMenuRoot).visible,false)
+  const privateWin=f.addWindow({incognito:true});await f.settle();const privateTab=(await f.api.tabs.query({windowId:privateWin.id}))[0]
+  await showLinkMenu(f,{...privateTab,incognito:true});assert.equal(f.menuItems.get(linkMenuRoot).visible,false)
+  const before=f.tabs.size
+  f.api.menus.onClicked.emit({menuItemId:first[0].id,linkUrl:'https://private.example/'},{...privateTab,incognito:true});await f.settle()
+  assert.equal(f.tabs.size,before);assert.ok(f.wins.has(provisional.id))
+})
+test('native link menu refuses unsafe URLs, stale identities and deleted destinations without opening tabs',async()=>{
+  const f=await fixture(),id=f.first.id,source=(await f.api.tabs.query({windowId:id}))[0]
+  const dest=f.addWindow();await f.settle();await f.cmd(dest.id,'initialize',{name:'Project'});await f.settle()
+  const destState=await f.state(dest.id),item=(await showLinkMenu(f,await f.api.tabs.get(source.id)))[0]
+  const count=f.tabs.size
+  f.api.menus.onClicked.emit({menuItemId:item.id,linkUrl:'javascript:alert(1)'},source)
+  await f.controller.idle();assert.match(String(f.errors.pop()),/Only HTTP\(S\)/);assert.equal(f.tabs.size,count)
+  await f.cmd(dest.id,'changeIdentity',{containerId:'firefox-default'});await f.settle()
+  assert.equal((await f.state(dest.id)).workspace.containerId,'firefox-default')
+  const count2=f.tabs.size
+  f.api.menus.onClicked.emit({menuItemId:item.id,linkUrl:'https://wrong.example/'},source)
+  await f.controller.idle();assert.match(String(f.errors.pop()),/destination workspace or container changed/);assert.equal(f.tabs.size,count2)
+  const freshItem=(await showLinkMenu(f,await f.api.tabs.get(source.id)))[0]
+  await f.cmd(dest.id,'closeWorkspace');await f.settle()
+  // Closing an empty workspace may clean it up; if retained, delete it.
+  if(f.storage[STORAGE_KEY].workspaces[destState.workspace.id])await f.cmd(id,'deleteWorkspace',{workspaceId:destState.workspace.id,confirmed:true})
+  await f.settle();const count3=f.tabs.size
+  f.api.menus.onClicked.emit({menuItemId:freshItem.id,linkUrl:'https://deleted.example/'},source)
+  await f.controller.idle();assert.match(String(f.errors.pop()),/destination workspace or container changed/);assert.equal(f.tabs.size,count3)
+})
+test('native link menu restore failure removes only the new empty launcher and never opens the link in the source',async()=>{
+  const f=await fixture(),id=f.first.id,source=(await f.api.tabs.query({windowId:id}))[0]
+  const dest=f.addWindow();await f.settle();await f.cmd(dest.id,'initialize',{name:'Saved project'});await f.settle()
+  const oldUrl='https://saved.example/',old=(await f.state(dest.id)).tabs[0]
+  await f.api.tabs.update(old.id,{url:oldUrl});await f.settle();const target=(await f.state(dest.id)).workspace
+  await f.cmd(dest.id,'closeWorkspace');await f.settle()
+  const item=(await showLinkMenu(f,source)).find(m=>m.title==='Saved project (closed)')
+  const create=f.api.tabs.create;let attemptedLink=false
+  f.api.tabs.create=async conf=>{
+    if(conf.url===oldUrl)throw Error('Native restore failed')
+    if(conf.url==='https://new.example/')attemptedLink=true
+    return create(conf)
+  }
+  f.api.menus.onClicked.emit({menuItemId:item.id,linkUrl:'https://new.example/'},source)
+  await f.controller.idle()
+  assert.match(String(f.errors.pop()),/Native restore failed/)
+  assert.equal(attemptedLink,false);assert.equal(f.wins.size,1);assert.equal(f.tabs.size,1);assert.ok(f.tabs.has(source.id))
+  assert.equal(f.storage[STORAGE_KEY].workspaces[target.id].status,'closed')
+  assert.equal(Object.keys(f.storage[STORAGE_KEY].workspaces).length,2)
+  assert.ok(f.storage[STORAGE_KEY].workspaces[target.id].snapshot.some(t=>t.url===oldUrl))
+  await f.settle()
+})
+test('native link menu labels shared workspace names and archived destinations without guessing by container',async()=>{
+  const f=await fixture(),id=f.first.id,source=(await f.api.tabs.query({windowId:id}))[0]
+  const a=f.addWindow();await f.settle();await f.cmd(a.id,'initialize',{name:'Research',newIdentity:'Client A'});await f.settle()
+  const b=f.addWindow();await f.settle();await f.cmd(b.id,'initialize',{name:'Research',newIdentity:'Client B'});await f.settle()
+  const old=(await f.state(b.id)).tabs[0];await f.api.tabs.update(old.id,{url:'https://saved.example/'});await f.settle();const saved=(await f.state(b.id)).workspace
+  await f.cmd(b.id,'closeWorkspace');await f.settle();await f.cmd(id,'archive',{workspaceId:saved.id});await f.settle()
+  const items=await showLinkMenu(f,source)
+  assert.deepEqual(items.map(m=>m.title),['Research — Client A','Research — Client B (archived)'])
+  await selectLinkWorkspace(f,source,items[1],'https://new.example/')
+  const restored=[...f.wins.keys()].find(w=>w!==id&&w!==a.id),s=await f.state(restored)
+  assert.equal(s.workspace.id,saved.id)
+  assert.ok(s.tabs.some(t=>t.url==='https://new.example/'&&t.cookieStoreId===saved.containerId))
+  assert.ok(!(await f.state(a.id)).tabs.some(t=>t.url==='https://new.example/'))
+})
