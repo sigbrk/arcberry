@@ -740,7 +740,7 @@ with sync_playwright() as p:
     print('PASS: unopened bookmark transfer')
     # Synthetic data transfer mimics a drag starting on a draggable folder title.
     page.evaluate("""()=>{const src=document.querySelector('[data-bookmark-id=\"nested\"] .ws-main'), target=document.querySelector('[data-bookmark-id=\"folder\"]');const dt=new DataTransfer();for(const [el,type] of [[src,'dragstart'],[target,'dragenter'],[target,'dragover'],[target,'drop'],[src,'dragend']])el.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer:dt,clientY:target.getBoundingClientRect().top+target.getBoundingClientRect().height/2}));}""")
-    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='moveBookmark'&&c.arg.bookmarkId==='nested'&&c.arg.parentId==='folder')")
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='moveBookmark'&&c.arg.bookmarkId==='nested'&&c.arg.parentId==='folder'&&c.arg.source==='sidebar-drop')")
     print('PASS: folder-to-folder drag target')
     page.locator('[data-bookmark-id="b2"] .ws-main').click(button='right')
     page.get_by_role('menuitem',name='Reset to original bookmark URL').click()
@@ -1121,7 +1121,7 @@ with sync_playwright() as p:
         page.locator(selector+' .ws-main').click(button='right')
         labels=page.get_by_role('menuitem').all_text_contents()
         if 'bookmark-id' in selector:
-            assert labels[:2]==['Copy URL','Move bookmark to workspace…'],labels
+            assert labels[:3]==['Copy URL','Group into folder…','Move bookmark to workspace…'],labels
             assert 'Copy link as Markdown' in labels and 'Mute tab' not in labels
         else:
             assert labels[:5]==expected,labels
@@ -1197,6 +1197,46 @@ with sync_playwright() as p:
 
     def saved(id, title=None):
         return {'id':id,'title':title or id,'url':'https://example.com/'+id}
+
+    # Both drag paths must identify themselves as sidebar drops. When the
+    # background publishes the moved tab under a collapsed folder, show only
+    # the active-tab peek, without changing the folder's disclosure.
+    for pinned in (False,True):
+        data=json.loads(json.dumps(fixture))
+        data['workspace']['expanded']=[]
+        data['root']['children']=[{'id':'target','title':'Destination','children':[saved('hidden'),saved('existing')]}]
+        if pinned:data['root']['children'].append(saved('dragged'))
+        data['tabs']=[tab(1,'Dragged','https://example.com/dragged',bookmark='dragged' if pinned else None,active=True),
+                      tab(2,'Existing','https://example.com/existing',bookmark='existing')]
+        p=disclosure_page(data)
+        folder=p.locator('[data-bookmark-id="target"]')
+        folder.locator('.ws-folder-toggle[aria-expanded="false"]').wait_for()
+        p.evaluate("""()=>{
+            const src=document.querySelector('[data-tab-id="1"] .ws-main'),target=document.querySelector('[data-bookmark-id="target"]'),dt=new DataTransfer();
+            const y=target.getBoundingClientRect().top+target.getBoundingClientRect().height/2;
+            for(const [el,type] of [[src,'dragstart'],[target,'dragenter'],[target,'dragover'],[target,'drop'],[src,'dragend']])
+                el.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer:dt,clientY:y}));
+        }""")
+        action='moveBookmark' if pinned else 'saveSelection'
+        p.wait_for_function("action=>harness.calls.some(c=>c.workspaceAction===action&&c.arg.parentId==='target'&&c.arg.source==='sidebar-drop')",arg=action)
+        sent=p.evaluate("action=>harness.calls.find(c=>c.workspaceAction===action).arg",action)
+        if pinned:assert sent['bookmarkId']=='dragged'
+        else:assert sent['tabIds']==[1] and sent['bookmarkIds']==[]
+        # Mock the confirmed native bookmark write, not a disclosure change.
+        p.evaluate("""pinned=>{
+            const state=harness.state,folder=state.root.children[0],t=state.tabs[0];
+            const moved=pinned?state.root.children.pop():{id:'dragged',title:'Dragged',url:t.url};
+            folder.children.push(moved);t.bookmarkId=moved.id;
+            state.peekFolders=[['target',t.id]];harness.emit();
+        }""",pinned)
+        p.locator('[data-bookmark-id="target"].ws-peek-folder').wait_for()
+        folder.locator('.ws-folder-toggle[aria-expanded="false"]').wait_for()
+        p.locator('#workspace-bookmarks [data-tab-id="1"].ws-active').wait_for()
+        assert p.locator('#workspace-bookmarks .ws-bookmark').count()==2
+        assert p.locator('[data-bookmark-id="hidden"],[data-bookmark-id="existing"]').count()==0
+        assert not p.evaluate("harness.calls.some(c=>c.workspaceAction==='expand')")
+        p.close()
+    print('PASS: ordinary and saved tab drops preserve collapsed folder disclosure and reveal only the active-tab peek')
 
     def offset(row):
         return row.evaluate("e=>e.getBoundingClientRect().top-e.closest('.ws-content').getBoundingClientRect().top")

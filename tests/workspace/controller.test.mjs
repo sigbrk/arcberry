@@ -1772,6 +1772,88 @@ test('shelf drops save and reorder at native root and nested sibling positions, 
   await f.cmd(id,'undo');await f.settle();assert.deepEqual((await f.state(id)).root.children.map(n=>n.id),[b.id,saved,c.id])
   await f.cmd(id,'undo');await f.settle();s=await f.state(id);assert.deepEqual(s.root.children.map(n=>n.id),[b.id,c.id]);assert.equal(s.tabs.find(t=>t.id===a).bookmarkId,null)
 })
+test('dropping an active ordinary tab into a collapsed folder reveals only its peek, including after redo',async()=>{
+  const f=await fixture(),id=f.first.id,cookieStoreId=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId,url:'https://existing.example/',active:false})
+  await f.cmd(id,'folder',{name:'Destination'});const folder=(await f.state(id)).root.children[0]
+  await f.cmd(id,'saveTab',{tabId:b.id,parentId:folder.id})
+  const unopened=await f.api.bookmarks.create({parentId:folder.id,title:'Unopened',url:'https://unopened.example/'})
+  await f.cmd(id,'expand',{bookmarkId:folder.id});await f.settle()
+  const before=await f.state(id),args={tabIds:[a.id],bookmarkIds:[]}
+  assert.ok(!before.workspace.expanded.includes(folder.id));assert.deepEqual(before.peekFolders,[])
+  await f.cmd(id,'saveSelection',{...args,parentId:folder.id,source:'sidebar-drop',expectedTree:bookmarkSaveIntent(before.tabs,before.root,args)});await f.settle()
+  const check=s=>{
+    assert.deepEqual(s.workspace.expanded,before.workspace.expanded)
+    assert.deepEqual(s.peekFolders,[[folder.id,a.id]])
+    const live=s.tabs.find(t=>t.id===a.id),saved=live.bookmarkId
+    assert.equal(live.active,true);assert.ok(saved);assert.equal(s.tabs.length,2)
+    assert.equal(s.root.children[0].children.length,3);assert.ok(s.root.children[0].children.some(n=>n.id===unopened.id))
+    const rows=projectSidebarRows(s.tabs,s.root,{shelfVisible:true,expanded:s.workspace.expanded,peekFolders:new Map(s.peekFolders)})
+    assert.deepEqual(rows.bookmarkRows.map(r=>r.bookmark.id),[folder.id,saved]);assert.deepEqual(rows.tabOrder,[a.id])
+    return saved
+  }
+  const saved=check(await f.state(id))
+  await f.cmd(id,'undo');await f.settle()
+  let s=await f.state(id);assert.deepEqual(s.root,before.root);assert.deepEqual(s.peekFolders,[]);assert.equal(s.tabs.find(t=>t.id===a.id).bookmarkId,null)
+  await f.cmd(id,'redo');await f.settle();assert.equal(check(await f.state(id)),saved)
+})
+test('dropping a live tree into a collapsed folder peeks at its active child rather than opening the tree',async()=>{
+  const f=await fixture(),id=f.first.id,cookieStoreId=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const child=await f.api.tabs.create({windowId:id,cookieStoreId,url:'https://child.example/',openerTabId:a.id,active:true})
+  await f.cmd(id,'folder',{name:'Destination'});const folder=(await f.state(id)).root.children[0]
+  await f.settle();const before=await f.state(id)
+  assert.ok(!before.workspace.expanded.includes(folder.id))
+  await f.cmd(id,'saveSelection',{tabIds:[a.id],parentId:folder.id,source:'sidebar-drop'});await f.settle()
+  const s=await f.state(id),branch=s.root.children[0].children[0],active=s.tabs.find(t=>t.id===child.id)
+  assert.ok(!s.workspace.expanded.includes(folder.id));assert.ok(s.workspace.expanded.includes(branch.id))
+  assert.deepEqual(s.peekFolders,[[folder.id,child.id]]);assert.equal(active.active,true)
+  assert.equal(branch.children.length,2);assert.equal(branch.children[1].id,active.bookmarkId)
+  const rows=projectSidebarRows(s.tabs,s.root,{shelfVisible:true,expanded:s.workspace.expanded,peekFolders:new Map(s.peekFolders)})
+  assert.deepEqual(rows.bookmarkRows.map(r=>r.bookmark.id),[folder.id,active.bookmarkId]);assert.deepEqual(rows.tabOrder,[child.id])
+})
+test('dropping an already pinned active tab into a collapsed nested folder preserves its bookmark and disclosure',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0]
+  await f.cmd(id,'saveTab',{tabId:a.id});const saved=(await f.state(id)).tabs[0].bookmarkId
+  await f.cmd(id,'folder',{name:'Outer'});let s=await f.state(id),outer=s.root.children.find(n=>!n.url)
+  await f.cmd(id,'folder',{name:'Inner',parentId:outer.id});s=await f.state(id);const inner=s.root.children.find(n=>n.id===outer.id).children[0]
+  const unopened=await f.api.bookmarks.create({parentId:inner.id,title:'Other',url:'https://other.example/'})
+  await f.cmd(id,'expand',{bookmarkId:outer.id});await f.api.tabs.update(a.id,{url:'https://example.org/navigated'});await f.settle()
+  const before=await f.state(id)
+  assert.ok(before.workspace.expanded.includes(outer.id));assert.ok(!before.workspace.expanded.includes(inner.id))
+  await f.cmd(id,'moveBookmark',{bookmarkId:saved,parentId:inner.id,source:'sidebar-drop'});await f.settle()
+  const check=s=>{
+    assert.deepEqual(s.workspace.expanded,before.workspace.expanded);assert.deepEqual(s.peekFolders,[[inner.id,a.id]])
+    const t=s.tabs.find(t=>t.id===a.id)
+    assert.equal(t.bookmarkId,saved);assert.equal(t.url,'https://example.org/navigated');assert.equal(t.active,true)
+    const children=s.root.children.find(n=>n.id===outer.id).children[0].children
+    assert.deepEqual(children.map(n=>n.id),[unopened.id,saved]);assert.equal(children[1].url,a.url)
+    const rows=projectSidebarRows(s.tabs,s.root,{shelfVisible:true,expanded:s.workspace.expanded,peekFolders:new Map(s.peekFolders)})
+    assert.deepEqual(rows.bookmarkRows.map(r=>r.bookmark.id),[outer.id,inner.id,saved]);assert.deepEqual(rows.tabOrder,[a.id])
+  }
+  check(await f.state(id))
+  await f.cmd(id,'undo');await f.settle();assert.deepEqual((await f.state(id)).root,before.root);assert.deepEqual((await f.state(id)).peekFolders,[])
+  await f.cmd(id,'redo');await f.settle();check(await f.state(id))
+})
+test('inactive and mixed sidebar drops preserve existing disclosure without selecting dropped tabs',async()=>{
+  const f=await fixture(),id=f.first.id,cookieStoreId=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId,url:'https://b.example/',active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId,url:'https://c.example/',active:false})
+  await f.cmd(id,'saveTab',{tabId:c.id})
+  await f.cmd(id,'folder',{name:'Destination'});const folder=(await f.state(id)).root.children.find(n=>!n.url)
+  await f.settle();const before=await f.state(id),saved=before.tabs.find(t=>t.id===c.id).bookmarkId
+  assert.ok(!before.workspace.expanded.includes(folder.id))
+  // A range containing an ordinary tab and attached bookmark follows the forest writer.
+  await f.cmd(id,'saveSelection',{tabIds:[b.id,c.id],parentId:folder.id,source:'sidebar-drop'});await f.settle()
+  let s=await f.state(id)
+  assert.deepEqual(s.workspace.expanded,before.workspace.expanded);assert.deepEqual(s.peekFolders,[])
+  assert.equal(s.tabs.find(t=>t.active).id,a.id);assert.equal(s.tabs.find(t=>t.id===c.id).bookmarkId,saved)
+  assert.equal(s.root.children[0].children.length,2)
+  assert.deepEqual(projectSidebarRows(s.tabs,s.root,{shelfVisible:true,expanded:s.workspace.expanded,peekFolders:new Map(s.peekFolders)}).tabOrder,[a.id])
+  // Dropping into an already expanded folder leaves it expanded.
+  await f.cmd(id,'expand',{bookmarkId:folder.id});await f.cmd(id,'saveSelection',{tabIds:[a.id],parentId:folder.id,source:'sidebar-drop'});await f.settle()
+  s=await f.state(id);assert.ok(s.workspace.expanded.includes(folder.id));assert.deepEqual(s.peekFolders,[])
+  assert.deepEqual(new Set(projectSidebarRows(s.tabs,s.root,{shelfVisible:true,expanded:s.workspace.expanded}).tabOrder),new Set([a.id,b.id,c.id]))
+})
 test('drop live nested bookmark into ordinary tray preserves tab ID, reorders and undo restores original bookmark',async()=>{
   const f=await fixture(),id=f.first.id;let s=await f.state(id),a=s.tabs[0].id
   await f.cmd(id,'groupTabs',{tabIds:[a],name:'Folder'});await f.settle();s=await f.state(id);const bid=s.tabs[0].bookmarkId,folder=s.root.children[0].id

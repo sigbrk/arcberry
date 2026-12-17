@@ -1180,7 +1180,11 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     for(const t of selected){const n=newPages.get(bindings.get(t.id));if(n&&!t.customTitle)setAutoTitle(n)}
     diagnostics.stage='complete';diagnostics.saved=bindings.size;diagnostics.nativeFolders=branchFolders.size
     ws.bookmarksVisible=true;ws.fresh=false
-    ws.expanded=[...new Set([...ws.expanded,dest.id,parent.id,...expandedFolders,...added.filter(n=>!n.url).map(n=>n.id)])]
+    // A drag into a collapsed folder must leave its disclosure unchanged.
+    // The shared sidebar projection reveals the active descendant as a peek.
+    // Newly created branch folders may still expand within an open destination.
+    const reveal=source==='sidebar-drop'?[]:[dest.id,parent.id,...expandedFolders]
+    ws.expanded=[...new Set([...ws.expanded,...reveal,...added.filter(n=>!n.url).map(n=>n.id)])]
     trees.delete(ws.id)
     if(moves.length||added.length||bindingChanges.length)pushUndo({kind:'bookmarkGroup',source:ws.id,moves,added,bindingChanges,epoch:treeEpoch})
     return {saved:bindings.size,skippedBlank:selected.filter(blank).length}
@@ -1468,7 +1472,9 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     else if(Number.isInteger(arg.index)){if(arg.index<0||arg.index>(parent.children??[]).length)throw Error('Invalid position.');options.index=arg.index}
     try{await api.bookmarks.move(node.id,options);const check=await getNode(node.id);if(check?.parentId!==parent.id||arg.placement&&(await api.bookmarks.getChildren(parent.id))[options.index]?.id!==node.id)throw Error('Firefox did not move the bookmark to the requested position.')}catch(err){await api.bookmarks.move(node.id,previous).catch(warn);trees.delete(ws.id);throw err}
     const moved=await getNode(node.id)
-    ws.expanded=[...new Set([...ws.expanded,parent.id])];trees.delete(ws.id)
+    // Single saved-tab/bookmark drags use this path instead of saveTabs.
+    if(arg.source!=='sidebar-drop')ws.expanded=[...new Set([...ws.expanded,parent.id])]
+    trees.delete(ws.id)
     pushUndo({kind:'bookmarkMove',source:ws.id,bookmarkId:node.id,previous,afterParent:parent.id,afterIndex:moved.index})
   }
   async function undoBookmarkChange(ws,entry) {

@@ -560,7 +560,7 @@ function init() {
     const {parentId,anchorBookmarkId,side}=destination
     const placement=anchorBookmarkId?{anchorBookmarkId,side}:undefined
     if(item.kind==='bookmark'){
-      if(await run('moveBookmark',{bookmarkId:item.id,parentId,placement}))clearSelection()
+      if(await run('moveBookmark',{bookmarkId:item.id,parentId,placement,source:'sidebar-drop'}))clearSelection()
     }else{
       const args=dropArgs(item)
       if(await run('saveSelection',{...args,parentId,placement,source:'sidebar-drop',expectedTree:bookmarkSaveIntent(state.tabs,state.root,args)}))clearSelection()
