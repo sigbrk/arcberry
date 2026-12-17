@@ -1261,7 +1261,7 @@ with sync_playwright() as p:
         if t['id']==8: t['discarded']=True
     p=disclosure_page(data)
     # The active and inactive collapsed-badge pills use the same accent
-    # as the current tab in both color schemes, without adding layout width.
+    # as the current tab in both color schemes, with a stronger inset outline.
     for scheme in ('light','dark'):
         p.emulate_media(color_scheme=scheme)
         accent=p.locator('[data-tab-id="1"]').evaluate("""e=>{
@@ -1271,8 +1271,8 @@ with sync_playwright() as p:
             badge=p.locator(f'[data-tab-id="{tid}"] .ws-child-count')
             assert badge.evaluate("""e=>{
                 const s=getComputedStyle(e);
-                return [s.backgroundColor,s.color,s.outlineColor,s.outlineStyle,s.outlineWidth,s.outlineOffset]
-            }""")==accent+['solid','1px','-1px']
+                return [s.backgroundColor,s.color,s.outlineColor,s.outlineStyle,s.outlineWidth,s.outlineOffset,s.fontWeight]
+            }""")==accent+['solid','2px','-2px','700']
     for tid in (1,3):
         row=p.locator(f'[data-tab-id="{tid}"]')
         badge=row.locator('.ws-child-count')
