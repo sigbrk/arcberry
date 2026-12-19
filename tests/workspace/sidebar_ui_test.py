@@ -125,6 +125,15 @@ with sync_playwright() as p:
                 page.emulate_media(color_scheme=scheme)
                 actual=panel.evaluate('e=>{const s=getComputedStyle(e);return [s.backgroundColor,s.borderTopColor,s.color,s.borderTopWidth,s.borderTopStyle]}')
                 assert actual == palette+['1px','solid'], (scheme, actual)
+                for field in panel.evaluate("""e=>[...e.querySelectorAll('input,select,textarea')].map(field=>{
+                    const s=getComputedStyle(field);
+                    return {border:[s.borderTopColor,s.borderTopWidth,s.borderTopStyle],
+                        focused:field===document.activeElement,outline:s.outlineStyle,fill:s.backgroundColor};
+                })"""):
+                    assert field['border']==[palette[1],'1px','solid'], (scheme,field)
+                    if field['focused']:
+                        assert field['outline']=='none', (scheme,field)
+                        assert field['fill'] not in (palette[0],'rgba(0, 0, 0, 0)'), (scheme,field)
         finally:
             page.emulate_media(color_scheme=original_scheme)
     assert (root/'preview/workspace/sidebar.css').read_bytes() == (source/'sidebar.css').read_bytes()
@@ -468,13 +477,26 @@ with sync_playwright() as p:
                     row.classList.remove('ws-selected','ws-active','ws-active-branch','ws-drop-inside');
                     const baseClass=row.className;
                     const base=geometry(row);
+                    const guides=[...row.querySelectorAll('.ws-tree-guide')];
+                    const guideGeometry=guide=>{
+                      const rect=guide.getBoundingClientRect(),r=row.getBoundingClientRect();
+                      return [rect.left-r.left,rect.top-r.top,rect.width,rect.height];
+                    };
+                    const baseGuides=guides.map(guideGeometry);
                     for(const state of states){
                       row.className=baseClass+(state?' '+state:'');
                       const g=geometry(row);
                       near(g.x,height/2+depth*step,'Icon center / pill cap');
                       near(g.y,height/2,'Icon vertical center');
-                      if(depth){const left=parseFloat(getComputedStyle(row,'::before').insetInlineStart);near(left,depth*step,'Highlight indentation')}
-                      else if(row.classList.contains('ws-nested'))throw Error('Root row incorrectly indented');
+                      if(depth){
+                        const paint=getComputedStyle(row,'::before');
+                        near(parseFloat(paint.insetInlineStart),depth*step,'Highlight indentation');
+                        if(getComputedStyle(row).isolation!=='isolate')throw Error('Nested row must contain its guide layers');
+                        for(const guide of guides){
+                          if(!(Number(getComputedStyle(guide).zIndex)<Number(paint.zIndex)))throw Error('Guide paints over the rounded highlight');
+                        }
+                      }else if(row.classList.contains('ws-nested'))throw Error('Root row incorrectly indented');
+                      for(const [i,guide] of guides.entries())guideGeometry(guide).forEach((v,j)=>near(v,baseGuides[i][j],'Guide geometry changed'));
                       near(g.x,base.x,'Icon moved on state change');
                       near(g.title,base.title,'Title moved on state change');
                       if(g.title-g.right<5)throw Error('Insufficient icon/title clearance');
@@ -720,7 +742,10 @@ with sync_playwright() as p:
     page.locator('[data-tab-id="5"] .ws-main').click(modifiers=['Meta'])
     page.locator('[data-tab-id="1"]').click(button='right')
     page.get_by_role('menuitem',name='Move to workspace…').click()
-    assert_contextual_accent(page.locator('.ws-confirm-delete').filter(has=page.get_by_role('combobox',name='Destination workspace')))
+    transfer_panel=page.locator('.ws-confirm-delete').filter(has=page.get_by_role('combobox',name='Destination workspace'))
+    assert_contextual_accent(transfer_panel)
+    page.get_by_role('combobox',name='Destination workspace').focus()
+    assert_contextual_accent(transfer_panel)
     page.get_by_role('combobox',name='Destination workspace').select_option('other')
     page.get_by_role('button',name='Confirm workspace transfer').click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='transfer')")
@@ -877,6 +902,10 @@ with sync_playwright() as p:
     assert 'Work' in page.locator('[data-tab-id="2"] .ws-identity-mismatch').get_attribute('title')
     print('PASS: preserved management page displays its actual identity')
     page.locator('.ws-identity').click(button='right');page.get_by_role('menuitem',name='Move workspace into folder…').click()
+    merge_panel=page.locator('.ws-confirm-delete').filter(has=page.get_by_label('Merge destination workspace'))
+    assert_contextual_accent(merge_panel)
+    page.get_by_label('Merge destination workspace').focus()
+    assert_contextual_accent(merge_panel)
     page.get_by_label('Merge destination workspace').select_option('other')
     assert page.get_by_label('Merge destination workspace').locator('option').all_text_contents()==['Research']
     assert 'All bookmarks and ordinary tabs become saved items' not in page.locator('.ws-confirm-delete').first.inner_text()
@@ -942,6 +971,7 @@ with sync_playwright() as p:
     page.get_by_role('menuitem',name='Folder color…').click();page.get_by_role('menuitem',name='Purple',exact=True).click()
     page.wait_for_function("harness.state.folderColors?.folder==='#a36af5'")
     page.locator('[data-bookmark-id="folder"] .ws-main').click(button='right');page.get_by_role('menuitem',name='Import links…').click()
+    assert_contextual_accent(page.locator('.ws-bulk'))
     page.get_by_label('Links to import').fill('https://a.example/\n[Link](https://b.example/)')
     page.get_by_role('button',name='Confirm link import').click();page.get_by_text('Added 2 bookmarks',exact=False).wait_for()
     assert page.evaluate("harness.calls.some(c=>c.workspaceAction==='bulkImport'&&c.arg.parentId==='folder')")

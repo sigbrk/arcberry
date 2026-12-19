@@ -227,6 +227,15 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
   background: var(--ws-current-fill);
   color: var(--ws-current-text);
 }
+/* Contextual fields share the panel's thin accent, not the global blue
+ * focus ring. A subtle fill change distinguishes focused controls. */
+#workspace-shell :is(.ws-launcher,.ws-confirm-delete,.ws-rename-form,.ws-name-form) :is(input,select,textarea) {
+  border-color: var(--ws-current-stroke);
+}
+#workspace-shell :is(.ws-launcher,.ws-confirm-delete,.ws-rename-form,.ws-name-form) :is(input,select,textarea):focus {
+  outline: none;
+  background: color-mix(in srgb, var(--ws-current-fill), var(--ws-current-stroke) 12%);
+}
 #workspace-shell .ws-line.ws-active:not(.ws-drop-inside) {
   background: var(--ws-current-fill);
   color: var(--ws-current-text);
@@ -274,6 +283,8 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 #workspace-shell .ws-line.ws-folder-row.ws-active-branch:not(.ws-selected) .ws-tab-close { opacity: 1; pointer-events: auto; }
 @media (forced-colors: active) {
   #workspace-shell :is(.ws-launcher,.ws-confirm-delete,.ws-rename-form,.ws-name-form) { border-color: Highlight; }
+  #workspace-shell :is(.ws-launcher,.ws-confirm-delete,.ws-rename-form,.ws-name-form) :is(input,select,textarea) { border-color: Highlight; }
+  #workspace-shell :is(.ws-launcher,.ws-confirm-delete,.ws-rename-form,.ws-name-form) :is(input,select,textarea):focus-visible { outline:1px solid Highlight; outline-offset:1px; }
   #workspace-shell .ws-child-count { outline-color: Highlight; }
   #workspace-shell .ws-line.ws-active:not(.ws-drop-inside),
   #workspace-shell .ws-line.ws-selected:not(.ws-active):not(.ws-folder-row):not(.ws-drop-inside),
@@ -302,9 +313,11 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 #workspace-shell .ws-virtual > .ws-tree-row { margin:0; }
 #workspace-shell .ws-tree-trunk,#workspace-shell .ws-tree-stem { bottom:calc(-1 * var(--ws-row-spacing)); }
 #workspace-shell:not(.ws-shelf-collapsed) .ws-tabs { min-height:50%; }
-/* Paint indented highlights on an absolutely positioned surface behind the
- * existing row contents; neither icon/title geometry nor drop hitboxes move. */
+/* Paint indented highlights above the guides and behind the row contents.
+ * An opaque highlight masks the guides only inside its rounded silhouette;
+ * the guide axes, icon/title geometry and drop hitboxes are unchanged. */
 #workspace-shell .ws-tree-row.ws-nested { isolation:isolate; }
+#workspace-shell .ws-tree-row.ws-nested > .ws-tree-guide { z-index:-2; }
 #workspace-shell .ws-tree-row.ws-nested::before { content:''; position:absolute; z-index:-1; pointer-events:none; inset-block:0; inset-inline-start:calc(var(--ws-depth,0) * var(--ws-tree-step)); inset-inline-end:0; border-radius:var(--ws-row-radius,7px); background:var(--ws-row-fill,transparent); outline:var(--ws-row-outline,none); outline-offset:-1px; box-shadow:var(--ws-row-shadow,none); }
 #workspace-shell .ws-tree-row.ws-nested:hover { --ws-row-fill:var(--ws-hover); }
 #workspace-shell .ws-tree-row.ws-nested.ws-selected:not(.ws-active):not(.ws-folder-row):not(.ws-drop-inside) { --ws-row-fill:var(--ws-selected-fill); --ws-row-outline:1px solid var(--ws-selected-stroke); --ws-row-radius:999px; }
