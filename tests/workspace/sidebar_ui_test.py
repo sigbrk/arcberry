@@ -328,7 +328,7 @@ with sync_playwright() as p:
     # New and nested folder prompts float below the fixed header. Preserve
     # a draft across passive refresh without changing the list layout.
     page.get_by_role('button',name='Workspace options').click()
-    page.get_by_role('menuitem',name='New bookmark folder…').click()
+    page.get_by_role('menuitem',name='Create folder…').click()
     folder_form=page.locator('.ws-folder-form')
     assert_contextual_accent(folder_form)
     assert folder_form.evaluate("e=>e===e.parentElement.firstElementChild&&document.querySelector('.ws-workspace-header').nextElementSibling===e.parentElement.parentElement")
@@ -344,13 +344,13 @@ with sync_playwright() as p:
     folder_form.wait_for(state='detached')
     page.evaluate("harness.state.tabs.find(t=>t.id===6).title='Root tab';harness.emit()")
     page.locator('[data-bookmark-id="nested"] .ws-main').click(button='right')
-    page.get_by_role('menuitem',name='Create nested folder…').click()
+    page.get_by_role('menuitem',name='Create folder…').click()
     assert_contextual_accent(folder_form)
     folder_name.fill('Cancelled nested folder');folder_name.press('Escape')
     folder_form.wait_for(state='detached')
     assert not page.evaluate("harness.calls.some(c=>c.workspaceAction==='folder'&&c.arg.name==='Cancelled nested folder')")
     page.locator('[data-bookmark-id="nested"] .ws-main').click(button='right')
-    page.get_by_role('menuitem',name='Create nested folder…').click()
+    page.get_by_role('menuitem',name='Create folder…').click()
     folder_name.fill('Nested folder test');folder_name.press('Enter')
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='folder'&&c.arg.name==='Nested folder test'&&c.arg.parentId==='nested')")
     folder_form.wait_for(state='detached')
@@ -754,13 +754,13 @@ with sync_playwright() as p:
     assert {1,5}.issubset(set(page.evaluate('harness.calls.at(-1).arg.tabIds')))
     print('PASS: multiselect workspace transfer')
     page.locator('[data-bookmark-id="folder"] .ws-main').click(button='right')
-    page.get_by_role('menuitem',name='Turn into new workspace').click()
-    page.get_by_role('button',name='Confirm workspace transfer').click()
+    page.get_by_role('menuitem',name='Create workspace from folder…').click()
+    page.get_by_role('button',name='Confirm workspace creation').click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='transfer'&&c.arg.folderId==='folder')")
     assert page.evaluate('harness.calls.at(-1).arg.folderId') == 'folder'
     print('PASS: folder promotion')
     page.locator('[data-bookmark-id="b3"] .ws-main').click(button='right')
-    page.get_by_role('menuitem',name='Move bookmark to workspace…').click()
+    page.get_by_role('menuitem',name='Move to workspace…').click()
     page.get_by_role('button',name='Confirm workspace transfer').click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='transfer'&&c.arg.bookmarkId==='b3')")
     print('PASS: unopened bookmark transfer')
@@ -773,7 +773,7 @@ with sync_playwright() as p:
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='resetBookmark'&&c.arg.tabId===3)")
     print('PASS: reset bookmark context menu')
     page.locator('[data-bookmark-id="folder"] .ws-main').click(button='right')
-    page.get_by_role('menuitem',name='Copy folder links as Markdown').click()
+    page.get_by_role('menuitem',name='Copy as Markdown').click()
     page.wait_for_function("harness.clipboard.includes('https://docs.example/')")
     assert page.evaluate('harness.calls.at(-1).arg.bookmarkId') == 'folder'
     print('PASS: Markdown folder copy')
@@ -783,7 +783,7 @@ with sync_playwright() as p:
     print('PASS: undo action menu')
     page.locator('.ws-identity').click(button='right')
     labels=page.get_by_role('menuitem').all_text_contents()
-    assert labels[:3]==['Hide bookmarks','Close workspace','New bookmark folder…'] and labels[-1]=='Delete workspace permanently…'
+    assert labels[:3]==['Hide bookmarks','Close workspace','Create folder…'] and labels[-1]=='Delete workspace permanently…'
     assert labels.index('Arcbery settings…') > labels.index('Manage workspaces…')
     assert not set(labels).intersection({'Appearance…','After closing a tab…','Backup / import…','Loaded-tab budget…','Pause automatic unloading','Domain routing…'})
     assert page.evaluate('document.activeElement.textContent')==labels[0]
@@ -813,13 +813,13 @@ with sync_playwright() as p:
     page.locator('[data-tab-id="1"] .ws-main').click(modifiers=['Meta'])
     assert page.locator('[aria-selected="true"]').count() == 3
     nested.locator('.ws-main').click(button='right')
-    page.get_by_role('menuitem',name='Save to bookmarks (3 items)…').click()
+    page.get_by_role('menuitem',name='Create folder…').click()
     assert_contextual_accent(page.locator('.ws-group-form'))
     assert page.locator('.ws-group-form input').evaluate('e=>e===document.activeElement')
     page.get_by_placeholder('Folder name').fill('Mixed folder')
     page.get_by_placeholder('Folder name').press('Enter')
-    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='saveSelection'&&c.arg.name==='Mixed folder')")
-    args = page.evaluate("harness.calls.filter(c=>c.workspaceAction==='saveSelection').at(-1).arg")
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='groupTabs'&&c.arg.name==='Mixed folder')")
+    args = page.evaluate("harness.calls.filter(c=>c.workspaceAction==='groupTabs').at(-1).arg")
     assert set(args['bookmarkIds']) == {'nested','root-b'} and args['tabIds'] == [1], args
     print('PASS: first Shift-click selects folder without opening, mixed selection groups folders/bookmarks/tabs')
     # Group the same mixed selection from either section's context menu.
@@ -829,11 +829,11 @@ with sync_playwright() as p:
     page.locator('[data-tab-id="1"] .ws-main').click(modifiers=['Meta'])
     assert page.locator('.ws-selection-count').inner_text()=='3 selected'
     page.locator('[data-tab-id="1"] .ws-main').click(button='right')
-    page.get_by_role('menuitem',name='Save to bookmarks (3 items)…').click()
+    page.get_by_role('menuitem',name='Create folder…').click()
     page.get_by_placeholder('Folder name').fill('From ordinary tab')
     page.get_by_placeholder('Folder name').press('Enter')
-    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='saveSelection'&&c.arg.name==='From ordinary tab')")
-    args=page.evaluate("harness.calls.filter(c=>c.workspaceAction==='saveSelection').at(-1).arg")
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='groupTabs'&&c.arg.name==='From ordinary tab')")
+    args=page.evaluate("harness.calls.filter(c=>c.workspaceAction==='groupTabs').at(-1).arg")
     assert args['bookmarkIds']==['nested'] and set(args['tabIds'])=={7,1},args
     print('PASS: group all selected ordinary tabs, live bookmarks and folders from ordinary-tab context menu')
     # Range selection across different row types must not navigate.
@@ -955,8 +955,8 @@ with sync_playwright() as p:
     assert page.locator('.ws-tree-row .ws-main').first.evaluate('(e)=>getComputedStyle(e).fontSize')=='19px'
     assert page.locator('#workspace-shell').evaluate("e=>e.classList.contains('ws-no-tree-lines')")
     page.locator('.ws-identity').click(button='right')
-    assert page.get_by_role('menuitem').all_text_contents()[:3]==['Hide bookmarks','Close workspace','New bookmark folder…']
-    page.get_by_role('menuitem',name='New bookmark folder…').click()
+    assert page.get_by_role('menuitem').all_text_contents()[:3]==['Hide bookmarks','Close workspace','Create folder…']
+    page.get_by_role('menuitem',name='Create folder…').click()
     assert_contextual_accent(page.locator('.ws-folder-form'))
     page.get_by_role('button',name='Cancel folder creation').click()
     page.locator('.ws-folder-form').wait_for(state='detached')
@@ -988,11 +988,11 @@ with sync_playwright() as p:
     for bid in ('b1','b2','root-b','root-live','folder'):
         page.locator(f'[data-bookmark-id="{bid}"] .ws-main').click(button='right')
         assert page.get_by_role('menuitem',name='Save to bookmarks',exact=False).count()==0
-        assert page.get_by_role('menuitem',name='Group into folder…',exact=True).count()==(0 if bid=='folder' else 1)
+        assert page.get_by_role('menuitem',name='Create folder…',exact=True).count()==1
         page.keyboard.press('Escape')
     for bid, name, tabs, bookmarks in (('root-live','Single live',[7],[]),('root-b','Single unopened',[],['root-b'])):
         page.locator(f'[data-bookmark-id="{bid}"] .ws-main').click(button='right')
-        page.get_by_role('menuitem',name='Group into folder…',exact=True).click()
+        page.get_by_role('menuitem',name='Create folder…',exact=True).click()
         assert_contextual_accent(page.locator('.ws-group-form'))
         page.get_by_placeholder('Folder name').fill(name)
         page.locator('.ws-group-form button[type=submit]').click()
@@ -1008,18 +1008,18 @@ with sync_playwright() as p:
     page.get_by_role('menuitem',name='Save to bookmarks (2 items)',exact=True).click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='saveSelection'&&c.arg.tabIds.includes(1)&&c.arg.tabIds.includes(5)&&!c.arg.name)")
     assert page.locator('.ws-group-form').count()==0
-    # Independent roots require a name. A Save button click must not lose the
+    # Independent roots require a name. A Create folder button click must not lose the
     # dialog as the input blurs and the asynchronous sidebar refresh runs.
     page.locator('[data-tab-id="1"] .ws-main').focus();page.keyboard.press('Escape')
     page.locator('[data-tab-id="1"] .ws-main').click(modifiers=['Meta'])
     page.locator('[data-tab-id="6"] .ws-main').click(modifiers=['Meta'])
     page.locator('[data-tab-id="6"] .ws-main').click(button='right')
-    page.get_by_role('menuitem',name='Save to bookmarks (2 items)…',exact=True).click()
+    page.get_by_role('menuitem',name='Create folder…',exact=True).click()
     assert_contextual_accent(page.locator('.ws-group-form'))
     page.get_by_placeholder('Folder name').fill('Two roots')
     page.locator('.ws-group-form button[type=submit]').click()
-    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='saveSelection'&&c.arg.name==='Two roots')")
-    print('PASS: smart bookmarking prompts only for independent roots; single saved pages can seed folders without redundant pin actions')
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='groupTabs'&&c.arg.name==='Two roots')")
+    print('PASS: direct smart bookmarking remains separate from explicit named folder creation')
     page.evaluate("()=>{for(let i=0;i<20000;i++)harness.state.root.children.push({id:'big'+i,title:'Large '+i,url:'https://big.example/'+i});harness.emit()}")
     page.wait_for_function("document.querySelector('#workspace-bookmarks')?.classList.contains('ws-virtual')")
     total=page.locator('#workspace-bookmarks').get_attribute('data-row-count')
@@ -1034,7 +1034,7 @@ with sync_playwright() as p:
     page.wait_for_function("!!document.querySelector('[data-bookmark-id=big1000]')")
     page.locator('[data-bookmark-id="big1000"] .ws-main').click(modifiers=['Shift'])
     page.locator('[data-bookmark-id="big1000"] .ws-main').click(button='right')
-    page.get_by_role('menuitem',name='Copy links as Markdown').click()
+    page.get_by_role('menuitem',name='Copy as Markdown').click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='markdown'&&c.arg.bookmarkIds?.length===1001)")
     assert page.locator('#workspace-bookmarks .ws-bookmark').count()<90
     page.get_by_text('Markdown links copied.',exact=True).wait_for()
@@ -1155,12 +1155,12 @@ with sync_playwright() as p:
         page.locator(selector+' .ws-main').click(button='right')
         labels=page.get_by_role('menuitem').all_text_contents()
         if 'bookmark-id' in selector:
-            assert labels[:3]==['Copy URL','Move bookmark to workspace…','Group into folder…'],labels
-            assert 'Copy link as Markdown' in labels and 'Mute tab' not in labels
+            assert labels[:3]==['Copy URL','Move to workspace…','Create folder…'],labels
+            assert 'Copy as Markdown' in labels and 'Mute tab' not in labels
         else:
-            prefix=expected[:3]+['Group into folder…']+expected[3:] if page.locator(selector).get_attribute('data-bookmark-id') else expected
+            prefix=expected[:3]+['Create folder…']+expected[3:] if page.locator(selector).get_attribute('data-bookmark-id') else expected
             assert labels[:len(prefix)]==prefix,labels
-            assert labels.count('Move to workspace…')==1 and 'Copy links as Markdown' in labels
+            assert labels.count('Move to workspace…')==1 and 'Copy as Markdown' in labels
         before=page.evaluate('harness.calls.length')
         page.get_by_role('menuitem',name='Copy URL',exact=True).click()
         page.wait_for_function('target=>harness.clipboard===target',arg=target)
@@ -1173,13 +1173,13 @@ with sync_playwright() as p:
     page.keyboard.press('Escape')
     page.locator('[data-bookmark-id="folder"] .ws-main').click(button='right')
     assert page.get_by_role('menuitem',name='Copy URL',exact=True).count()==0
-    assert page.get_by_role('menuitem',name='Copy folder links as Markdown').count()==1
+    assert page.get_by_role('menuitem',name='Copy as Markdown').count()==1
     page.keyboard.press('Escape')
     page.locator('[data-tab-id="1"] .ws-main').click()
     page.locator('[data-tab-id="5"] .ws-main').click(modifiers=['Control'])
     page.locator('[data-tab-id="1"] .ws-main').click(button='right')
     labels=page.get_by_role('menuitem').all_text_contents()
-    assert 'Copy URL' not in labels and 'Copy links as Markdown' in labels and 'Move to workspace…' in labels
+    assert 'Copy URL' not in labels and 'Copy as Markdown' in labels and 'Move to workspace…' in labels
     print('PASS: dynamic mute/protection labels; folder and multi-selection actions preserved')
     # Selection-aware close shortcut. Mixed selections use the same payload
     # as the context menu, and do not claim a webpage-focused shortcut.
@@ -1276,6 +1276,28 @@ with sync_playwright() as p:
     def offset(row):
         return row.evaluate("e=>e.getBoundingClientRect().top-e.closest('.ws-content').getBoundingClientRect().top")
 
+    # Four nested pinned tabs are one smart-save root, but explicit folder
+    # creation must still open the naming overlay and send all four IDs.
+    data=json.loads(json.dumps(fixture))
+    data['workspace']['expanded']=['nested-saved']
+    data['root']['children']=[{'id':'nested-saved','title':'Saved tabs','children':[saved('saved'+str(i)) for i in range(1,5)]}]
+    data['tabs']=[tab(i,'Pinned '+str(i),'https://example.com/saved'+str(i),bookmark='saved'+str(i),parent=i-1 if i>1 else None,active=i==1) for i in range(1,5)]
+    p=disclosure_page(data)
+    for i in range(1,5):p.locator(f'[data-tab-id="{i}"] .ws-main').click(modifiers=['Meta'])
+    p.locator('[data-tab-id="4"] .ws-main').click(button='right')
+    labels=p.get_by_role('menuitem').all_text_contents()
+    assert labels[:2]==['Move to workspace…','Create folder…'],labels
+    assert 'Save to bookmarks' not in labels
+    p.get_by_role('menuitem',name='Create folder…',exact=True).click()
+    assert p.locator('.ws-group-form button[type=submit]').inner_text()=='Create folder'
+    p.get_by_placeholder('Folder name').fill('Nested pinned collection')
+    p.get_by_placeholder('Folder name').press('Enter')
+    p.wait_for_function("harness.calls.some(c=>c.workspaceAction==='groupTabs'&&c.arg.name==='Nested pinned collection')")
+    args=p.evaluate("harness.calls.find(c=>c.workspaceAction==='groupTabs'&&c.arg.name==='Nested pinned collection').arg")
+    assert set(args['tabIds'])=={1,2,3,4} and not args['bookmarkIds'] and len(args['expectedTree'])==4,args
+    p.close()
+    print('PASS: a fully saved nested selection can explicitly create a named folder')
+
     # Contextual panels must not participate in row layout. Exercise both
     # ordinary and virtual lists, an actual folder insertion above the first
     # visible row, and a long independently scrollable workspace manager.
@@ -1306,7 +1328,7 @@ with sync_playwright() as p:
 
         # A root folder prompt opens at the visible top, not the list top.
         p.get_by_role('button',name='Workspace options').click()
-        p.get_by_role('menuitem',name='New bookmark folder…').click()
+        p.get_by_role('menuitem',name='Create folder…').click()
         check_overlay_scroll()
         p.get_by_placeholder('Folder name').press('Escape')
         p.locator('.ws-context-overlay').wait_for(state='detached')
@@ -1348,8 +1370,8 @@ with sync_playwright() as p:
         }""")
         target.locator('.ws-main').click(button='right')
         labels=p.get_by_role('menuitem').all_text_contents()
-        assert labels[:4]==['Copy URL','Mute tab','Move to workspace…','Group into folder…']
-        p.get_by_role('menuitem',name='Group into folder…').click()
+        assert labels[:4]==['Copy URL','Mute tab','Move to workspace…','Create folder…']
+        p.get_by_role('menuitem',name='Create folder…').click()
         check_overlay_scroll()
         p.get_by_placeholder('Folder name').fill('New group')
         p.locator('.ws-group-form button[type=submit]').click()

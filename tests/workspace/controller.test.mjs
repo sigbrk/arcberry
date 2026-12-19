@@ -851,6 +851,29 @@ test('explicitly grouping a saved parent also saves descendants without changing
   assert.deepEqual(s.root,before.root);assert.equal(s.tabs.find(t=>t.id===child.id).bookmarkId,null)
 })
 
+test('explicit folder creation accepts four nested pinned tabs even when smart saving sees one already-saved root',async()=>{
+  const f=await fixture(),id=f.first.id,cookieStoreId=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId,url:'https://b.example/',openerTabId:a.id,active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId,url:'https://c.example/',openerTabId:b.id,active:false})
+  const d=await f.api.tabs.create({windowId:id,cookieStoreId,url:'https://d.example/',openerTabId:c.id,active:false})
+  await f.settle();await f.cmd(id,'saveSelection',{tabIds:[a.id]});await f.settle()
+  const before=await f.state(id),args={tabIds:[a.id,b.id,c.id,d.id]}
+  const mode=bookmarkSaveMode(before.tabs,before.root,args)
+  assert.equal(mode.roots,1);assert.equal(mode.mode,'none');assert.equal(mode.canGroup,true)
+  const original=new Map(before.tabs.map(t=>[t.id,t.bookmarkId]))
+  await f.cmd(id,'groupTabs',{...args,name:'Four nested tabs',source:'sidebar-menu',expectedTree:bookmarkSaveIntent(before.tabs,before.root,args)});await f.settle()
+  let s=await f.state(id),outer=s.root.children[0],group=outer.children.find(n=>n.title==='Four nested tabs')
+  assert.ok(group);const pages=[]
+  const walk=n=>{if(n.url)pages.push(n.id);for(const child of n.children??[])walk(child)}
+  walk(group);assert.deepEqual(new Set(pages),new Set(original.values()));assert.equal(pages.length,4)
+  assert.deepEqual(new Map(s.tabs.map(t=>[t.id,t.bookmarkId])),original)
+  assert.deepEqual(s.tabs.map(t=>[t.id,t.parentId]),before.tabs.map(t=>[t.id,t.parentId]))
+  assert.ok(s.workspace.expanded.includes(group.id))
+  await f.cmd(id,'undo');await f.settle();s=await f.state(id);assert.deepEqual(s.root,before.root)
+  await f.cmd(id,'redo');await f.settle();s=await f.state(id)
+  assert.equal(s.root.children[0].children.find(n=>n.title==='Four nested tabs').id,group.id)
+  assert.deepEqual(new Map(s.tabs.map(t=>[t.id,t.bookmarkId])),original)
+})
 test('group temporary live bookmark children in their containing folder without moving the saved parent',async()=>{
   const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
   await f.cmd(id,'folder',{name:'Research'});const folder=(await f.state(id)).root.children[0]
@@ -1399,6 +1422,12 @@ test('smart selection policy deduplicates explicit descendants of selected nativ
   assert.equal(bookmarkSaveMode(tabs,root,{bookmarkIds:['folder'],tabIds:[2]}).mode,'direct')
   assert.equal(bookmarkSaveMode(tabs,root,{bookmarkIds:['folder'],tabIds:[2,3]}).mode,'group')
   assert.equal(bookmarkSaveMode(tabs,root,{bookmarkIds:['leaf','folder']}).mode,'group')
+})
+test('explicit folder availability is independent of smart save mode and rejects ineligible selections',()=>{
+  const root={id:'root',children:[{id:'folder',children:[{id:'a',url:'https://a.example/'},{id:'b',url:'https://b.example/'}]}]}
+  const tabs=[{id:1,bookmarkId:'a'},{id:2,bookmarkId:'b',parentId:1},{id:3,url:'https://c.example/'},{id:4,url:'https://d.example/',parentId:3},{id:5,url:'about:config'},{id:6,url:'about:blank'}]
+  for(const args of [{tabIds:[1]},{tabIds:[1,2]},{tabIds:[3,4]},{tabIds:[1],bookmarkIds:['folder']},{bookmarkIds:['a']}] )assert.equal(bookmarkSaveMode(tabs,root,args).canGroup,true)
+  for(const args of [{tabIds:[3]},{bookmarkIds:['folder']},{tabIds:[1,5]},{tabIds:[6]}])assert.equal(bookmarkSaveMode(tabs,root,args).canGroup,false)
 })
 test('shortcut unpins a deeply nested live bookmark by ID, preserves duplicates and children, clears association, and undo restores location',async()=>{
   const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]

@@ -327,11 +327,11 @@ export function bookmarkSaveMode(tabs, root, {tabIds=[],bookmarkIds=[]}={}) {
   const hasNew=tabIds.some(id=>byTab.has(id)&&!byTab.get(id).bookmarkId)
   // A known restricted unsaved page anywhere in the selected branch must
   // disable saving, even if other selected descendants are web pages.
-  if(bookmarkSaveIntent(tabs,root,{tabIds,bookmarkIds}).some(({id})=>{const t=byTab.get(id);return t&&!t.bookmarkId&&bookmarkTarget(t).kind==='restricted'}))return {mode:'none',hasNew:false,roots:0,extend:false}
+  if(bookmarkSaveIntent(tabs,root,{tabIds,bookmarkIds}).some(({id})=>{const t=byTab.get(id);return t&&!t.bookmarkId&&bookmarkTarget(t).kind==='restricted'}))return {mode:'none',hasNew:false,roots:0,extend:false,canGroup:false}
   // Hide save actions for branches with no eligible new pages. Unresolved
   // URLs still reach the fresh background preflight (the UI can be stale).
   const canAttempt=t=>t&&!t.bookmarkId&&!['blank','restricted'].includes(bookmarkTarget(t).kind)
-  if(tabIds.length&&!bookmarkIds.length&&hasNew&&[...tabDescendants(tabs,tabIds)].every(id=>!canAttempt(byTab.get(id))&&!byTab.get(id)?.bookmarkId))return {mode:'none',hasNew:false,roots:tabIds.length,extend:false}
+  if(tabIds.length&&!bookmarkIds.length&&hasNew&&[...tabDescendants(tabs,tabIds)].every(id=>!canAttempt(byTab.get(id))&&!byTab.get(id)?.bookmarkId))return {mode:'none',hasNew:false,roots:tabIds.length,extend:false,canGroup:false}
   function covered(key) {
     const pending=[key],seen=new Set([key])
     while(pending.length){
@@ -349,6 +349,14 @@ export function bookmarkSaveMode(tabs, root, {tabIds=[],bookmarkIds=[]}={}) {
   // descendants, never a redundant generic pin command for the parent.
   const extend=roots===1&&!hasNew&&
     bookmarkSaveIntent(tabs,root,{tabIds,bookmarkIds}).some(t=>canAttempt(byTab.get(t.id)))
-  return {mode:roots>1?'group':roots===1&&(hasNew||extend)?'direct':'none',hasNew,roots,extend}
+  // Smart saving deduplicates covered roots, but explicit named folder
+  // creation is a different intent. Multiple selected rows may form just
+  // one saved branch; even a single saved page can seed a new folder.
+  const savedPage=[...keys].some(key=>{
+    const bid=key.startsWith('t:')?byTab.get(Number(key.slice(2)))?.bookmarkId:key.slice(2)
+    return !!nodes.get(bid)?.url
+  })
+  const canGroup=roots>0&&(keys.size>1||savedPage)
+  return {mode:roots>1?'group':roots===1&&(hasNew||extend)?'direct':'none',hasNew,roots,extend,canGroup}
 
 }
