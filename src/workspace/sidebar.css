@@ -124,12 +124,16 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 #workspace-shell .ws-identity { font-size: 12px; padding: 4px 5px; }
 .ws-menu { font-size: 14px; max-height: calc(100vh - 8px); overflow-y: auto; }
 
-/* One continuous scrolling surface; the identity footer remains stationary. */
+/* The frame separates the scrollable rows from floating contextual panels.
+ * Overlays don't consume row space; large panels scroll independently. */
+.ws-pane-frame { position:relative; display:flex; flex-direction:column; flex:1 1 0; min-height:0; min-width:0; }
+.ws-context-overlay { position:absolute; z-index:5; inset-block-start:0; inset-inline:0; max-height:100%; display:flex; flex-direction:column; gap:3px; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; border-radius:6px; box-shadow:0 4px 14px #0004; }
+.ws-context-overlay > * { flex:0 0 auto; }
 .ws-content { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 3px; overflow: auto; scrollbar-width: thin; overscroll-behavior: contain; }
 .ws-content > * { flex-shrink: 0; }
 .ws-content .ws-bookmarks { flex: 0 0 auto; min-height: 30px; max-height: none; overflow: visible; }
 .ws-content .ws-tabs { flex: 1 0 auto; min-height: 40px; overflow: visible; }
-.ws-content .ws-launcher, .ws-content .ws-workspaces { max-height: none; overflow: visible; }
+.ws-context-overlay .ws-launcher, .ws-context-overlay .ws-workspaces { max-height: none; overflow: visible; }
 .ws-content .ws-divider { position:relative; height:21px; margin:0 2px; display:block; cursor:default; touch-action:auto; }
 .ws-content .ws-divider::after { content:''; position:absolute; inset-inline:0; top:9px; height:3px; border-radius:3px; background:light-dark(#969da8,#747b88); pointer-events:none; }
 #workspace-shell .ws-folder-toggle { display: inline-flex; align-items: center; justify-content: center; color: light-dark(#2468c5,#3989f5); padding: 0; }

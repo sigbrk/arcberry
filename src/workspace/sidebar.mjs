@@ -14,7 +14,7 @@ function init() {
   let selected = new Set(), anchor = null, visibleOrder = [], followActiveAnchor = false
   let previousActive=null, previousWorkspace=null, previousShelf=null, previousPanelKey='', lastTitle=null
   let activationIntent=0, activeSignalRevision=0, lastActiveSignal=null, heldPointer=null, pointerReleaseTimer
-  let disclosureAnchor=null, mismatchReveal=null
+  let disclosureAnchor=null, folderEditAnchor=null, mismatchReveal=null
   let navigationPort=null,lastPublishedNavigation=null
   let bulkTarget=null, bulkText='', bulkBusy=false
   const peekFolders=new Map()
@@ -118,6 +118,7 @@ function init() {
     // Keep the anchor through any state read that started before the command
     // completed. A later read is guaranteed to include the disclosure result.
     const completedDisclosure=disclosureAnchor?.settled?disclosureAnchor:null
+    const completedFolderEdit=folderEditAnchor?.settled?folderEditAnchor:null
     const completedReveal=mismatchReveal?.ready?mismatchReveal:null
     try {
       const next = await msg('state',{knownTreeRevision:state?.treeRevision,knownFaviconRevision:state?.faviconRevision})
@@ -147,6 +148,7 @@ function init() {
       if(completedReveal&&mismatchReveal===completedReveal&&(next.workspace.id!==completedReveal.workspaceId||!next.tabs.some(t=>t.id===completedReveal.tabId&&t.active)))mismatchReveal=null
       if ((key !== lastKey||mismatchReveal?.ready) && !editing && !drag && !menu && heldPointer===null) { lastKey = key; render() }
       if(completedDisclosure&&disclosureAnchor===completedDisclosure&&!editing&&!drag&&!menu&&heldPointer===null)disclosureAnchor=null
+      if(completedFolderEdit&&folderEditAnchor===completedFolderEdit&&!editing&&!drag&&!menu&&heldPointer===null)folderEditAnchor=null
     } catch (err) {
       console.error('Workspace sidebar:', err)
       if (!state || !shell.childElementCount) {
@@ -196,9 +198,10 @@ function init() {
       const name=input.value.trim();if(!name){input.focus();return}
       if(state.workspace.id!==prompt.workspaceId){close();return}
       busy=true;editing=true;submit.disabled=true;cancel.disabled=true
-      try{await onSubmit(name)}finally{close()}
+      const folderEdit=folderEditAnchor={workspaceId:prompt.workspaceId,settled:false}
+      try{await onSubmit(name)}finally{folderEdit.settled=true;close()}
     })
-    namePrompt=prompt;render();input.focus({preventScroll:true});form.scrollIntoView({block:'nearest'})
+    namePrompt=prompt;render();input.focus({preventScroll:true})
   }
   function closeMenu() {
     menu?.remove(); menu = null; schedule()
@@ -292,7 +295,7 @@ function init() {
       if(await run('saveSelection',args))clearSelection()
       return
     }
-    if(namePrompt?.kind==='group'&&namePrompt.workspaceId===state.workspace.id){namePrompt.form.querySelector('input').focus();return}
+    if(namePrompt?.kind==='group'&&namePrompt.workspaceId===state.workspace.id){namePrompt.form.querySelector('input').focus({preventScroll:true});return}
     openNamePrompt('group','Save','New bookmark folder name','Cancel grouping',async name=>{
       if(await run(forceFolder?'groupTabs':'saveSelection',{...args,name}))clearSelection()
     })
@@ -422,14 +425,10 @@ function init() {
     if(selected.size>1&&selected.has(tabKey(tab.id)))return closeSelectedItems()
     return run('closeTab',{tabId:tab.id})
   }
-  function selectionMenu({includeTransfer=true}={}) {
-    const n=selected.size,args=selectionArgs(),{mode,hasNew,extend,roots}=bookmarkSaveMode(state.tabs,state.root,args)
+  function selectionMenu({includeTransfer=true,saveMode=null}={}) {
+    const n=selected.size,args=selectionArgs(),{mode,hasNew,extend}=saveMode??bookmarkSaveMode(state.tabs,state.root,args)
     const label=extend?'Save child tabs':hasNew?`Save to bookmarks${n>1?` (${n} items)`:''}${mode==='group'?'…':''}`:'Group into folder…'
-    // A saved page can seed a named folder even when there is nothing new
-    // to pin. Keep the separate direct Save child tabs action when applicable.
-    const singlePinned=n===1&&roots===1&&args.tabIds.some(tid=>state.tabs.some(t=>t.id===tid&&t.bookmarkId))
     return [...(mode==='none'?[]:[[label,()=>groupSelected(args)]]),
-      ...(singlePinned?[['Group into folder…',()=>groupSelected(args,true)]]:[]),
       ...(n>1?tabActionMenu(args):[]), ...(includeTransfer?[['Move to workspace…', () => offerTransfer(args)]]:[]), ['Copy links as Markdown',()=>copyMarkdown(args)],
       ...(n>1?[[args.bookmarkIds.length?'Close selected tabs / unload folders':`Close ${n} tabs`,closeSelectedItems]]:[])]
   }
@@ -437,13 +436,17 @@ function init() {
     selectForContext(tabKey(tab.id))
     const n = selected.size, args = selectionArgs(), items = []
     if (n === 1) {
+      const saveMode=bookmarkSaveMode(state.tabs,state.root,args)
+      // Group an already pinned page near the transfer action, independently
+      // of the direct Save child tabs action further down the menu.
       items.push(['Copy URL',()=>copyUrl(tab.url)],
         [tab.muted?'Unmute tab':'Mute tab',()=>run('muteTab',{tabId:tab.id})],
         ['Move to workspace…',()=>offerTransfer(args)],
+        ...(tab.bookmarkId&&saveMode.roots===1?[['Group into folder…',()=>groupSelected(args,true)]]:[]),
         [tab.protected?'Remove tab protection':'Protect tab from unloading',()=>run('protectTab',{tabId:tab.id,protected:!tab.protected})],
         ['New child tab',()=>run('newTab',{parentId:tab.id})],
         ...tabActionMenu(args).slice(0,3),
-        ...selectionMenu({includeTransfer:false}))
+        ...selectionMenu({includeTransfer:false,saveMode}))
       if(tab.bookmarkId){const b=flattenBookmarks(state.root).get(tab.bookmarkId);if(b)items.push(...bookmarkActions(b));}else items.push(['Rename…',()=>editTab(tab)]);
       if(tab.bookmarkId)items.push(['Reset to original bookmark URL',()=>run('resetBookmark',{tabId:tab.id})],['Remove bookmark (keep tab)',()=>run('removeLiveBookmark',{tabId:tab.id})],['Detach live tab from bookmark',()=>run('detach',{tabId:tab.id})])
       const domain=domainOf(tab.url)
@@ -463,7 +466,7 @@ function init() {
     selectForContext(bookmarkKey(b.id))
     if(selected.size>1){contextMenu(e,selectionMenu());return}
     const items=[]
-    if(b.url)items.push(['Copy URL',()=>copyUrl(b.url)],['Group into folder…',()=>groupSelected({tabIds:[],bookmarkIds:[b.id]},true)],['Move bookmark to workspace…',()=>offerTransfer({bookmarkId:b.id})])
+    if(b.url)items.push(['Copy URL',()=>copyUrl(b.url)],['Move bookmark to workspace…',()=>offerTransfer({bookmarkId:b.id})],['Group into folder…',()=>groupSelected({tabIds:[],bookmarkIds:[b.id]},true)])
     // Repair live descendants of a saved folder without moving that folder.
     if(!b.url&&bookmarkSaveMode(state.tabs,state.root,{bookmarkIds:[b.id]}).extend)items.push(['Save child tabs',()=>groupSelected({tabIds:[],bookmarkIds:[b.id]})])
     items.push(...bookmarkActions(b))
@@ -570,7 +573,7 @@ function init() {
     const args=dropArgs(item)
     if(await run('dropToTabs',{...args,targetTabId:destination.targetTabId??null,side:destination.side}))clearSelection()
   }
-  function openBulk(parentId) {bulkTarget=parentId;bulkText='';render();shell.querySelector('.ws-bulk textarea')?.focus()}
+  function openBulk(parentId) {bulkTarget=parentId;bulkText='';render();shell.querySelector('.ws-bulk textarea')?.focus({preventScroll:true})}
   function render() {
     if (!state) return
     const { workspace: ws, root, tabs, identities, workspaces } = state
@@ -595,6 +598,15 @@ function init() {
     const previousPanelLabel=previousPanelControl?.getAttribute('aria-label')
     const previousPane=shell.querySelector('.ws-content'),oldActive=previousPane?.querySelector('.ws-active');const oldView=previousPane?.getBoundingClientRect(),oldRect=oldActive?.getBoundingClientRect();const wasVisible=!!(oldView&&oldRect&&oldRect.top>=oldView.top&&oldRect.bottom<=oldView.bottom)
     const scrollTop = previousPane?.scrollTop ?? 0
+    const overlayScrollTop=shell.querySelector('.ws-context-overlay')?.scrollTop??0
+    // Folder creation may insert rows above the viewport or move a selected
+    // row to another section. Anchor to a surviving visible row in the same
+    // section, rather than chasing the active tab or an absolute scrollTop.
+    const holdFolderEdit=folderEditAnchor?.workspaceId===ws.id&&previousActive===(active?.id??null)
+    const folderViewport=holdFolderEdit&&oldView?[...previousPane.querySelectorAll('.ws-tree-row[data-selection-key]')].flatMap(row=>{
+      const r=row.getBoundingClientRect()
+      return r.bottom>oldView.top&&r.top<oldView.bottom?[{key:row.dataset.selectionKey,section:row.parentElement.id,offset:r.top-oldView.top}]:[]
+    }):[]
     // A disclosure is a local edit, not a request to follow the active tab.
     // Measure the old row just before replacing the pane, so manual scrolling
     // while waiting for the command is respected. Do not override activation.
@@ -606,8 +618,8 @@ function init() {
     const panelKey=JSON.stringify([namePrompt?.key,launcher,bulkTarget,renameOpen,pendingIdentity,pendingTransfer,pendingMerge,deleteTarget]);const newPanel=panelKey!==previousPanelKey&&!!(namePrompt||launcher||bulkTarget||renameOpen||pendingIdentity||pendingTransfer||pendingMerge||deleteTarget);previousPanelKey=panelKey
     const expandingShelf=previousShelf===false&&ws.bookmarksVisible;previousShelf=ws.bookmarksVisible
     shell.classList.toggle('ws-shelf-collapsed', !ws.bookmarksVisible)
-    const contents = []
-    if(namePrompt)contents.push(namePrompt.form)
+    const contents = [], panels = []
+    if(namePrompt)panels.push(namePrompt.form)
     const identityChoices = [{cookieStoreId:DEFAULT_CONTAINER,name:'Default identity'},...identities]
     const footer = h('footer','ws-footer')
     const identity = btn(identityName(ws.containerId), 'Change workspace identity', e=>{
@@ -652,7 +664,7 @@ function init() {
     function beginWorkspaceRename(){
       if(appearance.showHeader){
         inlineEdit(headerTop,ws.name,'Rename workspace',name=>{if(name&&state.workspace.id===ws.id)return run('rename',{name})},{selector:'.ws-workspace-name',placeholder:'Workspace name',extraClass:'ws-workspace-name'});
-      }else{renameOpen=true;render();shell.querySelector('.ws-rename-form input')?.focus()}
+      }else{renameOpen=true;render();shell.querySelector('.ws-rename-form input')?.focus({preventScroll:true})}
     }
     const nameButton=btn(ws.name,'Rename workspace',beginWorkspaceRename,'ws-workspace-name');nameButton.title=ws.name+' · Rename workspace'
     const options=btn('⋯','Workspace options',e=>{const r=e.currentTarget.getBoundingClientRect();manage({preventDefault(){},stopPropagation(){},clientX:r.left,clientY:r.bottom})},'ws-workspace-options');options.setAttribute('aria-haspopup','menu')
@@ -676,17 +688,18 @@ function init() {
     if(status.startsWith('Folder deleted.') && state.undoAvailable) footer.append(btn('Undo','Undo folder deletion',()=>run('undo'),'ws-undo-toast'))
     // Leave workspace operations reachable without any fixed top chrome.
     function folderForm(parentId) {
-      if(!ws.bookmarksVisible) { void run('toggle'); }
-      openNamePrompt('folder','Create folder','Create folder','Cancel folder creation',name=>run('folder',{name,parentId}))
+      openNamePrompt('folder','Create folder','Create folder','Cancel folder creation',async name=>{
+        if(await run('folder',{name,parentId})&&state.workspace.id===ws.id&&!state.workspace.bookmarksVisible)await run('toggle')
+      })
     }
     if(bulkTarget!==null){
       const panel=h('section','ws-confirm-delete ws-bulk'),area=h('textarea');area.placeholder='https://example.com/\n[Page title](https://example.org/)';area.setAttribute('aria-label','Links to import');area.value=bulkText;area.addEventListener('input',()=>{bulkText=area.value});area.addEventListener('focus',()=>{editing=true});area.addEventListener('blur',()=>{editing=false;schedule()});area.disabled=bulkBusy
       panel.append(h('p','','Import into '+(flattenBookmarks(root).get(bulkTarget)?.title??'workspace')),area,btn('Cancel','Cancel link import',()=>{bulkTarget=null;bulkText='';editing=false;render()}))
-      const go=btn(bulkBusy?'Importing…':'Import links','Confirm link import',async()=>{if(bulkBusy)return;bulkBusy=true;editing=false;error='';render();try{const r=await msg('bulkImport',{parentId:bulkTarget,text:bulkText});if(r?.error)throw Error(r.error);report(`Added ${r.added} bookmarks · ${r.skipped} skipped.`);bulkTarget=null;bulkText=''}catch(err){error=String(err.message??err)}finally{bulkBusy=false;lastKey='';schedule()}},'ws-primary');go.disabled=bulkBusy;panel.append(go);contents.push(panel)
+      const go=btn(bulkBusy?'Importing…':'Import links','Confirm link import',async()=>{if(bulkBusy)return;bulkBusy=true;editing=false;error='';render();try{const r=await msg('bulkImport',{parentId:bulkTarget,text:bulkText});if(r?.error)throw Error(r.error);report(`Added ${r.added} bookmarks · ${r.skipped} skipped.`);bulkTarget=null;bulkText=''}catch(err){error=String(err.message??err)}finally{bulkBusy=false;lastKey='';schedule()}},'ws-primary');go.disabled=bulkBusy;panel.append(go);panels.push(panel)
     }
     if(renameOpen) {
       const form=field('Rename',ws.name,name=>{renameOpen=false;run('rename',{name})},'Workspace name')
-      form.classList.add('ws-rename-form'); contents.push(form)
+      form.classList.add('ws-rename-form'); panels.push(form)
       form.querySelector('input').addEventListener('keydown',e=>{if(e.key==='Escape'){editing=false;renameOpen=false;render()}})
     }
     if(pendingIdentity) {
@@ -695,7 +708,7 @@ function init() {
       const actions=h('div','ws-line')
       if(pendingIdentity.create) panel.append(field('Create and switch','',name=>{pendingIdentity=null;run('changeIdentity',{name})},'Identity name'))
       else actions.append(btn('Switch to '+pendingIdentity.nameLabel,'Confirm identity change',()=>{const {containerId}=pendingIdentity;pendingIdentity=null;run('changeIdentity',{containerId})},'ws-primary'))
-      actions.append(btn('Cancel','Cancel identity change',()=>{pendingIdentity=null;render()}));panel.append(actions);contents.push(panel)
+      actions.append(btn('Cancel','Cancel identity change',()=>{pendingIdentity=null;render()}));panel.append(actions);panels.push(panel)
     }
     function addDestinationOptions(select,choices){
       for(const w of choices){
@@ -717,7 +730,7 @@ function init() {
       panel.append(select);identityChangeWarning(panel,select,workspaces,ws.containerId)
       const actions=h('div','ws-line')
       actions.append(btn('Move','Confirm workspace transfer',async()=>{const arg={...pendingTransfer,...(select.value?{workspaceId:select.value}:{})};pendingTransfer=null;if(await run('transfer',arg)){selected.clear();anchor=null;followActiveAnchor=false}schedule()},'ws-primary'),btn('Cancel','Cancel transfer',()=>{pendingTransfer=null;render()}))
-      panel.append(actions);contents.push(panel)
+      panel.append(actions);panels.push(panel)
     }
     if(pendingMerge){
       const all=[ws,...workspaces],source=all.find(w=>w.id===pendingMerge)
@@ -727,7 +740,7 @@ function init() {
         const choices=all.filter(w=>w.id!==source.id);addDestinationOptions(select,choices)
         panel.append(select);identityChangeWarning(panel,select,choices,source.containerId)
         const actions=h('div','ws-line');const move=btn('Move workspace','Confirm workspace merge',async()=>{const workspaceId=select.value;if(!workspaceId)return;move.disabled=true;const sourceId=pendingMerge;const ok=await run('mergeWorkspace',{sourceId,workspaceId,confirmed:true});if(ok){pendingMerge=null;launcher=false;clearSelection()}else move.disabled=false;lastKey='';schedule()},'ws-primary')
-        move.disabled=!select.options.length;actions.append(move,btn('Cancel','Cancel workspace merge',()=>{pendingMerge=null;render()}));panel.append(actions);contents.push(panel)
+        move.disabled=!select.options.length;actions.append(move,btn('Cancel','Cancel workspace merge',()=>{pendingMerge=null;render()}));panel.append(actions);panels.push(panel)
       }
     }
     if(ws.restoreNotice){footer.append(btn('⚠',`Some pages were not reopened. ${ws.restoreNotice} Click to dismiss.`,()=>run('dismissRestoreNotice'),'ws-identity-mismatch ws-restore-notice'))}
@@ -739,7 +752,7 @@ function init() {
       panel.append(h('p','','Delete “'+doomed.name+'” and all its saved items permanently?'))
       const actions=h('div','ws-line')
       actions.append(btn('Cancel','Cancel deletion',()=>{deleteTarget=null;render()}),btn('Delete permanently','Confirm permanent workspace deletion',async()=>{const target=deleteTarget;deleteTarget=null;render();await run('deleteWorkspace',{workspaceId:target,confirmed:true})},'ws-danger'))
-      panel.append(actions);contents.push(panel)
+      panel.append(actions);panels.push(panel)
     }
     // Only mismatched rows get an indicator. Do not imply that the container
     // default is the actual identity of a preserved native management page.
@@ -785,7 +798,7 @@ function init() {
       }
       if (!list.childElementCount) list.append(h('small', 'ws-note', 'No other workspaces.'))
       section.append(list, btn('Close workspace', 'Save and close this workspace', () => run('closeWorkspace')), btn('Delete this workspace…', 'Permanently delete this workspace', () => {deleteTarget=ws.id;render()},'ws-danger'))
-      contents.push(section)
+      panels.push(section)
     }
     // Each boolean describes whether that branch has a following sibling.
     // Draw continuous ancestor trunks, an elbow to this row, and a stem for
@@ -1010,8 +1023,24 @@ function init() {
     tabList.addEventListener('contextmenu',e=>{if(!e.target.closest('.ws-line'))manage(e)})
     contents.push(tabList)
     const pane = h('div','ws-content ws-scroll'); pane.id = 'workspace-content'
-    pane.tabIndex=-1;pane.append(...contents);if(appearance.showHeader){header.append(footer);shell.replaceChildren(header,pane)}else shell.replaceChildren(pane,footer);if(hadSidebarFocus)pane.focus({preventScroll:true})
-    pane.scrollTop = scrollTop
+    pane.tabIndex=-1;pane.append(...contents)
+    // Contextual panels float over the list, not inside its scroll surface.
+    // A long overlay has its own scrollbar and never changes row positions.
+    const frame=h('div','ws-pane-frame'),overlay=panels.length?h('div','ws-context-overlay'):null
+    frame.append(pane)
+    if(overlay){overlay.append(...panels);frame.append(overlay)}
+    if(appearance.showHeader){header.append(footer);shell.replaceChildren(header,frame)}else shell.replaceChildren(frame,footer)
+    if(hadSidebarFocus)pane.focus({preventScroll:true})
+    pane.scrollTop=scrollTop
+    if(overlay)overlay.scrollTop=newPanel?0:overlayScrollTop
+    if(holdFolderEdit&&!holdDisclosure){
+      for(const {key,section,offset} of folderViewport){
+        const match=rowSections.find(({host})=>host.id===section),i=match?.rows.findIndex(r=>r.key===key)??-1
+        if(i<0)continue
+        const {host}=match,top=host.classList.contains('ws-virtual')?host.getBoundingClientRect().top+i*rowPitch:host.children[i].getBoundingClientRect().top
+        pane.scrollTop+=top-pane.getBoundingClientRect().top-offset;break
+      }
+    }
     // Preserve the clicked folder/parent's position, even when expansion
     // switches the section between ordinary and virtual rendering.
     if(holdDisclosure&&disclosureOffset!==null&&!expandingShelf&&!newPanel){
@@ -1021,11 +1050,11 @@ function init() {
     }
     // Reveal a newly activated tab, but never pull an unchanged active tab
     // back into view at the expense of a folder/tree disclosure.
-    if(!holdDisclosure&&!expandingShelf&&!newPanel&&!previousPanelFocus&&active&&(previousActive!==active.id||wasVisible)){for(const {host,rows} of rowSections){const i=rows.findIndex(r=>r.key===tabKey(active.id));if(i<0)continue
+    if(!holdDisclosure&&!holdFolderEdit&&!expandingShelf&&!newPanel&&!previousPanelFocus&&active&&(previousActive!==active.id||wasVisible)){for(const {host,rows} of rowSections){const i=rows.findIndex(r=>r.key===tabKey(active.id));if(i<0)continue
       const view=pane.getBoundingClientRect(),row=host.classList.contains('ws-virtual')?null:host.children[i]?.getBoundingClientRect(),top=row?.top??host.getBoundingClientRect().top+i*rowPitch,bottom=row?.bottom??top+rowHeight
       if(top<view.top||bottom>view.bottom)pane.scrollTop+=top-view.top;break}}
-    if(expandingShelf&&!newPanel&&!namePrompt){const divider=pane.querySelector('.ws-divider');if(divider){const view=pane.getBoundingClientRect(),r=divider.getBoundingClientRect();pane.scrollTop+=r.top+r.height/2-(view.top+view.height/2)}}
-    if(newPanel){pane.scrollTop=0;const panel=openingNamePrompt?namePrompt.form:pane.querySelector(otherPanelSelector)??namePrompt?.form;if(panel){panel.tabIndex=-1;panel.focus({preventScroll:true});panel.scrollIntoView({block:'start'})}}
+    if(expandingShelf&&!holdFolderEdit&&!newPanel&&!namePrompt){const divider=pane.querySelector('.ws-divider');if(divider){const view=pane.getBoundingClientRect(),r=divider.getBoundingClientRect();pane.scrollTop+=r.top+r.height/2-(view.top+view.height/2)}}
+    if(newPanel&&overlay){const panel=openingNamePrompt?namePrompt.form:overlay.querySelector(otherPanelSelector)??namePrompt?.form;if(panel){panel.tabIndex=-1;panel.focus({preventScroll:true});overlay.scrollTop=panel.offsetTop}}
     // A warning click explicitly requests a reveal, even if the tab is
     // already active or the options panel had focus. The normal active-tab
     // projection peeks through folded ancestors without changing disclosure.
@@ -1045,7 +1074,7 @@ function init() {
     previousActive=active?.id??null
     if(virtualSections.length){let queued=false;const scheduleVirtual=()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;if(pane.isConnected)updateVirtual(pane)})};pane.addEventListener('scroll',scheduleVirtual,{passive:true});pane.addEventListener('focusout',scheduleVirtual);pane.addEventListener('dragend',scheduleVirtual);updateVirtual(pane)}
     if(!newPanel&&previousPanelFocus){
-      const panel=[...pane.querySelectorAll(contextualPanelSelector)].find(p=>p.className===previousPanelFocus.className)
+      const panel=[...(overlay?.querySelectorAll(contextualPanelSelector)??[])].find(p=>p.className===previousPanelFocus.className)
       if(panel){panel.tabIndex=-1;const control=panel.contains(previousPanelControl)?previousPanelControl:previousPanelLabel?[...panel.querySelectorAll('[aria-label]')].find(e=>e.getAttribute('aria-label')===previousPanelLabel):null;(control??panel).focus({preventScroll:true})}
     }else if(!newPanel&&focusedTitle?.isConnected)focusedTitle.focus({preventScroll:true})
     // Offscreen and temporarily hidden selections remain selected until cleared.

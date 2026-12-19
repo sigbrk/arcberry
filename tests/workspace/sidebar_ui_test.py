@@ -56,6 +56,7 @@ const browser = {
     sendMessage:async m=>{
       if(m.workspaceAction==='state')return structuredClone(state);
       calls.push(structuredClone(m));
+      if(harness.folderWrite&&['folder','groupTabs','saveSelection'].includes(m.workspaceAction))await harness.folderWrite(m);
       if(m.workspaceAction==='exportBackup')return {text:JSON.stringify({format:'arcbery-workspaces',version:1})};
       if(m.workspaceAction==='importBackup')return {count:2};
       if(m.workspaceAction==='verifyBackup')return {count:2,checksummed:true};
@@ -116,7 +117,7 @@ with sync_playwright() as p:
     assert page.locator('.ws-workspace-header .ws-identity').count()==1
     def assert_contextual_accent(panel):
         panel.wait_for()
-        assert panel.evaluate("e=>e.parentElement.id==='workspace-content'")
+        assert panel.evaluate("e=>e.parentElement.classList.contains('ws-context-overlay')&&getComputedStyle(e.parentElement).position==='absolute'&&!document.querySelector('#workspace-content').contains(e)")
         original_scheme=page.evaluate("matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'")
         try:
             for scheme, palette in [
@@ -324,13 +325,13 @@ with sync_playwright() as p:
     editor.fill('Project');page.locator('#workspace-content').focus()
     page.wait_for_function("document.querySelector('button.ws-workspace-name')?.textContent==='Project'")
     print('PASS: inline header rename, Enter/blur commit, Escape cancellation, stable header height')
-    # New and nested folder prompts live below the fixed header, in the same
-    # scrollable pane as transfers. Preserve a draft across passive refresh.
+    # New and nested folder prompts float below the fixed header. Preserve
+    # a draft across passive refresh without changing the list layout.
     page.get_by_role('button',name='Workspace options').click()
     page.get_by_role('menuitem',name='New bookmark folder…').click()
     folder_form=page.locator('.ws-folder-form')
     assert_contextual_accent(folder_form)
-    assert folder_form.evaluate("e=>e===e.parentElement.firstElementChild&&document.querySelector('.ws-workspace-header').nextElementSibling===e.parentElement")
+    assert folder_form.evaluate("e=>e===e.parentElement.firstElementChild&&document.querySelector('.ws-workspace-header').nextElementSibling===e.parentElement.parentElement")
     folder_name=folder_form.get_by_placeholder('Folder name')
     assert folder_name.evaluate('e=>e===document.activeElement')
     folder_name.fill('Root folder test')
@@ -1113,11 +1114,14 @@ with sync_playwright() as p:
         assert page.evaluate("harness.calls.filter(c=>['openBookmark','expand','activate'].includes(c.workspaceAction)).length")==before+1
     print('PASS: double-click inline rename, native caret placement and mouse text selection, restored dragging for folders, unopened and attached bookmarks, and ordinary tabs')
     pane.evaluate('(el)=>el.scrollTop=el.scrollHeight')
+    before_import=pane.evaluate('(e)=>e.scrollTop')
     page.locator('.ws-identity').click(button='right');page.get_by_role('menuitem',name='Import links…').click()
     page.locator('.ws-bulk').wait_for()
-    assert pane.evaluate('(e)=>e.scrollTop')<5
+    assert abs(pane.evaluate('(e)=>e.scrollTop')-before_import)<=1
     assert page.locator('.ws-bulk').evaluate('(e)=>e.contains(document.activeElement)')
     page.get_by_role('button',name='Cancel link import').click()
+    page.locator('.ws-bulk').wait_for(state='detached')
+    assert abs(pane.evaluate('(e)=>e.scrollTop')-before_import)<=1
     pane.evaluate('(el)=>el.scrollTop=0')
     # Double-click now includes the first click, which folded this folder.
     # A retained active-tab peek may require one click to dismiss it before
@@ -1129,7 +1133,7 @@ with sync_playwright() as p:
         pane.evaluate('(el)=>el.scrollTop=0')
     page.locator('[data-bookmark-id="nested"]').wait_for()
     assert page.locator('[data-bookmark-id="nested"]').evaluate("e=>getComputedStyle(e.querySelector('.ws-folder-toggle')).color===getComputedStyle(e.querySelector('.ws-main')).color")
-    print('PASS: top-panel auto-scroll and focus; default folder matches text color')
+    print('PASS: floating import panel preserves list scroll and focus; default folder matches text color')
     # Fresh fixture for context-menu tests; avoid selection and virtual-list
     # state from the earlier large-tree and appearance scenarios.
     page.close()
@@ -1151,10 +1155,11 @@ with sync_playwright() as p:
         page.locator(selector+' .ws-main').click(button='right')
         labels=page.get_by_role('menuitem').all_text_contents()
         if 'bookmark-id' in selector:
-            assert labels[:3]==['Copy URL','Group into folder…','Move bookmark to workspace…'],labels
+            assert labels[:3]==['Copy URL','Move bookmark to workspace…','Group into folder…'],labels
             assert 'Copy link as Markdown' in labels and 'Mute tab' not in labels
         else:
-            assert labels[:5]==expected,labels
+            prefix=expected[:3]+['Group into folder…']+expected[3:] if page.locator(selector).get_attribute('data-bookmark-id') else expected
+            assert labels[:len(prefix)]==prefix,labels
             assert labels.count('Move to workspace…')==1 and 'Copy links as Markdown' in labels
         before=page.evaluate('harness.calls.length')
         page.get_by_role('menuitem',name='Copy URL',exact=True).click()
@@ -1270,6 +1275,91 @@ with sync_playwright() as p:
 
     def offset(row):
         return row.evaluate("e=>e.getBoundingClientRect().top-e.closest('.ws-content').getBoundingClientRect().top")
+
+    # Contextual panels must not participate in row layout. Exercise both
+    # ordinary and virtual lists, an actual folder insertion above the first
+    # visible row, and a long independently scrollable workspace manager.
+    for count in (70,350):
+        data=json.loads(json.dumps(fixture))
+        data['workspace']['expanded']=[]
+        data['root']['children']=[saved('item'+str(i)) for i in range(count)]
+        data['tabs']=[tab(1,'Active','https://example.com/item0',bookmark='item0',active=True),
+                      tab(2,'Pinned target','https://example.com/item25',bookmark='item25')]
+        data['workspaces']=[dict(id='ws'+str(i),name='Workspace '+str(i),status='closed',containerId=identity,updated=i) for i in range(80)]
+        p=disclosure_page(data)
+        pane=p.locator('#workspace-content')
+        pane.evaluate('''e=>{const host=e.querySelector('#workspace-bookmarks'),s=getComputedStyle(e.closest('#workspace-shell'));e.scrollTop+=host.getBoundingClientRect().top-e.getBoundingClientRect().top+25*(parseFloat(s.getPropertyValue('--ws-row-height'))+parseFloat(s.getPropertyValue('--ws-row-spacing')))+1}''')
+        target=p.locator('[data-tab-id="2"]')
+        target.wait_for()
+        before=pane.evaluate('e=>e.scrollTop')
+        initial_offset=offset(target)
+        initial_geometry=pane.evaluate('e=>[e.scrollHeight,e.clientHeight]')
+        assert abs(initial_offset)<3,initial_offset
+
+        def check_overlay_scroll():
+            floating=p.locator('.ws-context-overlay')
+            floating.wait_for()
+            assert floating.evaluate("e=>getComputedStyle(e).position==='absolute'&&!document.querySelector('#workspace-content').contains(e)")
+            assert abs(pane.evaluate('e=>e.scrollTop')-before)<=1
+            assert pane.evaluate('e=>[e.scrollHeight,e.clientHeight]')==initial_geometry
+            assert abs(offset(target)-initial_offset)<=1
+
+        # A root folder prompt opens at the visible top, not the list top.
+        p.get_by_role('button',name='Workspace options').click()
+        p.get_by_role('menuitem',name='New bookmark folder…').click()
+        check_overlay_scroll()
+        p.get_by_placeholder('Folder name').press('Escape')
+        p.locator('.ws-context-overlay').wait_for(state='detached')
+        assert abs(pane.evaluate('e=>e.scrollTop')-before)<=1
+
+        # Transfer and import panels have the same floating behavior.
+        target.locator('.ws-main').click(button='right')
+        p.get_by_role('menuitem',name='Move to workspace…').click()
+        check_overlay_scroll()
+        p.get_by_role('button',name='Cancel transfer').click()
+        p.locator('.ws-context-overlay').wait_for(state='detached')
+        p.get_by_role('button',name='Workspace options').click()
+        p.get_by_role('menuitem',name='Import links…').click()
+        check_overlay_scroll()
+        p.get_by_role('button',name='Cancel link import').click()
+        p.locator('.ws-context-overlay').wait_for(state='detached')
+
+        p.get_by_role('button',name='Workspace options').click()
+        p.get_by_role('menuitem',name='Manage workspaces…').click()
+        check_overlay_scroll()
+        overlay=p.locator('.ws-context-overlay')
+        assert overlay.evaluate('e=>e.scrollHeight>e.clientHeight')
+        overlay.evaluate('e=>e.scrollTop=240')
+        assert overlay.evaluate('e=>e.scrollTop')>=239
+        assert abs(pane.evaluate('e=>e.scrollTop')-before)<=1
+        p.get_by_role('button',name='Done managing workspaces').click()
+        overlay.wait_for(state='detached')
+        assert abs(pane.evaluate('e=>e.scrollTop')-before)<=1
+
+        # A successful group creates a new parent before the original row.
+        # Preserve the row's viewport offset through the background refresh.
+        p.evaluate("""()=>{
+            harness.folderWrite=async m=>{
+                if(m.workspaceAction!=='groupTabs')return;
+                const state=harness.state,children=state.root.children,i=children.findIndex(n=>n.id==='item25');
+                children.splice(i,1,{id:'new-group',title:m.arg.name,children:[children[i]]});
+                state.workspace.expanded.push('new-group');harness.emit();
+            };
+        }""")
+        target.locator('.ws-main').click(button='right')
+        labels=p.get_by_role('menuitem').all_text_contents()
+        assert labels[:4]==['Copy URL','Mute tab','Move to workspace…','Group into folder…']
+        p.get_by_role('menuitem',name='Group into folder…').click()
+        check_overlay_scroll()
+        p.get_by_placeholder('Folder name').fill('New group')
+        p.locator('.ws-group-form button[type=submit]').click()
+        p.locator('.ws-context-overlay').wait_for(state='detached')
+        p.locator('[data-bookmark-id="new-group"]').wait_for()
+        p.wait_for_function("document.querySelector('#workspace-content').scrollTop>0")
+        assert abs(offset(target)-initial_offset)<=1,(count,offset(target),initial_offset)
+        assert pane.evaluate('e=>e.scrollTop')>before
+        p.close()
+    print('PASS: floating contextual panels preserve ordinary and virtual list geometry, independent overlay scrolling, and folder insertion anchoring')
 
     for prefix, child_count in [(5,18),(5,230),(230,30)]:
         data=json.loads(json.dumps(fixture))
