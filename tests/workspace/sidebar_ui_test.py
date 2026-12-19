@@ -1286,6 +1286,46 @@ with sync_playwright() as p:
         p.close()
     print('PASS: ordinary and saved tab drops preserve collapsed folder disclosure and reveal only the active-tab peek')
 
+    # Native and synthetic drags must retain the entire range, even when
+    # started on a middle row or a click changes the live selection after
+    # pointerdown. Both all-saved and all-ordinary ranges use the same payload.
+    for pinned in (False,True):
+        for native in (False,True):
+            data=json.loads(json.dumps(fixture))
+            data['workspace']['expanded']=[]
+            data['root']['children']=[{'id':'target','title':'Destination','children':[]}]
+            if pinned:data['root']['children'] += [saved('drag'+str(i)) for i in range(1,4)]
+            data['tabs']=[tab(i,'Drag '+str(i),'https://example.com/drag'+str(i),bookmark='drag'+str(i) if pinned else None,active=i==1) for i in range(1,4)]
+            data['tabs'].append(tab(4,'Unselected','https://example.com/unselected'))
+            p=disclosure_page(data)
+            p.locator('[data-tab-id="1"] .ws-main').click()
+            p.locator('[data-tab-id="3"] .ws-main').click(modifiers=['Shift'])
+            assert p.locator('.ws-selected[data-tab-id]').count()==3
+            src=p.locator('[data-tab-id="2"] .ws-main')
+            folder=p.locator('[data-bookmark-id="target"]')
+            if native:
+                src.drag_to(folder.locator('.ws-main'))
+            else:
+                p.evaluate("""()=>{
+                    const src=document.querySelector('[data-tab-id="2"] .ws-main'),target=document.querySelector('[data-bookmark-id="target"]'),dt=new DataTransfer();
+                    const y=target.getBoundingClientRect().top+target.getBoundingClientRect().height/2;
+                    src.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerId:42,isPrimary:true}));
+                    src.dispatchEvent(new MouseEvent('click',{bubbles:true,detail:1,button:0}));
+                    src.dispatchEvent(new DragEvent('dragstart',{bubbles:true,cancelable:true,dataTransfer:dt}));
+                    // A stale native payload must not supersede our full selection.
+                    dt.setData('application/x-workspace-item',JSON.stringify({kind:'tab',id:2,windowId:1,workspaceId:'test'}));
+                    for(const [el,type] of [[target,'dragenter'],[target,'dragover'],[target,'drop'],[src,'dragend']])
+                        el.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer:dt,clientY:y}));
+                }""")
+            p.wait_for_function("harness.calls.some(c=>c.workspaceAction==='saveSelection'&&c.arg.parentId==='target'&&c.arg.source==='sidebar-drop')")
+            sent=p.evaluate("harness.calls.find(c=>c.workspaceAction==='saveSelection'&&c.arg.parentId==='target').arg")
+            assert set(sent['tabIds'])=={1,2,3} and sent['bookmarkIds']==[],sent
+            assert not p.evaluate("harness.calls.some(c=>c.workspaceAction==='moveBookmark')")
+            assert len(sent['expectedTree'])==3
+            folder.locator('.ws-folder-toggle[aria-expanded="false"]').wait_for()
+            p.close()
+    print('PASS: multi-row native and captured drags retain all saved and ordinary tabs in the range')
+
     def offset(row):
         return row.evaluate("e=>e.getBoundingClientRect().top-e.closest('.ws-content').getBoundingClientRect().top")
 

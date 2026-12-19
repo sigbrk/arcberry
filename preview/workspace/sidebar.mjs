@@ -1,4 +1,4 @@
-import { DEFAULT_CONTAINER, projectSidebarRows, collapsedTabDescendantCount, isBlank, domainOf, isManagementPage, matchesIdentity, flattenBookmarks, faviconOrigin, normalizeAppearance, folderColors, displayFolderColor, tabDescendants, flattenTabBranch, bookmarkSaveMode, bookmarkSaveIntent } from './core.mjs'
+import { DEFAULT_CONTAINER, projectSidebarRows, collapsedTabDescendantCount, isBlank, domainOf, isManagementPage, matchesIdentity, flattenBookmarks, faviconOrigin, normalizeAppearance, folderColors, displayFolderColor, tabDescendants, flattenTabBranch, captureDragSelection, resolveDragSelection, bookmarkSaveMode, bookmarkSaveIntent } from './core.mjs'
 const shell = document.getElementById('workspace-shell')
 const classic = document.getElementById('root_container')
 const win = await browser.windows.getCurrent()
@@ -504,18 +504,31 @@ function init() {
   }
   function registerTab(row, tab) {
     row.dataset.tabId = String(tab.id)
+    if(tab.bookmarkId)row.dataset.dragBookmarkId=tab.bookmarkId
     registerItem(row,tabKey(tab.id))
     row.addEventListener('contextmenu', e => tabContext(e,tab))
     row.addEventListener('auxclick', e=>{if(e.button===1){e.preventDefault();closeTabRow(tab)}})
   }
-  let dropIndicator=null, dropHighlight=null
-  function startDrag(e, item) {
+  let dropIndicator=null, dropHighlight=null, dragGesture=null
+  function dragSnapshot(row) {
+    return captureDragSelection(state.tabs,selected,row.dataset.selectionKey,row.dataset.bookmarkId??row.dataset.dragBookmarkId)
+  }
+  function dragPayload(snapshot,preferBookmark){
+    const {sourceKey,keys,tabIds,bookmarkIds}=resolveDragSelection(state.tabs,snapshot)
+    const item=keys.length>1?{kind:'selection',tabIds,bookmarkIds}:
+      (sourceKey.startsWith('b:')||preferBookmark&&snapshot.source.startsWith('b:'))?
+        {kind:'bookmark',id:snapshot.source.slice(2),...(tabIds.length?{tabId:tabIds[0]}:{})}:{kind:'tab',id:tabIds[0]}
+    return {...item,sourceKey,snapshot,preferBookmark,windowId:win.id,workspaceId:state.workspace.id}
+  }
+  function startDrag(e, preferBookmark=false) {
     if (!e.dataTransfer) return
-    const key = item.kind==='tab'?tabKey(item.id):item.tabId!=null?tabKey(item.tabId):bookmarkKey(item.id)
-    selectForContext(key)
-    const args=selectionArgs()
-    if(selected.size>1)item=args.bookmarkIds.length?{kind:'selection',...args}:{kind:'tab',id:args.tabIds[0],ids:args.tabIds}
-    drag = {...item, sourceKey:key, windowId:win.id, workspaceId:state.workspace.id}
+    const row=e.currentTarget
+    // Native dragstart runs after pointerdown; do not collapse a selected
+    // range just because the pressed row was re-identified or activated.
+    const snapshot=dragGesture?.row===row&&dragGesture.workspaceId===state.workspace.id?dragGesture.snapshot:dragSnapshot(row)
+    drag=dragPayload(snapshot,preferBookmark)
+    const {keys,sourceKey}=resolveDragSelection(state.tabs,snapshot)
+    selected=new Set(keys);anchor=sourceKey;followActiveAnchor=false;updateSelection()
     e.dataTransfer.effectAllowed = 'move'
     e.dataTransfer.setData(dragType, JSON.stringify(drag))
     e.stopPropagation()
@@ -524,7 +537,7 @@ function init() {
     return !!drag || Array.from(e.dataTransfer?.types ?? []).includes(dragType)
   }
   function clearDropIndicator(){dropIndicator?.remove();dropIndicator=null;dropHighlight?.classList.remove('ws-drop-inside');dropHighlight=null}
-  function clearDrag() {drag=null;clearDropIndicator();schedule()}
+  function clearDrag() {drag=null;dragGesture=null;clearDropIndicator();schedule()}
   function showDropIndicator(destination){
     clearDropIndicator()
     if(!destination)return
@@ -555,9 +568,15 @@ function init() {
       if(!acceptsDrag(e))return
       e.preventDefault();e.stopPropagation()
       let item=drag
-      try{const raw=e.dataTransfer.getData(dragType);if(raw)item=JSON.parse(raw)}catch{}
+      // In this sidebar the in-memory drag is authoritative; native drag
+      // data can be unavailable or stale. Only decode it as a fallback.
+      if(!item)try{const raw=e.dataTransfer.getData(dragType);if(raw)item=JSON.parse(raw)}catch{}
+      if(item?.windowId!==win.id||item.workspaceId!==state.workspace.id){clearDrag();return}
+      // A saved row may have opened or closed while dragging. Resolve all
+      // captured identities again rather than silently dropping that row.
+      if(item.snapshot)item=dragPayload(item.snapshot,item.preferBookmark)
       const destination=resolve(e,item);clearDrag()
-      if(!destination||item?.windowId!==win.id||item.workspaceId!==state.workspace.id)return
+      if(!destination)return
       void handler(item,destination)
     })
   }
@@ -889,7 +908,7 @@ function init() {
       const row = h('div', `ws-line ws-tab${t.active ? ' ws-active' : ''}`)
       decorateTreeRow(row, path, peek || !t.folded && children.length > 0)
       registerTab(row,t)
-      row.draggable = true; row.addEventListener('dragstart', e => startDrag(e, { kind:'tab', id:t.id }))
+      row.draggable = true; row.addEventListener('dragstart', e => startDrag(e))
       row.append(tabControl(t, children))
       if(inBookmarks&&!t.bookmarkId){
         row.classList.add('ws-temporary-child')
@@ -913,7 +932,12 @@ function init() {
       peekFolders.delete(b.id);run('expand',{bookmarkId:b.id})
     }
     const rowSide=(row,e,inside)=>{const r=row.getBoundingClientRect(),f=(e.clientY-r.top)/Math.max(1,r.height);return inside&&f>=.28&&f<=.72?'inside':f<.5?'before':'after'}
-    const hasSource=(item,row)=>!!item&&(row.dataset.selectionKey===item.sourceKey||dropArgs(item).tabIds.includes(Number(row.dataset.tabId))||dropArgs(item).bookmarkIds.includes(row.dataset.bookmarkId))
+    const hasSource=(item,row)=>{
+      if(!item)return false
+      const bid=row.dataset.bookmarkId??row.dataset.dragBookmarkId
+      const stableKey=bid?bookmarkKey(bid):row.dataset.selectionKey
+      return !!item.snapshot?.keys.includes(stableKey)||row.dataset.selectionKey===item.sourceKey||dropArgs(item).tabIds.includes(Number(row.dataset.tabId))||dropArgs(item).bookmarkIds.includes(bid)
+    }
     const shelfDestination=(host,e,item)=>{
       const row=e.target.closest?.('.ws-line')
       if(!row||!host.contains(row))return {host,side:'after',parentId:root.id}
@@ -942,7 +966,7 @@ function init() {
       const row = h('div', `ws-line ws-bookmark${folder ? ' ws-folder-row' : ''}${t?.active?' ws-active':''}`)
       if(t)registerTab(row,t);else registerItem(row,bookmarkKey(b.id))
       row.dataset.bookmarkId = b.id
-      row.draggable = true; row.addEventListener('dragstart', e => startDrag(e, t && selected.has(tabKey(t.id)) && selected.size>1 ? {kind:'tab',id:t.id} : {kind:'bookmark',id:b.id,tabId:t?.id}))
+      row.draggable = true; row.addEventListener('dragstart', e => startDrag(e,true))
       if (folder) {
         const expanded = expandedSet.has(b.id)
         const containsActive = !expanded && activeFolderIds.has(b.id)
@@ -1103,9 +1127,14 @@ function init() {
   function releasePointer(pointerId=heldPointer){
     if(heldPointer===null||heldPointer!==pointerId)return
     clearTimeout(pointerReleaseTimer)
-    pointerReleaseTimer=setTimeout(()=>{if(heldPointer!==pointerId)return;heldPointer=null;schedule()},0)
+    pointerReleaseTimer=setTimeout(()=>{if(heldPointer!==pointerId)return;heldPointer=null;dragGesture=null;schedule()},0)
   }
-  shell.addEventListener('pointerdown',e=>{if(e.isPrimary&&e.button===0){clearTimeout(pointerReleaseTimer);heldPointer=e.pointerId}},true)
+  shell.addEventListener('pointerdown',e=>{
+    if(!e.isPrimary||e.button!==0)return
+    clearTimeout(pointerReleaseTimer);heldPointer=e.pointerId
+    const row=e.target.closest?.('[data-selection-key]')
+    dragGesture=row?.draggable&&state?{row,workspaceId:state.workspace.id,snapshot:dragSnapshot(row)}:null
+  },true)
   document.addEventListener('pointerup',e=>releasePointer(e.pointerId),true)
   document.addEventListener('pointercancel',e=>releasePointer(e.pointerId),true)
   shell.addEventListener('dragend',e=>{releasePointer();clearDrag(e)})

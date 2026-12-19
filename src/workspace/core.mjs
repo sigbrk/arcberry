@@ -122,6 +122,26 @@ export function flattenTabBranch(tabs, tabId, shelfVisible=true) {
   return {branch,parentId}
 }
 
+// Capture a drag's complete selection before native pointer/focus events can
+// change it. Bookmark IDs are the stable identity of both live and unloaded
+// saved rows; an attachment can appear or disappear during the gesture.
+export function captureDragSelection(tabs, selected, sourceKey, sourceBookmarkId=null) {
+  const byId=new Map(tabs.map(t=>[t.id,t]))
+  const stable=key=>{
+    const bid=key.startsWith('t:')?byId.get(Number(key.slice(2)))?.bookmarkId:null
+    return bid?'b:'+bid:key
+  }
+  const source=sourceBookmarkId?'b:'+sourceBookmarkId:stable(sourceKey)
+  const keys=[...new Set([...selected].map(stable))]
+  return {source,keys:keys.includes(source)?keys:[source]}
+}
+export function resolveDragSelection(tabs, snapshot) {
+  const attached=new Map(tabs.filter(t=>t.bookmarkId).map(t=>[t.bookmarkId,t.id]))
+  const resolve=key=>key.startsWith('b:')&&attached.has(key.slice(2))?'t:'+attached.get(key.slice(2)):key
+  const keys=[...new Set(snapshot.keys.map(resolve))]
+  return {sourceKey:resolve(snapshot.source),keys,tabIds:keys.filter(k=>k.startsWith('t:')).map(k=>Number(k.slice(2))),bookmarkIds:keys.filter(k=>k.startsWith('b:')).map(k=>k.slice(2))}
+}
+
 // Count the whole live subtree using the same child map as the sidebar.
 // Only collapsed branches need a count; nested collapsed branches still
 // contribute all their descendants. The root itself is never counted.

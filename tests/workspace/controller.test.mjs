@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createWorkspaceController } from '../../src/workspace/controller.mjs'
-import { TAB_KEY, WINDOW_KEY, STORAGE_KEY, matchingTab, projectTabs, projectSidebarRows, collapsedTabDescendantCount, bookmarkSaveMode, bookmarkSaveIntent, TREE_KEY, siblingCloseTargets, adjacentCloseTargets, recentCloseTarget } from '../../src/workspace/core.mjs'
+import { TAB_KEY, WINDOW_KEY, STORAGE_KEY, matchingTab, projectTabs, projectSidebarRows, collapsedTabDescendantCount, captureDragSelection, resolveDragSelection, bookmarkSaveMode, bookmarkSaveIntent, TREE_KEY, siblingCloseTargets, adjacentCloseTargets, recentCloseTarget } from '../../src/workspace/core.mjs'
 
 import { mockBrowser, clone } from './mock-browser.mjs'
 
@@ -3513,4 +3513,48 @@ test('failed tab flatten reordering rolls back parent links and native order',as
   await assert.rejects(f.cmd(id,'flattenTabs',{tabId:a.id}),/Native reorder failed/)
   const after=await f.state(id),tree=s=>s.tabs.map(t=>[t.id,t.parentId,t.folded])
   assert.deepEqual(tree(after),tree(before))
+})
+
+test('drag snapshots preserve the full selection and resolve changing live bookmark rows by native bookmark ID',()=>{
+  const tabs=[{id:1,bookmarkId:'b1'},{id:2,bookmarkId:'b2'},{id:3},{id:4,bookmarkId:'b4'}]
+  const selection=new Set(['t:1','t:2','t:3','b:unopened'])
+  const snapshot=captureDragSelection(tabs,selection,'t:2','b2')
+  assert.deepEqual(snapshot,{source:'b:b2',keys:['b:b1','b:b2','t:3','b:unopened']})
+  // A native click can replace the on-screen range after pointerdown.
+  selection.clear();selection.add('t:2')
+  assert.deepEqual(resolveDragSelection(tabs,snapshot),{sourceKey:'t:2',keys:['t:1','t:2','t:3','b:unopened'],tabIds:[1,2,3],bookmarkIds:['unopened']})
+  const changed=[{id:10,bookmarkId:'b1'},{id:3},{id:9,bookmarkId:'unopened'}]
+  assert.deepEqual(resolveDragSelection(changed,snapshot),{sourceKey:'b:b2',keys:['t:10','b:b2','t:3','t:9'],tabIds:[10,3,9],bookmarkIds:['b2']})
+  // A stale unopened DOM row can already have a live selection key.
+  assert.deepEqual(captureDragSelection(tabs,['t:1','t:2'],'b:b2','b2').keys,['b:b1','b:b2'])
+  // Dragging an unselected row must not move the old selection.
+  assert.deepEqual(captureDragSelection(tabs,['t:1','t:2'],'t:4','b4').keys,['b:b4'])
+  assert.deepEqual(captureDragSelection(tabs,['t:1','t:2'],'t:3').keys,['t:3'])
+})
+for(const kind of ['pinned','ordinary','mixed'])test('multi-selected '+kind+' tabs all reach a collapsed folder in one undoable drop',async()=>{
+  const f=await fixture(),id=f.first.id,cookieStoreId=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId,url:'https://b.example/',active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId,url:'https://c.example/',active:false})
+  const other=await f.api.tabs.create({windowId:id,cookieStoreId,url:'https://other.example/',active:false})
+  await f.settle()
+  if(kind==='pinned'||kind==='mixed')await f.cmd(id,'saveTab',{tabId:a.id})
+  if(kind==='pinned')for(const t of [b,c])await f.cmd(id,'saveTab',{tabId:t.id})
+  await f.cmd(id,'folder',{name:'Destination'});await f.settle()
+  const before=await f.state(id),folder=before.root.children.find(n=>!n.url)
+  const keys=[a,b,c].map(t=>'t:'+t.id)
+  const snapshot=captureDragSelection(before.tabs,keys,'t:'+b.id)
+  const {tabIds,bookmarkIds}=resolveDragSelection(before.tabs,snapshot),args={tabIds,bookmarkIds}
+  assert.deepEqual(tabIds,[a.id,b.id,c.id])
+  await f.cmd(id,'saveSelection',{...args,parentId:folder.id,source:'sidebar-drop',expectedTree:bookmarkSaveIntent(before.tabs,before.root,args)});await f.settle()
+  const after=await f.state(id),dest=after.root.children.find(n=>n.id===folder.id)
+  assert.equal(dest.children.length,3)
+  assert.deepEqual(new Set(dest.children.map(n=>n.url)),new Set([a.url,b.url,c.url]))
+  for(const t of before.tabs.filter(t=>tabIds.includes(t.id)&&t.bookmarkId))assert.equal(after.tabs.find(n=>n.id===t.id).bookmarkId,t.bookmarkId)
+  assert.ok(!after.tabs.find(t=>t.id===other.id).bookmarkId)
+  assert.deepEqual(after.workspace.expanded,before.workspace.expanded)
+  assert.equal(after.tabs.find(t=>t.active).id,before.tabs.find(t=>t.active).id)
+  await f.cmd(id,'undo');await f.settle()
+  assert.deepEqual((await f.state(id)).root,before.root)
+  await f.cmd(id,'redo');await f.settle()
+  assert.deepEqual((await f.state(id)).root,after.root)
 })
