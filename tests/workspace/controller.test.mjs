@@ -3420,3 +3420,97 @@ test('native link menu labels shared workspace names and archived destinations w
   assert.ok(s.tabs.some(t=>t.url==='https://new.example/'&&t.cookieStoreId===saved.containerId))
   assert.ok(!(await f.state(a.id)).tabs.some(t=>t.url==='https://new.example/'))
 })
+
+test('flatten a folded nested tab branch into siblings in depth-first order, with one undo/redo',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0]
+  const add=async(name,parent)=>f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://'+name+'.example/',...(parent?{openerTabId:parent.id}:{}),active:false})
+  const b=await add('b',a),c=await add('c',b),d=await add('d',c),e=await add('e',b),outside=await add('outside',a)
+  await f.settle()
+  // Native strip order can differ from the sidebar's depth-first traversal.
+  const native=[a,b,outside,e,d,c].map(t=>t.id)
+  for(const [index,tid] of native.entries())await f.api.tabs.move(tid,{windowId:id,index})
+  await f.cmd(id,'foldTab',{tabId:b.id});await f.cmd(id,'foldTab',{tabId:c.id});await f.cmd(id,'activate',{tabId:d.id});await f.settle()
+  const original=await f.state(id),view=s=>projectSidebarRows(s.tabs,s.root,{shelfVisible:s.workspace.bookmarksVisible,expanded:s.workspace.expanded}).tabOrder
+  const tree=s=>s.tabs.map(t=>[t.id,t.parentId,t.folded,t.active,t.bookmarkId])
+  await f.cmd(id,'flattenTabs',{tabId:b.id});await f.settle()
+  let s=await f.state(id)
+  assert.deepEqual(view(s),[a.id,b.id,e.id,c.id,d.id,outside.id])
+  assert.deepEqual(s.tabs.filter(t=>[b.id,c.id,d.id,e.id].includes(t.id)).map(t=>[t.parentId,t.folded]),Array(4).fill([a.id,false]))
+  assert.equal(s.tabs.find(t=>t.active).id,d.id)
+  await f.cmd(id,'undo');await f.settle();s=await f.state(id);assert.deepEqual(tree(s),tree(original))
+  await f.cmd(id,'redo');await f.settle();s=await f.state(id);assert.deepEqual(view(s),[a.id,b.id,e.id,c.id,d.id,outside.id])
+  await assert.rejects(f.cmd(id,'flattenTabs',{tabId:d.id}),/child tabs/)
+})
+test('flatten live bookmark child tabs without unpinning the parent or moving other saved bookmarks',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0]
+  await f.cmd(id,'saveTab',{tabId:a.id});await f.settle()
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://child.example/',openerTabId:a.id,active:false})
+  const g=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://grandchild.example/',openerTabId:c.id,active:true})
+  await f.settle();const before=await f.state(id)
+  await f.cmd(id,'flattenTabs',{tabId:a.id});await f.settle()
+  const after=await f.state(id);assert.deepEqual(after.root,before.root)
+  assert.equal(after.tabs.find(t=>t.id===a.id).bookmarkId,before.tabs.find(t=>t.id===a.id).bookmarkId)
+  assert.deepEqual(after.tabs.filter(t=>[c.id,g.id].includes(t.id)).map(t=>t.parentId),[null,null])
+  assert.equal(after.tabs.find(t=>t.active).id,g.id)
+  await f.cmd(id,'undo');await f.settle();assert.equal((await f.state(id)).tabs.find(t=>t.id===g.id).parentId,c.id)
+})
+test('flatten bookmark folder in place, preserving native leaf IDs, active tab, nested folder recovery and undo/redo',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0]
+  await f.cmd(id,'toggle');const rootId=(await f.state(id)).root.id
+  const add=(parentId,title,url)=>f.api.bookmarks.create({parentId,title,...(url?{url}:{})})
+  const outer=await add(rootId,'Outer'),pre=await add(outer.id,'Pre','https://pre.example/')
+  const folder=await add(outer.id,'Target'),nested=await add(folder.id,'Nested'),first=await add(nested.id,'First',a.url)
+  const empty=await add(nested.id,'Empty'),last=await add(folder.id,'Last','https://last.example/')
+  const post=await add(outer.id,'Post','https://post.example/')
+  await f.settle();await f.cmd(id,'openBookmark',{bookmarkId:first.id});await f.cmd(id,'expand',{bookmarkId:outer.id});await f.cmd(id,'expand',{bookmarkId:folder.id});await f.settle()
+  const original=await f.state(id)
+  await f.cmd(id,'flattenFolder',{folderId:folder.id});await f.settle()
+  let s=await f.state(id)
+  assert.deepEqual(s.root.children[0].children.map(n=>n.id),[pre.id,first.id,last.id,post.id])
+  assert.ok(!s.workspace.expanded.includes(folder.id));assert.ok(s.workspace.expanded.includes(outer.id))
+  assert.deepEqual(s.tabs.map(t=>[t.id,t.bookmarkId,t.active]),original.tabs.map(t=>[t.id,t.bookmarkId,t.active]))
+  const recovered=(await f.api.bookmarks.getSubTree(folder.id))[0]
+  assert.equal(recovered.parentId,f.storage[STORAGE_KEY].deletedFoldersId)
+  assert.deepEqual(recovered.children.map(n=>n.id),[nested.id]);assert.deepEqual(recovered.children[0].children.map(n=>n.id),[empty.id])
+  await f.cmd(id,'undo');await f.settle();assert.deepEqual((await f.state(id)).root,original.root)
+  await f.cmd(id,'redo');await f.settle();assert.deepEqual((await f.state(id)).root,s.root)
+  await f.cmd(id,'undo');await f.settle();assert.deepEqual((await f.state(id)).root,original.root)
+  await assert.rejects(f.cmd(id,'flattenFolder',{folderId:empty.id}),/child items/)
+  await assert.rejects(f.cmd(id,'flattenFolder',{folderId:rootId}),/child items/)
+})
+test('failed native folder flatten rolls back every move',async()=>{
+  const f=await fixture(),id=f.first.id;await f.cmd(id,'toggle')
+  const root=(await f.state(id)).root.id
+  const folder=await f.api.bookmarks.create({parentId:root,title:'Folder'})
+  await f.api.bookmarks.create({parentId:folder.id,title:'A',url:'https://a.example/'})
+  const b=await f.api.bookmarks.create({parentId:folder.id,title:'B',url:'https://b.example/'})
+  await f.settle();const before=(await f.state(id)).root,move=f.api.bookmarks.move
+  f.api.bookmarks.move=async(bid,info)=>{if(bid===b.id&&info.parentId===root)throw Error('Native move rejected');return move(bid,info)}
+  await assert.rejects(f.cmd(id,'flattenFolder',{folderId:folder.id}),/Native move rejected/)
+  assert.deepEqual((await f.state(id)).root,before)
+})
+
+test('flattening a single-child folder is recoverable after restart',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0]
+  await f.cmd(id,'groupTabs',{tabIds:[a.id],name:'Single'});await f.settle()
+  const before=await f.state(id),folder=before.root.children[0],bookmark=folder.children[0]
+  await f.cmd(id,'flattenFolder',{folderId:folder.id});await f.settle()
+  assert.deepEqual((await f.state(id)).root.children.map(n=>n.id),[bookmark.id])
+  const restarted=createWorkspaceController(f.api,{warn:()=>{}});await restarted.start();await restarted.idle()
+  await restarted.command(id,'undo')
+  assert.deepEqual((await restarted.command(id,'state')).root,before.root)
+})
+test('failed tab flatten reordering rolls back parent links and native order',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://b.example/',openerTabId:a.id,active:false})
+  const other=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://other.example/',active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:f.identity.cookieStoreId,url:'https://c.example/',openerTabId:b.id,active:false})
+  await f.settle()
+  for(const [index,tid] of [a.id,other.id,b.id,c.id].entries())await f.api.tabs.move(tid,{windowId:id,index})
+  await f.settle();const before=await f.state(id),move=f.api.tabs.move
+  let failed=false
+  f.api.tabs.move=async(tid,info)=>{if(!failed){failed=true;throw Error('Native reorder failed')}return move(tid,info)}
+  await assert.rejects(f.cmd(id,'flattenTabs',{tabId:a.id}),/Native reorder failed/)
+  const after=await f.state(id),tree=s=>s.tabs.map(t=>[t.id,t.parentId,t.folded])
+  assert.deepEqual(tree(after),tree(before))
+})

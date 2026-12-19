@@ -104,6 +104,24 @@ export function projectTabs(tabs, { shelfVisible = true } = {}) {
   return { roots, children, attached }
 }
 
+// Flatten exactly the projected live branch, including folded descendants.
+export function flattenTabBranch(tabs, tabId, shelfVisible=true) {
+  const tab=tabs.find(t=>t.id===tabId)
+  if(!tab)return null
+  const {children}=projectTabs(tabs,{shelfVisible})
+  if(!children.get(tabId)?.length)return null
+  const branch=[],seen=new Set(),pending=[tab]
+  while(pending.length){
+    const t=pending.pop()
+    if(seen.has(t.id))continue
+    seen.add(t.id);branch.push(t)
+    for(const child of [...(children.get(t.id)??[])].reverse())pending.push(child)
+  }
+  // A live bookmark is represented by its saved row, not its native opener.
+  const parentId=children.get(tab.parentId)?.some(t=>t.id===tabId)?tab.parentId:null
+  return {branch,parentId}
+}
+
 // Count the whole live subtree using the same child map as the sidebar.
 // Only collapsed branches need a count; nested collapsed branches still
 // contribute all their descendants. The root itself is never counted.

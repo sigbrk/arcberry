@@ -1161,6 +1161,7 @@ with sync_playwright() as p:
             prefix=expected[:3]+['Create folder…']+expected[3:] if page.locator(selector).get_attribute('data-bookmark-id') else expected
             assert labels[:len(prefix)]==prefix,labels
             assert labels.count('Move to workspace…')==1 and 'Copy as Markdown' in labels
+        assert ('Flatten tree' in labels)==(selector in ['[data-tab-id="1"]','[data-tab-id="3"]']),labels
         before=page.evaluate('harness.calls.length')
         page.get_by_role('menuitem',name='Copy URL',exact=True).click()
         page.wait_for_function('target=>harness.clipboard===target',arg=target)
@@ -1174,13 +1175,25 @@ with sync_playwright() as p:
     page.locator('[data-bookmark-id="folder"] .ws-main').click(button='right')
     assert page.get_by_role('menuitem',name='Copy URL',exact=True).count()==0
     assert page.get_by_role('menuitem',name='Copy as Markdown').count()==1
+    page.get_by_role('menuitem',name='Flatten tree',exact=True).click()
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='flattenFolder'&&c.arg.folderId==='folder')")
+    # A folded branch still offers Flatten; a leaf and empty folder do not.
+    page.evaluate("()=>{harness.state.tabs.find(t=>t.id===1).folded=true;harness.state.root.children.push({id:'empty-flat',title:'Empty',children:[]});harness.emit()}")
+    page.locator('[data-tab-id="1"] .ws-tree-control[aria-expanded="false"]').wait_for()
+    page.locator('[data-tab-id="1"] .ws-main').click(button='right')
+    page.get_by_role('menuitem',name='Flatten tree',exact=True).click()
+    page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='flattenTabs'&&c.arg.tabId===1)")
+    page.locator('[data-bookmark-id="empty-flat"] .ws-main').click(button='right')
+    assert page.get_by_role('menuitem',name='Flatten tree',exact=True).count()==0
     page.keyboard.press('Escape')
+    page.evaluate("()=>{harness.state.tabs.find(t=>t.id===1).folded=false;harness.state.root.children.pop();harness.emit()}")
+    page.locator('[data-tab-id="5"]').wait_for()
     page.locator('[data-tab-id="1"] .ws-main').click()
     page.locator('[data-tab-id="5"] .ws-main').click(modifiers=['Control'])
     page.locator('[data-tab-id="1"] .ws-main').click(button='right')
     labels=page.get_by_role('menuitem').all_text_contents()
-    assert 'Copy URL' not in labels and 'Copy as Markdown' in labels and 'Move to workspace…' in labels
-    print('PASS: dynamic mute/protection labels; folder and multi-selection actions preserved')
+    assert 'Copy URL' not in labels and 'Copy as Markdown' in labels and 'Move to workspace…' in labels and 'Flatten tree' not in labels
+    print('PASS: dynamic mute/protection labels; flatten appears only on non-leaf single rows and dispatches the correct target')
     # Selection-aware close shortcut. Mixed selections use the same payload
     # as the context menu, and do not claim a webpage-focused shortcut.
     page.keyboard.press('Escape')

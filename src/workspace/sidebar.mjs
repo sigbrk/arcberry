@@ -1,4 +1,4 @@
-import { DEFAULT_CONTAINER, projectSidebarRows, collapsedTabDescendantCount, isBlank, domainOf, isManagementPage, matchesIdentity, flattenBookmarks, faviconOrigin, normalizeAppearance, folderColors, displayFolderColor, tabDescendants, bookmarkSaveMode, bookmarkSaveIntent } from './core.mjs'
+import { DEFAULT_CONTAINER, projectSidebarRows, collapsedTabDescendantCount, isBlank, domainOf, isManagementPage, matchesIdentity, flattenBookmarks, faviconOrigin, normalizeAppearance, folderColors, displayFolderColor, tabDescendants, flattenTabBranch, bookmarkSaveMode, bookmarkSaveIntent } from './core.mjs'
 const shell = document.getElementById('workspace-shell')
 const classic = document.getElementById('root_container')
 const win = await browser.windows.getCurrent()
@@ -447,6 +447,7 @@ function init() {
         ...(tab.bookmarkId&&saveMode.canGroup?[['Create folder…',()=>groupSelected(args,true)]]:[]),
         [tab.protected?'Remove tab protection':'Protect tab from unloading',()=>run('protectTab',{tabId:tab.id,protected:!tab.protected})],
         ['New child tab',()=>run('newTab',{parentId:tab.id})],
+        ...(flattenTabBranch(state.tabs,tab.id,state.workspace.bookmarksVisible)?[['Flatten tree',()=>run('flattenTabs',{tabId:tab.id})]]:[]),
         ...tabActionMenu(args).slice(0,3),
         ...selectionMenu({includeTransfer:false,saveMode}))
       if(tab.bookmarkId){const b=flattenBookmarks(state.root).get(tab.bookmarkId);if(b)items.push(...bookmarkActions(b));}else items.push(['Rename…',()=>editTab(tab)]);
@@ -472,6 +473,7 @@ function init() {
     // Repair live descendants of a saved folder without moving that folder.
     if(!b.url&&bookmarkSaveMode(state.tabs,state.root,{bookmarkIds:[b.id]}).extend)items.push(['Save child tabs',()=>groupSelected({tabIds:[],bookmarkIds:[b.id]})])
     items.push(...bookmarkActions(b))
+    if(!b.url&&b.children?.some(c=>c.type!=='separator'))items.push(['Flatten tree',()=>run('flattenFolder',{folderId:b.id})])
     if(!b.url)items.push(['Folder color…',()=>contextMenu(e,folderColors.map(([label,color])=>[label,()=>run('folderColor',{folderId:b.id,color})]))],['Create folder…',()=>folderForm(b.id)],['Import links…',()=>openBulk(b.id)],['Unload folder tabs',async()=>{try{const r=await msg('unloadFolder',{folderId:b.id});if(r?.error)throw Error(r.error);report(`Unloaded ${r.unloaded} tabs · ${r.remaining} retained${Object.keys(r.reasons??{}).length?' ('+Object.entries(r.reasons).map(([reason,n])=>`${n} ${reason}`).join(', ')+')':''}.`);lastKey='';schedule()}catch(err){error=String(err.message??err);lastKey='';schedule()}}],['Create workspace from folder…',()=>offerTransfer({folderId:b.id,newOnly:true})],['Move to workspace…',()=>offerTransfer({folderId:b.id})],['Copy as Markdown',()=>copyMarkdown({bookmarkId:b.id})],['Delete folder',()=>deleteFolder(b.id)])
     else items.push(['Copy as Markdown',()=>copyMarkdown({bookmarkId:b.id})],['Remove bookmark',()=>run('removeBookmark',{workspaceId:state.workspace.id,bookmarkId:b.id})])
     contextMenu(e,items)

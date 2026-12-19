@@ -1,7 +1,7 @@
 import { backupPaths, dayNumber, weekNumber, writeBackup } from './auto-backup.mjs'
 import { BACKUP_FORMAT, portableTree, sealBackup, verifyBackup, verifyImportedTree } from './backup.mjs'
 import { DEFAULT_CONTAINER, WINDOW_KEY, TAB_KEY, TREE_KEY, STORAGE_KEY, isBlank, isManagedWindow,
-  flattenBookmarks, validBinding, collapsedClosures, matchingTab, canAutoReopen, untitledWorkspaceNumber, domainOf, markdownLinks, inSplitView, isManagementPage, matchesIdentity, faviconOrigin, normalizeAppearance, parseLinkImport, tabDescendants, bookmarkSaveMode, bookmarkSaveIntent, bookmarkAttachmentPath, bookmarkTarget, bookmarkUrlKind, titleLooksLikeAddress, canSaveBookmarkUrl, projectSidebarRows, siblingCloseTargets, adjacentCloseTargets, recentCloseTarget } from './core.mjs'
+  flattenBookmarks, validBinding, collapsedClosures, matchingTab, canAutoReopen, untitledWorkspaceNumber, domainOf, markdownLinks, inSplitView, isManagementPage, matchesIdentity, faviconOrigin, normalizeAppearance, parseLinkImport, tabDescendants, flattenTabBranch, bookmarkSaveMode, bookmarkSaveIntent, bookmarkAttachmentPath, bookmarkTarget, bookmarkUrlKind, titleLooksLikeAddress, canSaveBookmarkUrl, projectSidebarRows, siblingCloseTargets, adjacentCloseTargets, recentCloseTarget } from './core.mjs'
 
 // One writer protects workspace mutations. Interactive commands take precedence
 // over view refreshes and maintenance; slow observation reads run outside it.
@@ -202,7 +202,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     }
     return next
   }
-  const durableUndo = entry => ['deleteFolder','deleteBookmark','bookmarkEdit','bookmarkMove','bookmarkGroup'].includes(entry.kind)
+  const durableUndo = entry => ['deleteFolder','deleteBookmark','bookmarkEdit','bookmarkMove','bookmarkGroup','bookmarkFlatten'].includes(entry.kind)
   const pushUndo = entry => { if(!replayingRedo)redoLog.length=0; undoLog.push(entry); if (undoLog.length > 30) undoLog.shift(); notifyRegistry() }
   const lastUndo = ws => [...undoLog].reverse().find(e => e.source === ws.id || e.dest === ws.id)
   const lastRedo = ws => [...redoLog].reverse().find(e => e.source === ws.id || e.dest === ws.id)
@@ -1440,6 +1440,120 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     await save();await captureAfterAction(id)
     return {unpinned:bookmarkIds.length}
   }
+  // Change the whole branch in a single undoable edit. Native indices are
+  // adjusted only where needed to retain the previous depth-first row order.
+  async function flattenTabs(id,ws,tabId){
+    const tabs=await tabsFor(id,ws),plan=flattenTabBranch(tabs,tabId,ws.bookmarksVisible)
+    if(!plan)throw Error('Choose a tab with child tabs.')
+    const {branch,parentId}=plan,ids=new Set(branch.map(t=>t.id)),beforeOrder=tabs.map(t=>t.id),afterOrder=[]
+    // Firefox's native pin partition cannot be crossed by a tabs.move call.
+    for(const pinned of [true,false]){
+      const partition=tabs.filter(t=>t.pinned===pinned),members=branch.filter(t=>t.pinned===pinned)
+      if(!members.length){afterOrder.push(...partition.map(t=>t.id));continue}
+      const anchor=members[0],prefix=partition.filter(t=>t.index<anchor.index&&!ids.has(t.id))
+      afterOrder.push(...prefix.map(t=>t.id),...members.map(t=>t.id),...partition.filter(t=>t.index>=anchor.index&&!ids.has(t.id)).map(t=>t.id))
+    }
+    const before=branch.map(t=>({tabId:t.id,parentId:t.parentId,folded:t.folded}))
+    const after=before.map((t,i)=>({...t,parentId:i===0?t.parentId:parentId,folded:false}))
+    const entry={kind:'edit',source:ws.id,epoch:treeEpoch,edit:'flattenTabs',before,after,beforeOrder,afterOrder}
+    await applyFlattenTabs(id,ws,entry,false);pushUndo(entry)
+  }
+  async function applyFlattenTabs(id,ws,e,reverse){
+    const tabs=await tabsFor(id,ws),byId=new Map(tabs.map(t=>[t.id,t]))
+    const expected=reverse?e.after:e.before,target=reverse?e.before:e.after
+    const expectedOrder=reverse?e.afterOrder:e.beforeOrder,targetOrder=reverse?e.beforeOrder:e.afterOrder
+    const reorder=!equal(expectedOrder,targetOrder),ids=new Set(target.map(t=>t.tabId)),rollback=[]
+    if(expected.some(t=>{const live=byId.get(t.tabId);return !live||live.parentId!==t.parentId||live.folded!==t.folded}))throw Error('Tab tree changed; flatten undo/redo refused.')
+    if(reorder&&!equal(tabs.map(t=>t.id),expectedOrder))throw Error('Tab order changed; flatten undo/redo refused.')
+    if(reorder&&tabs.some(t=>ids.has(t.id)&&inSplitView(t)))throw Error('Separate split-view tabs before reordering this tree.')
+    const parents=new Map(tabs.map(t=>[t.id,t.parentId]))
+    for(const t of target){if(t.parentId!=null&&!byId.has(t.parentId))throw Error('Original parent closed.');parents.set(t.tabId,t.parentId)}
+    for(const t of target){const seen=new Set();let p=t.tabId;while(p!=null){if(seen.has(p))throw Error('Tab tree would contain a cycle.');seen.add(p);p=parents.get(p)}}
+    try{
+      for(const t of target){
+        const live=byId.get(t.tabId)
+        if(t.parentId!==live.parentId||t.folded!==live.folded)await setTree(id,t.tabId,{parentId:t.parentId,folded:t.folded},rollback)
+      }
+      if(reorder){
+        // Work backwards, placing each branch member before its next desired
+        // neighbour. Unrelated tabs keep their relative native order.
+        for(let i=targetOrder.length-1;i>=0;i--){
+          const tid=targetOrder[i];if(!ids.has(tid))continue
+          const order=(await api.tabs.query({windowId:id})).sort((a,b)=>a.index-b.index)
+          const old=order.find(t=>t.id===tid)
+          if(!old)throw Error('Tab closed while flattening.')
+          const remaining=order.filter(t=>t.id!==tid)
+          const index=i===targetOrder.length-1?remaining.length:remaining.findIndex(t=>t.id===targetOrder[i+1])
+          if(index<0)throw Error('Tab order changed while flattening.')
+          if(index!==old.index){rollback.push(()=>api.tabs.move(tid,{windowId:id,index:old.index}));await api.tabs.move(tid,{windowId:id,index})}
+        }
+        if(!equal((await api.tabs.query({windowId:id})).sort((a,b)=>a.index-b.index).map(t=>t.id),targetOrder))throw Error('Firefox did not preserve the requested tab order.')
+      }
+    }catch(err){await rollbackChanges(rollback);throw err}
+  }
+
+  // Dissolve a saved folder in-place. Move its leaves (including separators)
+  // in depth-first order; retain the empty folder structure in recovery so
+  // undo restores the original native IDs, titles and folder colors.
+  async function flattenFolder(ws,folderId){
+    trees.delete(ws.id)
+    const {nodes}=await treeFor(ws),folder=nodes.get(folderId),parent=nodes.get(folder?.parentId)
+    if(!folder||folder.id===ws.folderId||folder.url||folder.type==='separator'||!folder.children?.some(c=>c.type!=='separator')||!parent)throw Error('Choose a folder with child items.')
+    return transaction('flatten bookmark folder',async()=>{
+      const trash=await recoveryFolder(),folders=[],leaves=[]
+      if(nodes.has(trash.id))throw Error('Deleted-folders location overlaps this workspace.')
+      function collect(n){if(n.url||n.type==='separator')leaves.push(n);else{folders.push(n);for(const c of n.children??[])collect(c)}}
+      collect(folder)
+      const parentIds=[parent.id,...folders.map(n=>n.id)]
+      const snapshot=()=>Promise.all(parentIds.map(async id=>({id,children:(await api.bookmarks.getChildren(id)).map(n=>n.id)})))
+      const before=await snapshot(),moves=[],rollback=[],expanded=ws.expanded.filter(bid=>folders.some(n=>n.id===bid))
+      if(!equal(before,[parent,...folders].map(n=>({id:n.id,children:(n.children??[]).map(c=>c.id)})))){const err=Error('Folder contents changed. Retry flattening.');err.arcberyNoMutation=true;throw err}
+      const folderIds=new Set(folders.map(n=>n.id))
+      const desired=before.map(({id,children},i)=>({id,children:i?children.filter(cid=>folderIds.has(cid)):children.flatMap(cid=>cid===folder.id?leaves.map(n=>n.id):[cid])}))
+      const move=async(n,parentId,index)=>{
+        const prior=await getNode(n.id)
+        if(!prior||prior.parentId!==n.parentId)throw Error('Bookmark moved while flattening.')
+        const previous={parentId:prior.parentId,index:prior.index},next={parentId,...(Number.isInteger(index)?{index}:{})}
+        rollback.push(()=>api.bookmarks.move(n.id,previous));await api.bookmarks.move(n.id,next)
+        const actual=await getNode(n.id)
+        if(actual?.parentId!==parentId||Number.isInteger(index)&&actual.index!==index)throw Error('Firefox did not move the bookmark to the requested position.')
+        moves.push({id:n.id,previous,next})
+      }
+      try{
+        const index=before[0].children.indexOf(folder.id)
+        if(index<0)throw Error('Folder moved. Retry flattening.')
+        for(const [i,n] of leaves.entries())await move(n,parent.id,index+i)
+        await move(folder,trash.id)
+        const after=await snapshot()
+        if(!equal(after,desired))throw Error('Folder contents changed while flattening.')
+        ws.expanded=ws.expanded.filter(bid=>!folderIds.has(bid));trees.delete(ws.id)
+        pushUndo({kind:'bookmarkFlatten',source:ws.id,folderId,trashId:trash.id,expanded,before,after,moves})
+      }catch(err){if(await rollbackChanges(rollback))err.arcberyNoMutation=true;throw err}
+      return true
+    },null,[ws.id])
+  }
+  async function replayBookmarkFlatten(ws,e,reverse){
+    trees.delete(ws.id)
+    const {nodes}=await treeFor(ws),expected=reverse?e.after:e.before,target=reverse?e.before:e.after
+    const root=await getNode(e.folderId),trash=await getNode(e.trashId),parentId=e.moves.at(-1).previous.parentId
+    if(!trash||trash.url||trash.parentId!=='unfiled_____'||nodes.has(trash.id)||!nodes.has(parentId)||root?.parentId!==(reverse?e.trashId:parentId))throw Error('Folder location changed; flatten undo/redo refused.')
+    for(const {id,children} of expected)if(!equal((await api.bookmarks.getChildren(id)).map(n=>n.id),children))throw Error('Folder contents changed; flatten undo/redo refused.')
+    const rollback=[]
+    try{
+      for(const m of reverse?[...e.moves].reverse():e.moves){
+        const current=await getNode(m.id),position=reverse?m.previous:m.next
+        if(!current||current.parentId!==(reverse?m.next.parentId:m.previous.parentId))throw Error('Bookmark moved.')
+        rollback.push(()=>api.bookmarks.move(m.id,{parentId:current.parentId,index:current.index}))
+        await api.bookmarks.move(m.id,position)
+        const actual=await getNode(m.id)
+        if(actual?.parentId!==position.parentId||Number.isInteger(position.index)&&actual.index!==position.index)throw Error('Firefox did not restore the bookmark position.')
+      }
+      for(const {id,children} of target)if(!equal((await api.bookmarks.getChildren(id)).map(n=>n.id),children))throw Error('Firefox did not restore the folder order.')
+    }catch(err){await rollbackChanges(rollback);throw err}
+    const folderIds=new Set(e.before.slice(1).map(p=>p.id))
+    ws.expanded=reverse?[...new Set([...ws.expanded,...e.expanded])]:ws.expanded.filter(bid=>!folderIds.has(bid))
+    trees.delete(ws.id)
+  }
   async function editBookmark(ws,arg) {
     trees.delete(ws.id)
     const {nodes}=await treeFor(ws),n=nodes.get(arg.bookmarkId)
@@ -2311,7 +2425,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   }
   function remapHistory(workspaceId,map,skip){
     const remap=x=>map.get(x)??x
-    const visit=e=>{if(e===skip)return;if(e.tabId!=null)e.tabId=remap(e.tabId);if(e.parentId!=null)e.parentId=remap(e.parentId);if(e.replayArgs){if(e.replayArgs.tabIds)e.replayArgs.tabIds=e.replayArgs.tabIds.map(remap);if(e.replayArgs.targetTabId!=null)e.replayArgs.targetTabId=remap(e.replayArgs.targetTabId);}if(e.placement?.targetTabId!=null)e.placement.targetTabId=remap(e.placement.targetTabId);if(e.tabPosition?.epoch===treeEpoch){e.tabPosition.id=remap(e.tabPosition.id);e.tabPosition.parentId=remap(e.tabPosition.parentId)}for(const b of e.bindingChanges??[])b.tabId=remap(b.tabId);if(e.edit==='tree'){e.before.parentId=remap(e.before.parentId);e.after.parentId=remap(e.after.parentId)}if(e.kind==='close')for(const r of e.records)r.tab.parentId=remap(r.tab.parentId);if(e.kind==='transfer'&&e.source===workspaceId){e.originalIds=e.originalIds.map(remap);if(e.redoIds)e.redoIds=e.redoIds.map(remap);for(const t of e.trees){t.id=remap(t.id);t.parentId=remap(t.parentId)}}if(e.kind==='transfer'&&e.dest===workspaceId)e.moved=e.moved.map(remap);for(const sub of e.entries??[])visit(sub)}
+    const visit=e=>{if(e===skip)return;if(e.tabId!=null)e.tabId=remap(e.tabId);if(e.parentId!=null)e.parentId=remap(e.parentId);if(e.replayArgs){if(e.replayArgs.tabIds)e.replayArgs.tabIds=e.replayArgs.tabIds.map(remap);if(e.replayArgs.targetTabId!=null)e.replayArgs.targetTabId=remap(e.replayArgs.targetTabId);}if(e.placement?.targetTabId!=null)e.placement.targetTabId=remap(e.placement.targetTabId);if(e.tabPosition?.epoch===treeEpoch){e.tabPosition.id=remap(e.tabPosition.id);e.tabPosition.parentId=remap(e.tabPosition.parentId)}for(const b of e.bindingChanges??[])b.tabId=remap(b.tabId);if(e.edit==='tree'){e.before.parentId=remap(e.before.parentId);e.after.parentId=remap(e.after.parentId)}if(e.edit==='flattenTabs'){for(const t of [...e.before,...e.after]){t.tabId=remap(t.tabId);t.parentId=remap(t.parentId)}e.beforeOrder=e.beforeOrder.map(remap);e.afterOrder=e.afterOrder.map(remap)}if(e.kind==='close')for(const r of e.records)r.tab.parentId=remap(r.tab.parentId);if(e.kind==='transfer'&&e.source===workspaceId){e.originalIds=e.originalIds.map(remap);if(e.redoIds)e.redoIds=e.redoIds.map(remap);for(const t of e.trees){t.id=remap(t.id);t.parentId=remap(t.parentId)}}if(e.kind==='transfer'&&e.dest===workspaceId)e.moved=e.moved.map(remap);for(const sub of e.entries??[])visit(sub)}
     for(const log of [undoLog,redoLog])for(const e of log)if(e.source===workspaceId||e.dest===workspaceId)visit(e)
   }
   function rememberEdit(ws,edit){pushUndo({kind:'edit',source:ws.id,epoch:treeEpoch,...edit})}
@@ -2323,6 +2437,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     if(e.edit==='autoBackupEnabled'){if((registry.autoBackup?.enabled!==false)!==e.after)throw Error('Backup setting changed.');registry.autoBackup={...registry.autoBackup,enabled:e.before};return}
     if(e.edit==='folderColor'){const colors=registry.folderColors??={};if(colors[e.folderId]!==e.after)throw Error('Folder color has changed.');if(e.before===undefined)delete colors[e.folderId];else colors[e.folderId]=e.before;return}
     if(e.edit==='archive'){const target=registry.workspaces[e.target];if(!target||target.status!==(e.after??'archived'))throw Error('Workspace has changed.');target.status=e.before;return}
+    if(e.edit==='flattenTabs')return applyFlattenTabs(id,ws,e,true)
     if(e.edit==='tabProperties'){
       const muted=e.property==='muted',read=t=>muted?!!t.mutedInfo?.muted:t.autoDiscardable===false,completed=[]
       for(const change of e.after){
@@ -2351,6 +2466,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     else {
       if(entry.kind==='deleteFolder'||entry.kind==='deleteBookmark') await undoFolderDeletion(ws,entry)
       else if(['bookmarkEdit','bookmarkMove','bookmarkGroup'].includes(entry.kind)) await undoBookmarkChange(ws,entry)
+      else if(entry.kind==='bookmarkFlatten')await replayBookmarkFlatten(ws,entry,true)
       else if(entry.kind==='dropTabs'){
         const undone=[]
         try{for(const e of [...entry.entries].reverse()){if(e.kind==='deleteBookmark')await undoFolderDeletion(ws,e);else await undoEdit(id,ws,e);undone.push(e)}}
@@ -2383,6 +2499,8 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   }
   async function redoEntry(id,ws,e){
     if(e.kind==='bookmarkGroup')return redoBookmarkGroup(ws,e)
+    if(e.kind==='bookmarkFlatten'){await replayBookmarkFlatten(ws,e,false);pushUndo(e);return}
+    if(e.edit==='flattenTabs'){if(e.epoch!==treeEpoch)throw Error('This edit is no longer redoable.');await applyFlattenTabs(id,ws,e,false);pushUndo(e);return}
     if(e.kind==='bookmarkEdit'||e.kind==='bookmarkMove'){
       const inverse=e.kind==='bookmarkEdit'?{...e,previous:e.change,change:e.previous,...(Object.hasOwn(e,'previousAutoTitle')?{previousAutoTitle:e.nextAutoTitle,nextAutoTitle:e.previousAutoTitle}:{})}:{...e,previous:{parentId:e.afterParent,index:e.afterIndex},afterParent:e.previous.parentId,afterIndex:e.previous.index}
       await undoBookmarkChange(ws,inverse);pushUndo(e);return
@@ -3268,6 +3386,8 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       case 'saveTab': return pinTabs(id,ws,{tabIds:[arg.tabId],parentId:arg.parentId})
       case 'saveTabs': return pinTabs(id,ws,arg)
       case 'groupTabs': return pinTabs(id,ws,arg)
+      case 'flattenTabs': await flattenTabs(id,ws,arg.tabId);break
+      case 'flattenFolder': await flattenFolder(ws,arg.folderId);break
       case 'deleteFolder': await deleteFolder(id, ws, arg.folderId); break
       case 'deleteBookmark': await deleteFolder(id,ws,arg.bookmarkId,true);break
       case 'editBookmark': await editBookmark(ws,arg);break
