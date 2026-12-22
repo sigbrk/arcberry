@@ -47,7 +47,7 @@ const toggle = () => {
   if (!state.workspace.bookmarksVisible) state.tabs.forEach(t=>{if(t.bookmarkId&&!t.active&&!t.url.startsWith('about:'))t.discarded=true});
 };
 const activeSignal=tabId=>listeners.forEach(fn=>fn({workspaceActiveTab:true,windowId:1,workspaceId:state.workspace.id,tabId}));
-window.harness = {calls, state, toggle:()=>{toggle();emit()}, emit, activeSignal, activationGate:null, clipboard:'', closeShortcut:async(windowId=1)=>{for(const fn of listeners){const result=await fn({workspaceCloseShortcut:true,windowId});if(result!==undefined)return result}return null}, bookmarkShortcut:async()=>{for(const fn of listeners){const result=await fn({workspaceBookmarkShortcut:true,windowId:1});if(result!==undefined)return result}return null}, closeResult:m=>listeners.forEach(fn=>fn({workspaceCommandResult:true,windowId:1,error:'',...m}))};
+window.harness = {calls, state, toggle:()=>{toggle();emit()}, emit, activeSignal, activationGate:null, clipboard:'', closeShortcut:async(windowId=1,activeTabId=state.tabs.find(t=>t.active)?.id)=>{for(const fn of listeners){const result=await fn({workspaceCloseShortcut:true,windowId,activeTabId});if(result!==undefined)return result}return null}, bookmarkShortcut:async()=>{for(const fn of listeners){const result=await fn({workspaceBookmarkShortcut:true,windowId:1,activeTabId:state.tabs.find(t=>t.active)?.id});if(result!==undefined)return result}return null}, reorderShortcut:async(windowId=1,activeTabId=state.tabs.find(t=>t.active)?.id)=>{for(const fn of listeners){const result=await fn({workspaceReorderShortcut:true,windowId,activeTabId});if(result!==undefined)return result}return null}, tabActionShortcut:async(activeTabId=state.tabs.find(t=>t.active)?.id)=>{for(const fn of listeners){const result=await fn({workspaceTabActionShortcut:true,windowId:1,activeTabId});if(result!==undefined)return result}return null}, closeResult:m=>listeners.forEach(fn=>fn({workspaceCommandResult:true,windowId:1,error:'',...m}))};
 Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{harness.clipboard=text}}});
 const browser = {
   windows:{getCurrent:async()=>({id:1,type:'normal',incognito:false})},
@@ -1285,6 +1285,63 @@ with sync_playwright() as p:
         p.keyboard.press('Escape')
     p.close()
     print('PASS: branch shortcut selects folded descendants and unload-tree is ordered and restricted to unpinned parents')
+
+    # Firefox may leave native focus on the webpage even after the branch
+    # shortcut focuses the sidebar's DOM. The next batch commands still
+    # claim the exact selected active branch, but not a stale tab switch.
+    p=disclosure_page(data)
+    p.evaluate("()=>{const original=document.hasFocus;document.hasFocus=()=>false;harness.restoreFocus=()=>{document.hasFocus=original}}")
+    p.evaluate('harness.branchShortcut(1)')
+    assert p.locator('.ws-selection-count').inner_text()=='3 selected'
+    assert set(p.evaluate('harness.tabActionShortcut()')['tabIds'])=={1,2,3}
+    assert set(p.evaluate('harness.closeShortcut()')['tabIds'])=={1,2,3}
+    assert p.evaluate('harness.closeShortcut(1,4)') is None
+    p.evaluate("()=>{harness.state.tabs.forEach(t=>t.active=t.id===4);harness.activeSignal(4);harness.emit()}")
+    assert p.evaluate('harness.tabActionShortcut()') is None
+    p.evaluate("()=>{harness.state.tabs.forEach(t=>t.active=t.id===1);harness.activeSignal(1);harness.emit()}")
+    assert p.evaluate('harness.closeShortcut()') is None
+    p.evaluate('harness.restoreFocus()')
+    p.locator('#workspace-content').focus()
+    p.evaluate('harness.branchShortcut(1)')
+    p.evaluate("()=>{harness.state.tabs.find(t=>t.id===4).title='Updated unrelated';harness.emit()}")
+    p.get_by_text('Updated unrelated',exact=True).wait_for()
+    assert p.locator('#workspace-content').evaluate('e=>document.activeElement===e')
+    p.close()
+    print('PASS: global branch selections survive missing native sidebar focus and focus-preserving redraws, but not stale page shortcuts')
+
+
+    # Sidebar-focused single rows claim the global reorder command, including
+    # stable saved IDs. Page focus, ordinary active rows and ranges must not
+    # accidentally move a stale sidebar item.
+    p=disclosure_page(fixture)
+    p.locator('[data-bookmark-id="folder"] .ws-main').click()
+    assert p.evaluate('harness.reorderShortcut()')=={'workspaceId':'test','bookmarkId':'folder'}
+    p.locator('[data-bookmark-id="folder"] .ws-main').click()
+    p.locator('#workspace-content').focus();p.keyboard.press('Escape')
+    p.locator('[data-bookmark-id="b3"] .ws-main').click(modifiers=['Meta'])
+    assert p.evaluate('harness.reorderShortcut()')=={'workspaceId':'test','bookmarkId':'b3'}
+    p.keyboard.press('Escape')
+    p.locator('[data-tab-id="3"] .ws-main').click(modifiers=['Meta'])
+    assert p.evaluate('harness.reorderShortcut()')=={'workspaceId':'test','bookmarkId':'b2'}
+    p.keyboard.press('Escape')
+    p.locator('[data-tab-id="6"] .ws-main').click(modifiers=['Meta'])
+    assert p.evaluate('harness.reorderShortcut()')=={'workspaceId':'test','tabId':6}
+    p.locator('[data-tab-id="1"] .ws-main').click(modifiers=['Meta'])
+    assert p.evaluate('harness.reorderShortcut()')=={'ignore':True}
+    p.keyboard.press('Escape')
+    p.locator('[data-tab-id="1"] .ws-main').click()
+    assert p.evaluate('harness.reorderShortcut()') is None
+    p.keyboard.press('Escape')
+    p.locator('[data-bookmark-id="folder"] .ws-main').click(modifiers=['Meta'])
+    assert p.evaluate('harness.reorderShortcut(999)') is None
+    p.evaluate("()=>{const original=document.hasFocus;document.hasFocus=()=>false;harness.restoreFocus=()=>{document.hasFocus=original}}")
+    assert p.evaluate('harness.reorderShortcut()') is None
+    p.evaluate('harness.restoreFocus()')
+    p.locator('button.ws-workspace-name').click()
+    assert p.evaluate('harness.reorderShortcut()')=={'ignore':True}
+    p.close()
+    print('PASS: reorder shortcut targets single selected tabs, bookmarks and folders with focus and editing guards')
+
 
     # Both drag paths must identify themselves as sidebar drops. When the
     # background publishes the moved tab under a collapsed folder, show only

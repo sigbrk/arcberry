@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createWorkspaceController } from '../../src/workspace/controller.mjs'
-import { TAB_KEY, WINDOW_KEY, STORAGE_KEY, matchingTab, projectTabs, projectSidebarRows, collapsedTabDescendantCount, liveTabBranch, captureDragSelection, resolveDragSelection, bookmarkSaveMode, bookmarkSaveIntent, TREE_KEY, siblingCloseTargets, adjacentCloseTargets, recentCloseTarget } from '../../src/workspace/core.mjs'
+import { TAB_KEY, WINDOW_KEY, STORAGE_KEY, matchingTab, projectTabs, projectSidebarRows, collapsedTabDescendantCount, liveTabBranch, branchShortcutApplies, captureDragSelection, resolveDragSelection, bookmarkSaveMode, bookmarkSaveIntent, TREE_KEY, siblingCloseTargets, adjacentCloseTargets, recentCloseTarget } from '../../src/workspace/core.mjs'
 
 import { mockBrowser, clone } from './mock-browser.mjs'
 
@@ -1908,6 +1908,121 @@ test('ordinary drag reorders siblings or nests and undo restores both parent and
   await f.cmd(id,'undo');await f.settle();assert.deepEqual((await f.state(id)).tabs.map(t=>t.id),original);assert.equal((await f.state(id)).tabs.find(t=>t.id===a).parentId,null)
   await f.cmd(id,'dropToTabs',{tabIds:[a],targetTabId:b.id,side:'before'});await f.settle();const moved=(await f.state(id)).tabs;assert.equal(moved.find(t=>t.id===a).index,moved.find(t=>t.id===b.id).index-1)
 })
+test('reorder shortcuts move the active root with its entire displayed branch and undo/redo native order only',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://b.example/',active:false})
+  await f.settle()
+  const first=projectTabs((await f.state(id)).tabs).roots[0],second=first.id===a.id?b:a
+  const child=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://child.example/',openerTabId:first.id,active:false})
+  await f.settle();await f.api.tabs.update(first.id,{active:true});await f.settle()
+  const s=await f.state(id),initialOrder=s.tabs.map(t=>t.id),parents=s.tabs.map(t=>[t.id,t.parentId]).sort((a,b)=>a[0]-b[0])
+  const roots=async()=>projectTabs((await f.state(id)).tabs).roots.map(t=>t.id)
+  assert.deepEqual(await roots(),[first.id,second.id])
+  await shortcutResult(f,'workspace_move_item_down',await f.api.tabs.get(first.id));await f.settle()
+  assert.deepEqual(await roots(),[second.id,first.id])
+  const after=await f.state(id)
+  assert.deepEqual(after.tabs.map(t=>[t.id,t.parentId]).sort((a,b)=>a[0]-b[0]),parents)
+  assert.equal(after.tabs.find(t=>t.id===child.id).parentId,first.id)
+  assert.ok(f.tabs.get(first.id).active)
+  assert.deepEqual(await f.cmd(id,'reorderItem',{direction:1,tabId:first.id}),{moved:false})
+  await f.cmd(id,'undo');await f.settle();assert.deepEqual((await f.state(id)).tabs.map(t=>t.id),initialOrder)
+  await f.cmd(id,'redo');await f.settle();assert.deepEqual(await roots(),[second.id,first.id])
+  await shortcutResult(f,'workspace_move_item_up',await f.api.tabs.get(first.id));await f.settle()
+  assert.deepEqual(await roots(),[first.id,second.id])
+})
+test('explicit selected temporary children reorder within a saved tab without changing attachment or parent',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,parent=(await f.state(id)).tabs[0]
+  await f.cmd(id,'saveTab',{tabId:parent.id});await f.settle()
+  const a=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://a.example/',openerTabId:parent.id,active:false})
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://b.example/',openerTabId:parent.id,active:false})
+  const outsider=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://outside.example/',active:true})
+  await f.settle()
+  const s=await f.state(id),bookmarkId=s.tabs.find(t=>t.id===parent.id).bookmarkId
+  const siblings=async()=>projectTabs((await f.state(id)).tabs).children.get(parent.id).map(t=>t.id)
+  assert.deepEqual(await siblings(),[a.id,b.id])
+  f.api.runtime.sendMessage=async m=>m.workspaceReorderShortcut?{workspaceId:s.workspace.id,tabId:b.id}:undefined
+  await shortcutResult(f,'workspace_move_item_up',await f.api.tabs.get(outsider.id));await f.settle()
+  assert.deepEqual(await siblings(),[b.id,a.id])
+  assert.deepEqual(await f.cmd(id,'reorderItem',{workspaceId:s.workspace.id,tabId:b.id,direction:-1}),{moved:false})
+  const after=await f.state(id)
+  assert.equal(after.tabs.find(t=>t.id===parent.id).bookmarkId,bookmarkId)
+  assert.ok(after.tabs.filter(t=>[a.id,b.id].includes(t.id)).every(t=>!t.bookmarkId&&t.parentId===parent.id))
+  assert.ok(f.tabs.get(outsider.id).active)
+  await f.cmd(id,'undo');await f.settle();assert.deepEqual(await siblings(),[a.id,b.id])
+})
+test('reorder shortcuts move live and unopened bookmarks and folders in native sibling order without opening or reparenting',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0]
+  await f.cmd(id,'folder',{name:'Folder'});await f.settle()
+  const folder=(await f.state(id)).root.children[0]
+  const child=await f.api.bookmarks.create({parentId:folder.id,url:'https://child.example/',title:'Child'})
+  await f.cmd(id,'saveTab',{tabId:a.id});await f.settle()
+  let s=await f.state(id),saved=s.tabs.find(t=>t.id===a.id).bookmarkId
+  const unopened=await f.api.bookmarks.create({parentId:s.root.id,title:'Unopened',url:'https://unopened.example/'})
+  await f.settle();s=await f.state(id)
+  const before=s.root.children.map(n=>n.id),expanded=s.workspace.expanded.slice()
+  assert.deepEqual(before,[folder.id,saved,unopened.id])
+  const order=async()=> (await f.state(id)).root.children.map(n=>n.id)
+  const nativeIndex=f.tabs.get(a.id).index
+  await shortcutResult(f,'workspace_move_item_up',await f.api.tabs.get(a.id));await f.settle()
+  assert.deepEqual(await order(),[saved,folder.id,unopened.id])
+  assert.equal(f.tabs.get(a.id).index,nativeIndex)
+  let selected=unopened.id
+  f.api.runtime.sendMessage=async m=>m.workspaceReorderShortcut?{workspaceId:s.workspace.id,bookmarkId:selected}:undefined
+  await shortcutResult(f,'workspace_move_item_up',await f.api.tabs.get(a.id));await f.settle()
+  assert.deepEqual(await order(),[saved,unopened.id,folder.id])
+  selected=folder.id
+  await shortcutResult(f,'workspace_move_item_up',await f.api.tabs.get(a.id));await f.settle()
+  assert.deepEqual(await order(),[saved,folder.id,unopened.id])
+  await shortcutResult(f,'workspace_move_item_down',await f.api.tabs.get(a.id));await f.settle()
+  assert.deepEqual(await order(),[saved,unopened.id,folder.id])
+  assert.deepEqual(await f.cmd(id,'reorderItem',{workspaceId:s.workspace.id,bookmarkId:folder.id,direction:1}),{moved:false})
+  const after=await f.state(id)
+  assert.equal(after.tabs.length,1);assert.ok(f.tabs.get(a.id).active)
+  assert.equal(after.tabs[0].bookmarkId,saved)
+  assert.equal(after.root.children.find(n=>n.id===folder.id).children[0].id,child.id)
+  assert.deepEqual(after.workspace.expanded,expanded)
+  await f.cmd(id,'undo');await f.settle();assert.deepEqual(await order(),[saved,folder.id,unopened.id])
+  await f.cmd(id,'redo');await f.settle();assert.deepEqual(await order(),[saved,unopened.id,folder.id])
+})
+test('reorder shortcut ignores explicitly ineligible selection and refuses stale workspace targets',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://b.example/',active:false});await f.settle()
+  const before=(await f.state(id)).tabs.map(t=>t.id)
+  f.api.runtime.sendMessage=async m=>m.workspaceReorderShortcut?{ignore:true}:undefined
+  f.api.commands.onCommand.emit('workspace_move_item_up',await f.api.tabs.get(a.id));await f.settle()
+  assert.deepEqual((await f.state(id)).tabs.map(t=>t.id),before)
+  await assert.rejects(f.cmd(id,'reorderItem',{workspaceId:'old',tabId:a.id,direction:-1}),/Workspace selection changed/)
+  assert.match(String(f.errors.pop()),/Workspace selection changed/)
+  assert.deepEqual((await f.state(id)).tabs.map(t=>t.id),before)
+})
+test('keyboard reorder skips invisible native bookmark separators and retains nested folder membership',async()=>{
+  const f=await fixture(),id=f.first.id
+  await f.cmd(id,'folder',{name:'Folder'});const folder=(await f.state(id)).root.children[0]
+  const a=await f.api.bookmarks.create({parentId:folder.id,title:'A',url:'https://a.example/'}),separator=await f.api.bookmarks.create({parentId:folder.id,type:'separator'})
+  const nested=await f.api.bookmarks.create({parentId:folder.id,title:'Nested'}),leaf=await f.api.bookmarks.create({parentId:nested.id,title:'Leaf',url:'https://leaf.example/'})
+  await f.settle()
+  const children=async()=> (await f.api.bookmarks.getChildren(folder.id)).map(n=>n.id)
+  assert.deepEqual(await children(),[a.id,separator.id,nested.id])
+  await f.cmd(id,'reorderItem',{bookmarkId:a.id,direction:1});await f.settle()
+  assert.deepEqual(await children(),[separator.id,nested.id,a.id])
+  assert.equal((await f.api.bookmarks.getChildren(nested.id))[0].id,leaf.id)
+  assert.equal((await f.state(id)).workspace.expanded.includes(folder.id),false)
+  await f.cmd(id,'undo');await f.settle();assert.deepEqual(await children(),[a.id,separator.id,nested.id])
+})
+test('keyboard reorder does not record an undo for a refused native tab move',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId
+  await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://neighbor.example/',active:false});await f.settle()
+  const before=await f.state(id),source=before.tabs[0],move=f.api.tabs.move
+  try{
+    f.api.tabs.move=async()=>[]
+    await assert.rejects(f.cmd(id,'reorderItem',{tabId:source.id,direction:1}),/Firefox did not move/)
+    assert.match(String(f.errors.pop()),/Firefox did not move/)
+    const after=await f.state(id)
+    assert.deepEqual(after.tabs.map(t=>t.id),before.tabs.map(t=>t.id))
+    assert.equal(after.undoAvailable,before.undoAvailable)
+  }finally{f.api.tabs.move=move}
+  await f.settle()
+})
 test('failed native unpin drop rolls back bookmark and attachment and keeps tab open',async()=>{
   const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0].id;await f.cmd(id,'saveActiveTab');await f.settle();const before=await f.state(id),bid=before.tabs[0].bookmarkId
   const move=f.api.tabs.move;let failed=false;f.api.tabs.move=async(t,opts)=>{if(!failed){failed=true;throw Error('Native move rejected')}return move(t,opts)}
@@ -3711,6 +3826,41 @@ test('select branch shortcut reaches only the matching sidebar and opens it if c
   f.api.commands.onCommand.emit('workspace_select_tab_branch',await f.api.tabs.get(a.id))
   assert.deepEqual(port.messages,[expected,expected]);assert.equal(opens,1)
   await f.settle()
+})
+test('global branch shortcut ownership is limited to its still-active selected root',()=>{
+  const selected=new Set(['t:1','t:2','t:3']),tabs=[{id:1,active:true},{id:2},{id:3},{id:4}]
+  assert.ok(branchShortcutApplies(1,1,selected,tabs))
+  assert.ok(!branchShortcutApplies(null,1,selected,tabs))
+  assert.ok(!branchShortcutApplies(1,4,selected,tabs))
+  assert.ok(!branchShortcutApplies(1,1,new Set(['t:2','t:3']),tabs))
+  assert.ok(!branchShortcutApplies(1,1,selected,tabs.map(t=>({...t,active:t.id===4}))))
+})
+for(const action of ['unload','close'])test('global branch selection routes '+action+' to all folded descendants even without sidebar focus',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const make=(name,parent)=>f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://'+name+'.example/',openerTabId:parent?.id,active:false})
+  const child=await make('child',a),grandchild=await make('grandchild',child),outside=await make('outside')
+  await f.settle();await f.cmd(id,'foldTab',{tabId:a.id});await f.cmd(id,'foldTab',{tabId:child.id});await f.settle()
+  const s=await f.state(id),port=connectDisplayedOrder(f,id,s.workspace.id,[a.id,outside.id])
+  f.api.commands.onCommand.emit('workspace_select_tab_branch',await f.api.tabs.get(a.id))
+  const rootId=port.messages.at(-1).tabId,tabIds=liveTabBranch(s.tabs,rootId,s.workspace.bookmarksVisible).branch.map(t=>t.id),selected=new Set(tabIds.map(tid=>'t:'+tid))
+  assert.deepEqual(tabIds,[a.id,child.id,grandchild.id])
+  // Model the sidebar's unfocused selection claim using its real branch
+  // guard. The active native tab must be forwarded from the command event.
+  f.api.runtime.sendMessage=async m=>{
+    if(!m.workspaceCloseShortcut&&!m.workspaceTabActionShortcut)return
+    assert.equal(m.activeTabId,a.id)
+    if(branchShortcutApplies(rootId,m.activeTabId,selected,s.tabs))return {workspaceId:s.workspace.id,tabIds,bookmarkIds:[]}
+  }
+  const result=await shortcutResult(f,action==='unload'?'workspace_unload_selection':'workspace_close_selection',await f.api.tabs.get(a.id))
+  await f.settle()
+  if(action==='unload'){
+    assert.equal(result.unloadResult.unloaded,3)
+    assert.ok(tabIds.every(tid=>f.tabs.get(tid)?.discarded))
+  }else{
+    assert.equal(result.closeResult.closed,3)
+    assert.ok(tabIds.every(tid=>!f.tabs.has(tid)))
+  }
+  assert.ok(f.tabs.has(outside.id)&&f.tabs.get(outside.id).active&&!f.tabs.get(outside.id).discarded)
 })
 test('unload tab tree recursively retains protected descendants and leaves unrelated tabs and bookmark branches intact',async()=>{
   const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0],cookieStoreId=f.identity.cookieStoreId

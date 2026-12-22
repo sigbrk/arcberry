@@ -120,6 +120,13 @@ export function liveTabBranch(tabs, tabId, shelfVisible=true) {
   const parentId=children.get(tab.parentId)?.some(t=>t.id===tabId)?tab.parentId:null
   return {branch,parentId}
 }
+
+// A globally selected branch can claim selection shortcuts even if Firefox
+// never transferred native focus to the sidebar. Require the exact selected
+// active root at both keypress and dispatch; ordinary stale selections cannot.
+export function branchShortcutApplies(rootId,keypressTabId,selected,tabs) {
+  return Number.isInteger(rootId)&&rootId===keypressTabId&&selected.has('t:'+rootId)&&tabs.some(t=>t.id===rootId&&t.active)
+}
 export function flattenTabBranch(tabs, tabId, shelfVisible=true) {
   const plan=liveTabBranch(tabs,tabId,shelfVisible)
   return plan?.branch.length>1?plan:null

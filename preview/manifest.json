@@ -114,6 +114,18 @@
       },
       "description": "Previous tab in Arcbery sidebar order"
     },
+    "workspace_move_item_up": {
+      "suggested_key": {
+        "mac": "MacCtrl+Shift+K"
+      },
+      "description": "Move tab, bookmark or folder up"
+    },
+    "workspace_move_item_down": {
+      "suggested_key": {
+        "mac": "MacCtrl+Shift+J"
+      },
+      "description": "Move tab, bookmark or folder down"
+    },
     "workspace_next_visible_tab": {
       "suggested_key": {
         "mac": "MacCtrl+J"

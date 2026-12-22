@@ -1,7 +1,7 @@
 import { backupPaths, dayNumber, weekNumber, writeBackup } from './auto-backup.mjs'
 import { BACKUP_FORMAT, portableTree, sealBackup, verifyBackup, verifyImportedTree } from './backup.mjs'
 import { DEFAULT_CONTAINER, WINDOW_KEY, TAB_KEY, TREE_KEY, STORAGE_KEY, isBlank, isManagedWindow,
-  flattenBookmarks, validBinding, collapsedClosures, matchingTab, canAutoReopen, untitledWorkspaceNumber, domainOf, markdownLinks, inSplitView, isManagementPage, matchesIdentity, faviconOrigin, normalizeAppearance, parseLinkImport, tabDescendants, flattenTabBranch, bookmarkSaveMode, bookmarkSaveIntent, bookmarkAttachmentPath, bookmarkTarget, bookmarkUrlKind, titleLooksLikeAddress, canSaveBookmarkUrl, projectSidebarRows, siblingCloseTargets, adjacentCloseTargets, recentCloseTarget } from './core.mjs'
+  flattenBookmarks, validBinding, collapsedClosures, matchingTab, canAutoReopen, untitledWorkspaceNumber, domainOf, markdownLinks, inSplitView, isManagementPage, matchesIdentity, faviconOrigin, normalizeAppearance, parseLinkImport, tabDescendants, flattenTabBranch, bookmarkSaveMode, bookmarkSaveIntent, bookmarkAttachmentPath, bookmarkTarget, bookmarkUrlKind, titleLooksLikeAddress, canSaveBookmarkUrl, projectTabs, projectSidebarRows, siblingCloseTargets, adjacentCloseTargets, recentCloseTarget } from './core.mjs'
 
 // One writer protects workspace mutations. Interactive commands take precedence
 // over view refreshes and maintenance; slow observation reads run outside it.
@@ -1610,9 +1610,57 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     try{await api.bookmarks.move(node.id,options);const check=await getNode(node.id);if(check?.parentId!==parent.id||arg.placement&&(await api.bookmarks.getChildren(parent.id))[options.index]?.id!==node.id)throw Error('Firefox did not move the bookmark to the requested position.')}catch(err){await api.bookmarks.move(node.id,previous).catch(warn);trees.delete(ws.id);throw err}
     const moved=await getNode(node.id)
     // Single saved-tab/bookmark drags use this path instead of saveTabs.
-    if(arg.source!=='sidebar-drop')ws.expanded=[...new Set([...ws.expanded,parent.id])]
+    if(!['sidebar-drop','shortcut'].includes(arg.source))ws.expanded=[...new Set([...ws.expanded,parent.id])]
     trees.delete(ws.id)
     pushUndo({kind:'bookmarkMove',source:ws.id,bookmarkId:node.id,previous,afterParent:parent.id,afterIndex:moved.index})
+  }
+  // Reorder only within the existing sibling list. In particular, a saved
+  // tab is a native bookmark row, and a temporary child under a saved tab
+  // is still a live tab. Neither operation should pin, detach or reparent it.
+  async function moveTabIndex(id,tabId,from,to){
+    const tab=await api.tabs.get(tabId)
+    if(tab.windowId!==id||tab.index!==from)throw Error('Tab order changed. Retry the move.')
+    if(inSplitView(tab))throw Error('Separate split-view tabs before reordering.')
+    try{
+      await api.tabs.move(tabId,{windowId:id,index:to})
+      const moved=await api.tabs.get(tabId)
+      if(moved.windowId!==id||moved.index!==to)throw Error('Firefox did not move the tab to the requested position.')
+    }catch(err){
+      const live=await api.tabs.get(tabId).catch(()=>null)
+      if(live?.windowId===id&&live.index!==from)await api.tabs.move(tabId,{windowId:id,index:from}).catch(warn)
+      throw err
+    }
+  }
+  async function reorderItem(id,ws,arg){
+    if(arg.workspaceId!=null&&arg.workspaceId!==ws.id)throw Error('Workspace selection changed. Select the item again.')
+    if(![-1,1].includes(arg.direction))throw Error('Invalid move direction.')
+    let bookmarkId=arg.bookmarkId,tab,tabs
+    if(bookmarkId==null){
+      tabs=await tabsFor(id,ws)
+      tab=arg.tabId==null?tabs.find(t=>t.active):tabs.find(t=>t.id===arg.tabId)
+      if(!tab||tab.url===setupUrl)return false
+      bookmarkId=tab.bookmarkId
+    }
+    if(bookmarkId!=null){
+      const {nodes}=await treeFor(ws),node=nodes.get(bookmarkId),parent=nodes.get(node?.parentId)
+      if(!node||node.id===ws.folderId||!parent||node.type==='separator')throw Error('Choose a bookmark or folder in this workspace.')
+      const siblings=(parent.children??[]).filter(n=>n.type!=='separator'),index=siblings.findIndex(n=>n.id===bookmarkId)
+      const neighbor=index<0?null:siblings[index+arg.direction]
+      if(!neighbor)return false
+      await moveBookmark(ws,{bookmarkId,parentId:parent.id,source:'shortcut',placement:{anchorBookmarkId:neighbor.id,side:arg.direction<0?'before':'after'}})
+      return true
+    }
+    // Project with the shelf present to keep temporary children of bookmarks
+    // in their real tree even when the shelf itself is hidden.
+    const {roots,children}=projectTabs(tabs,{shelfVisible:true}),branch=children.get(tab.parentId)??[]
+    const siblings=(branch.some(t=>t.id===tab.id)?branch:roots).filter(t=>t.url!==setupUrl)
+    const index=siblings.findIndex(t=>t.id===tab.id),neighbor=index<0?null:siblings[index+arg.direction]
+    if(!neighbor||neighbor.pinned!==tab.pinned)return false
+    if(inSplitView(neighbor))throw Error('Separate split-view tabs before reordering.')
+    await moveTabIndex(id,tab.id,tab.index,neighbor.index)
+    // Only the native order changed. Undo must not rewrite any tree links.
+    rememberEdit(ws,{edit:'tabOrder',tabId:tab.id,before:tab.index,after:neighbor.index})
+    return true
   }
   async function undoBookmarkChange(ws,entry) {
     trees.delete(ws.id)
@@ -2473,6 +2521,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     }
     const t=await api.tabs.get(e.tabId).catch(()=>null)
     if(!t||t.windowId!==id)throw Error('Tab no longer belongs to this workspace.')
+    if(e.edit==='tabOrder')return moveTabIndex(id,t.id,e.after,e.before)
     if(e.edit==='title'){const current=await readTabValue(t.id,TITLE_KEY);if(current!==e.after)throw Error('Tab title has changed.');if(e.before)await setTabValue(t.id,TITLE_KEY,e.before);else await removeTabValue(t.id,TITLE_KEY);return}
     if(e.edit==='tree'){const all=await tabsFor(id,ws),live=all.find(tab=>tab.id===t.id);if(live.parentId!==e.after.parentId||live.folded!==e.after.folded)throw Error('Tab tree changed.');const ids=new Set(all.map(t=>t.id));if(e.before.parentId!=null&&(!ids.has(e.before.parentId)||tabDescendants(all,[t.id]).has(e.before.parentId)))throw Error('Original parent is closed or would create a cycle.');const rollback=[];try{await setTree(id,t.id,e.before,rollback);if(Number.isInteger(e.beforeIndex)){rollback.push(()=>api.tabs.move(t.id,{windowId:id,index:live.index}));await api.tabs.move(t.id,{windowId:id,index:Math.min(e.beforeIndex,all.length-1)})}}catch(err){await rollbackChanges(rollback);throw err}return}
     if(e.edit==='binding'){const binding=await bindingOf(t.id);if(!equal(binding,e.after))throw Error('Tab bookmark has changed.');if(e.before){if(!(await treeFor(ws)).nodes.has(e.before.bookmarkId))throw Error('Original bookmark is missing.');if((await tabsFor(id,ws)).some(tab=>tab.id!==t.id&&tab.bookmarkId===e.before.bookmarkId))throw Error('Bookmark is already open.')}await setBinding(t.id,e.before,[]);return}
@@ -3509,6 +3558,11 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       }
       case 'dropToTabs': await dropToTabs(id,ws,arg);break
       case 'moveBookmark': await moveBookmark(ws,arg);break
+      case 'reorderItem': {
+        const moved=await reorderItem(id,ws,arg)
+        if(moved){await save();await captureAfterAction(id)}
+        return {moved}
+      }
       case 'restore': await restore(id, ws, arg.workspaceId); break
       case 'archive': {
         const target = registry.workspaces[arg.workspaceId]
@@ -3750,7 +3804,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       }).catch(warn)})
     }
     api.commands.onCommand.addListener((name, tab) => {
-      if (!['workspace_toggle_bookmarks','workspace_save_active_tab','workspace_close_selection','workspace_close_workspace','workspace_undo','workspace_redo','workspace_new_tab','workspace_mru','workspace_previous_visible_tab','workspace_next_visible_tab','workspace_select_tab_branch','workspace_reload_selection','workspace_hard_reload_selection','workspace_unload_selection','workspace_mute_selection','workspace_protect_selection'].includes(name)) return
+      if (!['workspace_toggle_bookmarks','workspace_save_active_tab','workspace_close_selection','workspace_close_workspace','workspace_undo','workspace_redo','workspace_new_tab','workspace_mru','workspace_previous_visible_tab','workspace_next_visible_tab','workspace_move_item_up','workspace_move_item_down','workspace_select_tab_branch','workspace_reload_selection','workspace_hard_reload_selection','workspace_unload_selection','workspace_mute_selection','workspace_protect_selection'].includes(name)) return
       if (tab?.incognito) return
       if(name==='workspace_select_tab_branch'){
         // Opening a closed sidebar requires the native keyboard user gesture.
@@ -3781,12 +3835,13 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         return
       }
       // Ask the existing sidebar for its selection without changing focus.
-      // Only a focused sidebar can claim the shortcut. A webpage-focused
-      // shortcut must continue to operate on Firefox's active tab.
+      // Ordinary selections require sidebar focus. A branch selected using
+      // the global shortcut may also claim the exact same active native tab.
       const tabAction=({workspace_reload_selection:'reload',workspace_hard_reload_selection:'hardReload',workspace_unload_selection:'unload',workspace_mute_selection:'mute',workspace_protect_selection:'protect'})[name]
-      const selectionMessage = tabAction?'workspaceTabActionShortcut':name==='workspace_save_active_tab'?'workspaceBookmarkShortcut':name==='workspace_close_selection'?'workspaceCloseShortcut':null
-      const selection = selectionMessage && Number.isInteger(tab?.windowId)
-        ? api.runtime.sendMessage({[selectionMessage]:true,windowId:tab.windowId}).catch(()=>undefined)
+      const reorderDirection=name==='workspace_move_item_up'?-1:name==='workspace_move_item_down'?1:0
+      const selectionMessage = reorderDirection?'workspaceReorderShortcut':tabAction?'workspaceTabActionShortcut':name==='workspace_save_active_tab'?'workspaceBookmarkShortcut':name==='workspace_close_selection'?'workspaceCloseShortcut':null
+      const selection = selectionMessage && Number.isInteger(tab?.windowId)&&Number.isInteger(tab?.id)
+        ? api.runtime.sendMessage({[selectionMessage]:true,windowId:tab.windowId,activeTabId:tab.id}).catch(()=>undefined)
         : null
       // Do not open/focus the sidebar during a bookmark toggle: that could
       // make a stale sidebar selection override a webpage-focused shortcut.
@@ -3798,9 +3853,15 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         const win = Number.isInteger(tab?.windowId) ? await getWindow(tab.windowId) : await api.windows.getLastFocused()
         if (!isManagedWindow(win) || !current(win.id)) return
         try {
-          const selectionReply=selection??(selectionMessage?api.runtime.sendMessage({[selectionMessage]:true,windowId:win.id}).catch(()=>undefined):null)
+          const activeTabId=tab?.id??(selectionMessage?(await api.tabs.query({windowId:win.id})).find(t=>t.active)?.id:undefined)
+          const selectionReply=selection??(selectionMessage?api.runtime.sendMessage({[selectionMessage]:true,windowId:win.id,activeTabId}).catch(()=>undefined):null)
           const target=selectionReply?await boundedRead(selectionReply,new Error('Arcbery sidebar did not return its selection. Retry the shortcut.')):undefined
           if(target?.ignore)return
+          if(reorderDirection){
+            await requestCommand(win.id,'reorderItem',{...(target?.workspaceId?target:{tabId:tab?.id}),direction:reorderDirection})
+            void api.runtime.sendMessage({workspaceCommandResult:true,windowId:win.id,error:''}).catch(()=>{})
+            return
+          }
           if(tabAction){
             const workspaceId=current(win.id)?.id
             const result=await requestCommand(win.id,'selectedTabAction',{...(target?.workspaceId?target:{tabId:tab?.id}),action:tabAction})

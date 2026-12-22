@@ -33,6 +33,15 @@ test('visible-order navigation defaults to physical Ctrl+K/J on macOS and is una
   }
 })
 
+test('item reorder shortcuts use physical Ctrl+Shift+K/J only on macOS',()=>{
+  const fork=JSON.parse(readFileSync(new URL('../../src/manifest.json',import.meta.url),'utf8'))
+  for(const [name,key,direction] of [['workspace_move_item_up','MacCtrl+Shift+K','up'],['workspace_move_item_down','MacCtrl+Shift+J','down']]){
+    assert.equal(manifest.commands[name].description,'Move tab, bookmark or folder '+direction)
+    assert.deepEqual(manifest.commands[name].suggested_key,{mac:key})
+    assert.deepEqual(fork.commands[name],manifest.commands[name])
+  }
+})
+
 test('selection-aware close command is assignable without overriding native Close Tab',()=>{
   const name='workspace_close_selection',fork=JSON.parse(readFileSync(new URL('../../src/manifest.json',import.meta.url),'utf8'))
   assert.ok(manifest.commands[name]?.description);assert.equal(manifest.commands[name].suggested_key,undefined);assert.deepEqual(fork.commands[name],manifest.commands[name])
