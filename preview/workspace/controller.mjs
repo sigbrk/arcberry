@@ -23,6 +23,8 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   // virtual/offscreen rows. Do not reconstruct a different tree while walking.
   // All IDs remain window-scoped; none of this transient state is persisted.
   const displayedNavigation=new Map(),nativeActiveTabs=new Map()
+  // UI-only request queued until an opened sidebar publishes its first rows.
+  const pendingBranchSelections=new Map()
   let activeSequence=0
   // Owned native successors are session-local, never portable backup data.
   const closeSuccessors=new Map(), closeSuccessorQueues=new Map()
@@ -2596,8 +2598,15 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   // or substitute the active tab for an explicit bookmark-only selection.
   async function selectedTabAction(id,ws,arg){
     if(arg.workspaceId!=null&&arg.workspaceId!==ws.id)throw Error('Workspace selection changed. Select items again.')
+    let branchIds=null
+    if(arg.action==='unload'&&arg.includeDescendants===true){
+      if(!Number.isInteger(arg.tabId))throw Error('Choose a tab tree to unload.')
+      const plan=flattenTabBranch(await tabsFor(id,ws),arg.tabId,ws.bookmarksVisible)
+      if(!plan||plan.branch[0].bookmarkId)throw Error('Choose an unpinned tab with child tabs.')
+      branchIds=plan.branch.map(t=>t.id)
+    }
     const all=await api.tabs.query({windowId:id}),byId=new Map(all.map(t=>[t.id,t]))
-    const requested=Array.isArray(arg.tabIds)?[...new Set(arg.tabIds)]:[arg.tabId??all.find(t=>t.active)?.id].filter(Number.isInteger)
+    const requested=branchIds??(Array.isArray(arg.tabIds)?[...new Set(arg.tabIds)]:[arg.tabId??all.find(t=>t.active)?.id].filter(Number.isInteger))
     if(requested.some(tid=>!byId.has(tid)))throw Error('Tab selection changed. Select items again.')
     const targets=requested.map(tid=>byId.get(tid))
     if(!targets.length)return {affected:0}
@@ -3019,6 +3028,22 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const signal=nativeActiveTabs.get(id)
     return signal?.workspaceId===ws.id&&tabs.some(t=>t.id===signal.tabId)?signal.tabId:tabs.find(t=>t.active)?.id
   }
+  function deliverBranchSelection(id){
+    const request=pendingBranchSelections.get(id),view=displayedNavigation.get(id)
+    if(!request)return false
+    if(request.workspaceId!==current(id)?.id||Date.now()>request.expires){pendingBranchSelections.delete(id);return false}
+    if(view?.workspaceId!==request.workspaceId)return false
+    try{
+      view.port.postMessage({workspaceSelectBranchShortcut:true,workspaceId:request.workspaceId,tabId:request.tabId})
+      pendingBranchSelections.delete(id);return true
+    }catch{return false}
+  }
+  function queueBranchSelection(id,tabId){
+    const ws=current(id)
+    if(!ws)return false
+    pendingBranchSelections.set(id,{workspaceId:ws.id,tabId,expires:Date.now()+10000})
+    return deliverBranchSelection(id)
+  }
   function connectNavigationSidebar(port){
     if(port.name!=='arcbery-visible-navigation')return
     // runtime.onConnect is extension-local; additionally require our sidebar
@@ -3035,6 +3060,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       if(!ws||message.workspaceId!==ws.id||!Array.isArray(message.tabIds)||
         !message.tabIds.every(tid=>Number.isInteger(tid)&&tid>=0))return
       displayedNavigation.set(windowId,{port,workspaceId:ws.id,tabIds:[...new Set(message.tabIds)],activeTabId:Number.isInteger(message.activeTabId)?message.activeTabId:null})
+      deliverBranchSelection(windowId)
     })
     port.onDisconnect.addListener(clear)
   }
@@ -3574,7 +3600,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     api.windows.onRemoved.addListener(id => { void enqueue(async () => {
       cancelVisibleNavigation(id);visibleNavigationQueues.delete(id)
       // Retain the bumped epoch until queued jobs have seen cancellation.
-      activationRequests.delete(id);displayedNavigation.delete(id);nativeActiveTabs.delete(id);closeSuccessors.delete(id);const ws = current(id); if(navigationTrace?.windowId===id){stopNavigationListeners();navigationTrace=null} windows.delete(id); treeOverrides.delete(id); tabRevisions.delete(id); recent.delete(id); saveDiagnostics.delete(id); sidebarPeeks.delete(id)
+      activationRequests.delete(id);displayedNavigation.delete(id);pendingBranchSelections.delete(id);nativeActiveTabs.delete(id);closeSuccessors.delete(id);const ws = current(id); if(navigationTrace?.windowId===id){stopNavigationListeners();navigationTrace=null} windows.delete(id); treeOverrides.delete(id); tabRevisions.delete(id); recent.delete(id); saveDiagnostics.delete(id); sidebarPeeks.delete(id)
       for(const [tid,candidate] of identityCandidates)if(candidate.windowId===id){identityCandidates.delete(tid);pendingIdentityChecks.delete(tid)}
       if (ws) {
         ws.status = [...windows.values()].includes(ws.id) ? 'open' : 'closed'
@@ -3703,8 +3729,21 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       }).catch(warn)})
     }
     api.commands.onCommand.addListener((name, tab) => {
-      if (!['workspace_toggle_bookmarks','workspace_save_active_tab','workspace_close_selection','workspace_close_workspace','workspace_undo','workspace_redo','workspace_new_tab','workspace_mru','workspace_previous_visible_tab','workspace_next_visible_tab','workspace_reload_selection','workspace_hard_reload_selection','workspace_unload_selection','workspace_mute_selection','workspace_protect_selection'].includes(name)) return
+      if (!['workspace_toggle_bookmarks','workspace_save_active_tab','workspace_close_selection','workspace_close_workspace','workspace_undo','workspace_redo','workspace_new_tab','workspace_mru','workspace_previous_visible_tab','workspace_next_visible_tab','workspace_select_tab_branch','workspace_reload_selection','workspace_hard_reload_selection','workspace_unload_selection','workspace_mute_selection','workspace_protect_selection'].includes(name)) return
       if (tab?.incognito) return
+      if(name==='workspace_select_tab_branch'){
+        // Opening a closed sidebar requires the native keyboard user gesture.
+        // Deliver immediately to an existing sidebar, or when its port is
+        // initialized; no polling or persisted selections.
+        const open=()=>{try{Promise.resolve(api.sidebarAction.open()).catch(warn)}catch(err){warn(err)}}
+        if(Number.isInteger(tab?.windowId)){
+          if(current(tab.windowId)&&!queueBranchSelection(tab.windowId,tab.id))open()
+        }else{
+          open()
+          void api.windows.getLastFocused().then(win=>{if(isManagedWindow(win))queueBranchSelection(win.id,tab?.id)}).catch(warn)
+        }
+        return
+      }
       // The global keyboard walker has its own ordered, nonblocking queue.
       // Do not serialize it behind background metadata or native updates.
       if(name==='workspace_previous_visible_tab'||name==='workspace_next_visible_tab'){

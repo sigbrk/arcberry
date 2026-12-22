@@ -52,7 +52,7 @@ Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{harne
 const browser = {
   windows:{getCurrent:async()=>({id:1,type:'normal',incognito:false})},
   sidebarAction:{close:async()=>{}},
-  runtime:{getURL:p=>'moz-extension://test/'+p, connect:({name})=>({onDisconnect:{addListener(){}},postMessage:message=>{harness.navigationOrder=message;harness.navigationPortName=name}}), openOptionsPage:async()=>{calls.push({openOptionsPage:true})}, onMessage:{addListener:fn=>listeners.push(fn)},
+  runtime:{getURL:p=>'moz-extension://test/'+p, connect:({name})=>({onDisconnect:{addListener(){}},onMessage:{addListener(fn){harness.branchShortcut=tabId=>fn({workspaceSelectBranchShortcut:true,workspaceId:state.workspace.id,tabId})}},postMessage:message=>{harness.navigationOrder=message;harness.navigationPortName=name}}), openOptionsPage:async()=>{calls.push({openOptionsPage:true})}, onMessage:{addListener:fn=>listeners.push(fn)},
     sendMessage:async m=>{
       if(m.workspaceAction==='state')return structuredClone(state);
       calls.push(structuredClone(m));
@@ -65,7 +65,7 @@ const browser = {
       if(m.workspaceAction==='folderColor'){state.folderColors??={};state.folderColors[m.arg.folderId]=m.arg.color}
       if(m.workspaceAction==='bulkImport')return {added:2,skipped:1};
       if(m.workspaceAction==='unloadFolder')return {unloaded:1,remaining:2};
-      if(m.workspaceAction==='selectedTabAction'&&m.arg.action==='unload')return {unloaded:m.arg.tabIds.length,alreadyUnloaded:0,remaining:0,reasons:{}};
+      if(m.workspaceAction==='selectedTabAction'&&m.arg.action==='unload')return {unloaded:m.arg.includeDescendants?tabDescendants(state.tabs,[m.arg.tabId]).size:m.arg.tabIds.length,alreadyUnloaded:0,remaining:0,reasons:{}};
       if(m.workspaceAction==='closeSelection')return {closed:m.arg.tabIds.length,unloaded:1,remaining:0,reasons:{}};
       if(m.workspaceAction==='markdown')return {text:'- [Docs](<https://docs.example/>)'};
       if(m.workspaceAction==='protectTab')state.tabs.find(t=>t.id===m.arg.tabId).protected=m.arg.protected;
@@ -1245,6 +1245,46 @@ with sync_playwright() as p:
 
     def saved(id, title=None):
         return {'id':id,'title':title or id,'url':'https://example.com/'+id}
+
+    # Select a folded live branch without expanding it, then route all of
+    # its hidden descendants through the existing selection-aware actions.
+    data=json.loads(json.dumps(fixture))
+    data['workspace']['expanded']=[]
+    data['root']['children']=[saved('pinned')]
+    data['tabs']=[tab(1,'Parent','https://example.com/parent',active=True),
+                  tab(2,'Child','https://example.com/child',parent=1),
+                  tab(3,'Grandchild','https://example.com/grandchild',parent=2),
+                  tab(4,'Unrelated','https://example.com/unrelated'),
+                  tab(5,'Pinned','https://example.com/pinned',bookmark='pinned'),
+                  tab(6,'Pinned child','https://example.com/pinned-child',parent=5)]
+    data['tabs'][0]['folded']=True
+    data['tabs'][1]['folded']=True
+    p=disclosure_page(data)
+    p.locator('#workspace-content').focus()
+    p.evaluate('harness.branchShortcut(1)')
+    assert p.locator('.ws-selection-count').inner_text()=='3 selected'
+    assert p.locator('[data-tab-id="1"].ws-selected').count()==1
+    assert p.locator('[data-tab-id="2"],[data-tab-id="3"]').count()==0
+    assert set(p.evaluate('harness.closeShortcut()')['tabIds'])=={1,2,3}
+    assert set(p.evaluate('harness.bookmarkShortcut()')['tabIds'])=={1,2,3}
+    assert not p.evaluate("harness.calls.some(m=>m.workspaceAction==='foldTab')")
+    # A selected inactive row wins over the active page when sidebar-focused.
+    p.locator('[data-tab-id="4"] .ws-main').click(modifiers=['Meta'])
+    p.evaluate('harness.branchShortcut(1)')
+    assert p.locator('[data-tab-id="4"].ws-selected').count()==1
+    assert p.evaluate('harness.closeShortcut()')['tabIds']==[4]
+    p.keyboard.press('Escape')
+    p.locator('[data-tab-id="1"] .ws-main').click(button='right')
+    labels=p.get_by_role('menuitem').all_text_contents()
+    assert labels[labels.index('Unload tab')+1]=='Unload tab tree',labels
+    p.get_by_role('menuitem',name='Unload tab tree',exact=True).click()
+    p.wait_for_function("harness.calls.some(m=>m.workspaceAction==='selectedTabAction'&&m.arg.action==='unload'&&m.arg.includeDescendants&&m.arg.tabId===1)")
+    for tid in (4,5):
+        p.locator(f'[data-tab-id="{tid}"] .ws-main').click(button='right')
+        assert p.get_by_role('menuitem',name='Unload tab tree',exact=True).count()==0
+        p.keyboard.press('Escape')
+    p.close()
+    print('PASS: branch shortcut selects folded descendants and unload-tree is ordered and restricted to unpinned parents')
 
     # Both drag paths must identify themselves as sidebar drops. When the
     # background publishes the moved tab under a collapsed folder, show only

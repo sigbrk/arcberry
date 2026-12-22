@@ -81,6 +81,12 @@
     "workspace_hard_reload_selection": {
       "description": "Hard reload selected tabs or current tab"
     },
+    "workspace_select_tab_branch": {
+      "suggested_key": {
+        "mac": "MacCtrl+Shift+A"
+      },
+      "description": "Select tab branch"
+    },
     "workspace_unload_selection": {
       "suggested_key": {
         "mac": "MacCtrl+U"

@@ -45,6 +45,13 @@ test('range tab actions are assignable without overriding native keys',()=>{
   }
 })
 
+test('select tab branch defaults to physical Control+Shift+A on macOS and is unassigned elsewhere',()=>{
+  const name='workspace_select_tab_branch',fork=JSON.parse(readFileSync(new URL('../../src/manifest.json',import.meta.url),'utf8'))
+  assert.equal(manifest.commands[name].description,'Select tab branch')
+  assert.deepEqual(manifest.commands[name].suggested_key,{mac:'MacCtrl+Shift+A'})
+  assert.deepEqual(fork.commands[name],manifest.commands[name])
+})
+
 test('unload selection defaults to physical Control+U on macOS and is unassigned elsewhere',()=>{
   const name='workspace_unload_selection',fork=JSON.parse(readFileSync(new URL('../../src/manifest.json',import.meta.url),'utf8'))
   assert.equal(manifest.commands[name].description,'Unload selected tabs or current tab')

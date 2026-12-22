@@ -1,4 +1,4 @@
-import { DEFAULT_CONTAINER, projectSidebarRows, collapsedTabDescendantCount, isBlank, domainOf, isManagementPage, matchesIdentity, flattenBookmarks, faviconOrigin, normalizeAppearance, folderColors, displayFolderColor, tabDescendants, flattenTabBranch, captureDragSelection, resolveDragSelection, bookmarkSaveMode, bookmarkSaveIntent } from './core.mjs'
+import { DEFAULT_CONTAINER, projectSidebarRows, collapsedTabDescendantCount, isBlank, domainOf, isManagementPage, matchesIdentity, flattenBookmarks, faviconOrigin, normalizeAppearance, folderColors, displayFolderColor, tabDescendants, liveTabBranch, flattenTabBranch, captureDragSelection, resolveDragSelection, bookmarkSaveMode, bookmarkSaveIntent } from './core.mjs'
 const shell = document.getElementById('workspace-shell')
 const classic = document.getElementById('root_container')
 const win = await browser.windows.getCurrent()
@@ -11,7 +11,7 @@ function init() {
   let namePrompt=null, namePromptSequence=0
   const otherPanelSelector='.ws-confirm-delete,.ws-launcher,.ws-rename-form'
   const contextualPanelSelector=otherPanelSelector+',.ws-name-form'
-  let selected = new Set(), anchor = null, visibleOrder = [], followActiveAnchor = false
+  let selected = new Set(), anchor = null, visibleOrder = [], followActiveAnchor = false, branchSelection=false
   let previousActive=null, previousWorkspace=null, previousShelf=null, previousPanelKey='', lastTitle=null
   let activationIntent=0, activeSignalRevision=0, lastActiveSignal=null, heldPointer=null, pointerReleaseTimer
   let disclosureAnchor=null, folderEditAnchor=null, mismatchReveal=null
@@ -45,6 +45,7 @@ function init() {
         const port=browser.runtime.connect({name:'arcbery-visible-navigation'})
         navigationPort=port
         port.onDisconnect.addListener(()=>{if(navigationPort===port){navigationPort=null;lastPublishedNavigation=null}})
+        port.onMessage?.addListener(m=>{if(navigationPort===port&&m?.workspaceSelectBranchShortcut)selectTabBranch(m)})
       }
       navigationPort.postMessage(message);lastPublishedNavigation=key
     }catch{navigationPort=null;lastPublishedNavigation=null}
@@ -243,7 +244,7 @@ function init() {
         key.startsWith('t:') && visibleOrder.includes(current) ? current : key
       followActiveAnchor = false
       const a = visibleOrder.indexOf(start), b = visibleOrder.indexOf(key)
-      if (!e.metaKey && !e.ctrlKey) selected.clear()
+      if (!e.metaKey && !e.ctrlKey) { selected.clear();branchSelection=false }
       if (a >= 0 && b >= 0) for (const item of visibleOrder.slice(Math.min(a,b),Math.max(a,b)+1)) selected.add(item)
       anchor = start
     } else if (e.metaKey || e.ctrlKey) {
@@ -251,7 +252,7 @@ function init() {
       if (selected.has(key)) selected.delete(key); else selected.add(key)
       anchor = key
     } else {
-      selected = new Set([key]); anchor = key; followActiveAnchor=key.startsWith('t:'); activate()
+      selected = new Set([key]); anchor = key; followActiveAnchor=key.startsWith('t:');branchSelection=false; activate()
     }
     updateSelection()
     // macOS mouse clicks need not focus buttons, and modifier selection
@@ -261,9 +262,25 @@ function init() {
   }
   function selectTab(e, tab, activate) { selectItem(e,tabKey(tab.id),activate) }
   function selectForContext(key) {
-    if (!selected.has(key)) { selected = new Set([key]); anchor = key; followActiveAnchor=false; updateSelection() }
+    if (!selected.has(key)) { selected = new Set([key]); anchor = key; followActiveAnchor=false;branchSelection=false; updateSelection() }
   }
-  function clearSelection() { selected.clear(); anchor=null; followActiveAnchor=false; updateSelection() }
+  function clearSelection() { selected.clear(); anchor=null; followActiveAnchor=false;branchSelection=false; updateSelection() }
+  function selectTabBranch(request){
+    if(!state||classicMode||shell.hidden||request.workspaceId!==state.workspace.id||editing||drag)return
+    const focused=document.hasFocus()
+    if(focused&&document.activeElement?.closest('input,textarea,select,[contenteditable=true]'))return
+    // An explicit live row selected in the focused sidebar takes precedence.
+    // When invoked from the webpage, use the native active tab at keypress.
+    const key=focused&&anchor?.startsWith('t:')&&selected.has(anchor)?anchor:null
+    const tabId=key?Number(key.slice(2)):request.tabId??state.tabs.find(t=>t.active)?.id
+    const plan=liveTabBranch(state.tabs.filter(t=>t.url!==setupUrl),tabId,state.workspace.bookmarksVisible)
+    if(!plan)return
+    closeMenu()
+    selected=new Set(plan.branch.map(t=>tabKey(t.id)));anchor=tabKey(tabId);followActiveAnchor=false;branchSelection=true
+    updateSelection()
+    if(!focused)window.focus()
+    shell.querySelector('.ws-content')?.focus({preventScroll:true})
+  }
   const selectionKey = () => JSON.stringify([...selected].sort())
   function closeSelectionArgs() {
     const args={...selectionArgs(),workspaceId:state.workspace.id,selectionKey:selectionKey()}
@@ -402,7 +419,7 @@ function init() {
   async function unloadSelectedTabs(args){
     error='';status=''
     try{
-      const r=await msg('selectedTabAction',{workspaceId:state.workspace.id,tabIds:args.tabIds,action:'unload'})
+      const r=await msg('selectedTabAction',{workspaceId:state.workspace.id,...(args.includeDescendants?{tabId:args.tabId,includeDescendants:true}:{tabIds:args.tabIds}),action:'unload'})
       if(r?.error)throw Error(r.error)
       reportUnload(r)
     }catch(err){error=String(err.message??err)}
@@ -452,6 +469,7 @@ function init() {
         ['New child tab',()=>run('newTab',{parentId:tab.id})],
         ...(flattenTabBranch(state.tabs,tab.id,state.workspace.bookmarksVisible)?[['Flatten tree',()=>run('flattenTabs',{tabId:tab.id})]]:[]),
         ...tabActionMenu(args).slice(0,3),
+        ...(!tab.bookmarkId&&flattenTabBranch(state.tabs,tab.id,state.workspace.bookmarksVisible)?[['Unload tab tree',()=>unloadSelectedTabs({tabId:tab.id,includeDescendants:true})]]:[]),
         ...selectionMenu({includeTransfer:false,saveMode}))
       if(tab.bookmarkId){const b=flattenBookmarks(state.root).get(tab.bookmarkId);if(b)items.push(...bookmarkActions(b));}else items.push(['Rename…',()=>editTab(tab)]);
       if(tab.bookmarkId)items.push(['Reset to original bookmark URL',()=>run('resetBookmark',{tabId:tab.id})],['Remove bookmark (keep tab)',()=>run('removeLiveBookmark',{tabId:tab.id})],['Detach live tab from bookmark',()=>run('detach',{tabId:tab.id})])
@@ -531,6 +549,7 @@ function init() {
     const snapshot=dragGesture?.row===row&&dragGesture.workspaceId===state.workspace.id?dragGesture.snapshot:dragSnapshot(row)
     drag=dragPayload(snapshot,preferBookmark)
     const {keys,sourceKey}=resolveDragSelection(state.tabs,snapshot)
+    if(!selected.has(sourceKey))branchSelection=false
     selected=new Set(keys);anchor=sourceKey;followActiveAnchor=false;updateSelection()
     e.dataTransfer.effectAllowed = 'move'
     e.dataTransfer.setData(dragType, JSON.stringify(drag))
@@ -604,7 +623,7 @@ function init() {
     if (!state) return
     const { workspace: ws, root, tabs, identities, workspaces } = state
     const visibleTabs = tabs.filter(t => t.url !== setupUrl)
-    if(previousWorkspace!==ws.id){lastTitle=null;peekFolders.clear();previousActive=null;previousShelf=null;selected.clear();anchor=null;followActiveAnchor=false;if(namePrompt&&namePrompt.workspaceId!==ws.id){namePrompt=null;editing=false}previousWorkspace=ws.id}
+    if(previousWorkspace!==ws.id){lastTitle=null;peekFolders.clear();previousActive=null;previousShelf=null;selected.clear();anchor=null;followActiveAnchor=false;branchSelection=false;if(namePrompt&&namePrompt.workspaceId!==ws.id){namePrompt=null;editing=false}previousWorkspace=ws.id}
     // Background owns the peek history so global commands also work when the
     // sidebar is closed. The local fallback supports older/mock state replies.
     if(Array.isArray(state.peekFolders)){peekFolders.clear();for(const entry of state.peekFolders)peekFolders.set(...entry)}
@@ -755,7 +774,7 @@ function init() {
       addDestinationOptions(select,[...workspaces].sort((a,b)=>b.updated-a.updated))
       panel.append(select);identityChangeWarning(panel,select,workspaces,ws.containerId)
       const actions=h('div','ws-line')
-      actions.append(btn(pendingTransfer.newOnly?'Create workspace':'Move',pendingTransfer.newOnly?'Confirm workspace creation':'Confirm workspace transfer',async()=>{const arg={...pendingTransfer,...(select.value?{workspaceId:select.value}:{})};pendingTransfer=null;if(await run('transfer',arg)){selected.clear();anchor=null;followActiveAnchor=false}schedule()},'ws-primary'),btn('Cancel','Cancel transfer',()=>{pendingTransfer=null;render()}))
+      actions.append(btn(pendingTransfer.newOnly?'Create workspace':'Move',pendingTransfer.newOnly?'Confirm workspace creation':'Confirm workspace transfer',async()=>{const arg={...pendingTransfer,...(select.value?{workspaceId:select.value}:{})};pendingTransfer=null;if(await run('transfer',arg)){clearSelection()}schedule()},'ws-primary'),btn('Cancel','Cancel transfer',()=>{pendingTransfer=null;render()}))
       panel.append(actions);panels.push(panel)
     }
     if(pendingMerge){
@@ -1174,18 +1193,19 @@ function init() {
       // both to exact bookmark IDs, including offscreen logical range rows.
       // Folder headers and unsaved rows are never implicitly unpinned.
       const nodes=flattenBookmarks(state.root),byTab=new Map(state.tabs.map(t=>[t.id,t])),visible=new Set(visibleOrder)
-      const bookmarkIds=[...new Set([...selected].filter(k=>visible.has(k)).map(k=>k.startsWith('b:')?k.slice(2):byTab.get(Number(k.slice(2)))?.bookmarkId).filter(id=>nodes.get(id)?.url))]
+      const eligibleOrder=branchSelection?[...selected]:visibleOrder
+      const bookmarkIds=[...new Set([...selected].filter(k=>branchSelection||visible.has(k)).map(k=>k.startsWith('b:')?k.slice(2):byTab.get(Number(k.slice(2)))?.bookmarkId).filter(id=>nodes.get(id)?.url))]
       if(bookmarkIds.length){
         if(selected.size===1)return Promise.resolve({workspaceId:state.workspace.id,bookmarkId:bookmarkIds[0]})
         return Promise.resolve({workspaceId:state.workspace.id,bookmarkIds,selectionKey:selectionKey()})
       }
       if(selected.size===1){
-        const key=[...selected][0],tab=key.startsWith('t:')&&visible.has(key)?byTab.get(Number(key.slice(2))):null
+        const key=[...selected][0],tab=key.startsWith('t:')&&(branchSelection||visible.has(key))?byTab.get(Number(key.slice(2))):null
         if(tab)return Promise.resolve({workspaceId:state.workspace.id,tabId:tab.id})
       }
       // With no selected saved pages, pin the selected ordinary live forest
       // directly. Ignore folder headers and use the logical (not DOM) range.
-      const tabIds=visibleOrder.filter(k=>selected.has(k)&&k.startsWith('t:')).map(k=>Number(k.slice(2))).filter(id=>byTab.has(id)&&!byTab.get(id).bookmarkId)
+      const tabIds=eligibleOrder.filter(k=>selected.has(k)&&k.startsWith('t:')).map(k=>Number(k.slice(2))).filter(id=>byTab.has(id)&&!byTab.get(id).bookmarkId)
       if(tabIds.length)return Promise.resolve({workspaceId:state.workspace.id,tabIds,expectedTree:bookmarkSaveIntent(state.tabs,state.root,{tabIds}),selectionKey:selectionKey()})
       return Promise.resolve({ignore:true})
     }

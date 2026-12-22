@@ -104,12 +104,11 @@ export function projectTabs(tabs, { shelfVisible = true } = {}) {
   return { roots, children, attached }
 }
 
-// Flatten exactly the projected live branch, including folded descendants.
-export function flattenTabBranch(tabs, tabId, shelfVisible=true) {
+// Traverse the displayed live tree, including folded and offscreen descendants.
+export function liveTabBranch(tabs, tabId, shelfVisible=true) {
   const tab=tabs.find(t=>t.id===tabId)
   if(!tab)return null
   const {children}=projectTabs(tabs,{shelfVisible})
-  if(!children.get(tabId)?.length)return null
   const branch=[],seen=new Set(),pending=[tab]
   while(pending.length){
     const t=pending.pop()
@@ -120,6 +119,10 @@ export function flattenTabBranch(tabs, tabId, shelfVisible=true) {
   // A live bookmark is represented by its saved row, not its native opener.
   const parentId=children.get(tab.parentId)?.some(t=>t.id===tabId)?tab.parentId:null
   return {branch,parentId}
+}
+export function flattenTabBranch(tabs, tabId, shelfVisible=true) {
+  const plan=liveTabBranch(tabs,tabId,shelfVisible)
+  return plan?.branch.length>1?plan:null
 }
 
 // Capture a drag's complete selection before native pointer/focus events can

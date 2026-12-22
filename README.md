@@ -59,6 +59,7 @@ Use these mappings for a workspace-centric browsing workflow. **Cmd** (⌘) and 
 | New tab in current workspace identity | Cmd+T | New Tab |
 | Previous tab in Arcbery sidebar order | Control+K | None normally required |
 | Next tab in Arcbery sidebar order | Control+J | None normally required |
+| Select tab branch | Control+Shift+A | None normally required |
 | Close selected tabs or unload selected folders | Cmd+W | Close Tab |
 | Close workspace | Cmd+Shift+W | Close Window |
 | Reload selected tabs or current tab | Cmd+R | Reload |
@@ -68,7 +69,7 @@ Use these mappings for a workspace-centric browsing workflow. **Cmd** (⌘) and 
 | Toggle unloading protection for selected tabs or current tab | Unassigned | Depends on chosen shortcut |
 | Switch to previous workspace tab (MRU) | Unassigned | Depends on chosen shortcut |
 
-Control+K/J and Control+U are macOS manifest defaults; other platforms remain unassigned for these commands. Firefox uses Ctrl+U for Page Source on Windows/Linux. Manually configure the other recommended mappings. Existing custom bindings can survive an update and should not be overwritten automatically.
+Control+K/J, Control+U and Control+Shift+A are macOS manifest defaults; other platforms remain unassigned for these commands. Firefox uses Ctrl+U for Page Source on Windows/Linux. Manually configure the other recommended mappings. Existing custom bindings can survive an update and should not be overwritten automatically.
 
 Firefox normally uses **Cmd+Z / Cmd+Shift+Z** for text undo/redo on macOS, so retain those bindings. Control+K/J/U can also conflict with focused website or text-editing shortcuts. If a shortcut is unavailable or still conflicts, choose an unused combination rather than disabling unrelated editing shortcuts. Native Cmd+Option+Up/Down tab traversal need not be changed.
 

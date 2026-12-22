@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createWorkspaceController } from '../../src/workspace/controller.mjs'
-import { TAB_KEY, WINDOW_KEY, STORAGE_KEY, matchingTab, projectTabs, projectSidebarRows, collapsedTabDescendantCount, captureDragSelection, resolveDragSelection, bookmarkSaveMode, bookmarkSaveIntent, TREE_KEY, siblingCloseTargets, adjacentCloseTargets, recentCloseTarget } from '../../src/workspace/core.mjs'
+import { TAB_KEY, WINDOW_KEY, STORAGE_KEY, matchingTab, projectTabs, projectSidebarRows, collapsedTabDescendantCount, liveTabBranch, captureDragSelection, resolveDragSelection, bookmarkSaveMode, bookmarkSaveIntent, TREE_KEY, siblingCloseTargets, adjacentCloseTargets, recentCloseTarget } from '../../src/workspace/core.mjs'
 
 import { mockBrowser, clone } from './mock-browser.mjs'
 
@@ -2773,11 +2773,12 @@ test('loading event refreshes only the affected tab, not all session metadata in
 function connectDisplayedOrder(f,id,workspaceId,tabIds){
   const onMessage={handlers:[],addListener(fn){this.handlers.push(fn)}},
     onDisconnect={handlers:[],addListener(fn){this.handlers.push(fn)}}
-  const port={name:'arcbery-visible-navigation',sender:{url:f.api.runtime.getURL('sidebar.html')},onMessage,onDisconnect}
+  const messages=[]
+  const port={name:'arcbery-visible-navigation',sender:{url:f.api.runtime.getURL('sidebar.html')},onMessage,onDisconnect,postMessage:m=>messages.push(m)}
   f.api.runtime.onConnect.emit(port)
   const publish=ids=>onMessage.handlers.forEach(fn=>fn({windowId:id,workspaceId,tabIds:ids}))
   publish(tabIds)
-  return {publish,disconnect:()=>onDisconnect.handlers.forEach(fn=>fn())}
+  return {publish,messages,disconnect:()=>onDisconnect.handlers.forEach(fn=>fn())}
 }
 test('up and down follow the actual displayed folder and child-tab order during stale background projection',async()=>{
   const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,first=(await f.state(id)).tabs[0]
@@ -3600,4 +3601,46 @@ test('unloading the only active tab via shortcut creates a blank tab in the work
   assert.ok(f.tabs.get(a.id).discarded)
   const active=s.tabs.find(t=>t.active)
   assert.notEqual(active.id,a.id);assert.equal(active.url,'about:newtab');assert.equal(active.cookieStoreId,f.identity.cookieStoreId)
+})
+
+test('live tab branch includes all folded descendants but not siblings or separately saved pages',()=>{
+  const tabs=[{id:1,folded:true},{id:2,parentId:1,folded:true},{id:3,parentId:2,discarded:true},{id:4,parentId:1},{id:5,parentId:1,bookmarkId:'saved'},{id:6,parentId:5},{id:7}]
+  assert.deepEqual(liveTabBranch(tabs,1).branch.map(t=>t.id),[1,2,3,4])
+  assert.deepEqual(liveTabBranch(tabs,5).branch.map(t=>t.id),[5,6])
+  assert.deepEqual(liveTabBranch(tabs,3).branch.map(t=>t.id),[3])
+  assert.equal(liveTabBranch(tabs,999),null)
+})
+test('select branch shortcut reaches only the matching sidebar and opens it if closed',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0],ws=(await f.state(id)).workspace
+  let opens=0;f.api.sidebarAction.open=async()=>{opens++}
+  const other=f.addWindow();await f.settle();const otherState=await f.state(other.id)
+  const otherPort=connectDisplayedOrder(f,other.id,otherState.workspace.id,otherState.tabs.map(t=>t.id))
+  f.api.commands.onCommand.emit('workspace_select_tab_branch',await f.api.tabs.get(a.id))
+  assert.equal(opens,1);assert.deepEqual(otherPort.messages,[])
+  const port=connectDisplayedOrder(f,id,ws.id,[a.id])
+  const expected={workspaceSelectBranchShortcut:true,workspaceId:ws.id,tabId:a.id}
+  assert.deepEqual(port.messages,[expected])
+  port.publish([a.id]);assert.deepEqual(port.messages,[expected])
+  f.api.commands.onCommand.emit('workspace_select_tab_branch',await f.api.tabs.get(a.id))
+  assert.deepEqual(port.messages,[expected,expected]);assert.equal(opens,1)
+  await f.settle()
+})
+test('unload tab tree recursively retains protected descendants and leaves unrelated tabs and bookmark branches intact',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0],cookieStoreId=f.identity.cookieStoreId
+  const add=(name,parent,extra={})=>f.api.tabs.create({windowId:id,cookieStoreId,url:'https://'+name+'.example/',active:false,...(parent?{openerTabId:parent.id}:{}),...extra})
+  const child=await add('child',a),grandchild=await add('grandchild',child),protectedTab=await add('protected',a,{autoDiscardable:false})
+  const saved=await add('saved',a),outside=await add('outside')
+  await f.settle();await f.cmd(id,'saveTab',{tabId:saved.id})
+  await f.cmd(id,'foldTab',{tabId:a.id});await f.cmd(id,'foldTab',{tabId:child.id});await f.settle()
+  const before=await f.state(id)
+  const result=await f.cmd(id,'selectedTabAction',{workspaceId:before.workspace.id,tabId:a.id,action:'unload',includeDescendants:true})
+  await f.settle();const after=await f.state(id)
+  assert.deepEqual(result,{unloaded:3,alreadyUnloaded:0,remaining:1,reasons:{protected:1}})
+  assert.ok([a,child,grandchild].every(t=>f.tabs.get(t.id).discarded))
+  assert.ok([protectedTab,saved,outside].every(t=>!f.tabs.get(t.id).discarded))
+  assert.equal(after.tabs.length,before.tabs.length)
+  assert.deepEqual(after.root,before.root)
+  assert.deepEqual(after.tabs.map(t=>[t.id,t.parentId,t.folded]),before.tabs.map(t=>[t.id,t.parentId,t.folded]))
+  await assert.rejects(f.cmd(id,'selectedTabAction',{tabId:outside.id,action:'unload',includeDescendants:true}),/unpinned tab with child tabs/)
+  await assert.rejects(f.cmd(id,'selectedTabAction',{tabId:saved.id,action:'unload',includeDescendants:true}),/unpinned tab with child tabs/)
 })
