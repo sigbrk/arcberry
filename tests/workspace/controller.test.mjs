@@ -2429,6 +2429,17 @@ test('sibling close policy: previous sibling, next sibling, parent, excluding cl
   const root={id:'root',children:[{id:'folder',children:[{id:'b',url:'https://b.example'},{id:'a',url:'https://a.example'}]}]}
   assert.deepEqual([...siblingCloseTargets([{id:10,index:0,bookmarkId:'a'},{id:11,index:1,bookmarkId:'b'}],root)],[[11,10],[10,11]])
 })
+test('exhausted sibling groups prefer observed MRU over a parent or unloaded bookmark',()=>{
+  const tabs=[{id:1,index:0},{id:2,index:1,parentId:1},{id:3,index:2,parentId:1},{id:4,index:3}]
+  assert.equal(siblingCloseTargets(tabs,null,{activeId:2,history:[2,4,1]}).get(2),3)
+  assert.equal(siblingCloseTargets(tabs,null,{activeId:2,history:[2,3,4,1],excluding:[2,3]}).get(2),4)
+  assert.equal(siblingCloseTargets(tabs.filter(t=>t.id!==1&&t.id!==3),null,{activeId:2,history:[2,4,1],excluding:[1,2,3]}).get(2),4)
+  const root={id:'root',children:[{id:'folder',children:['a','b','c','unopened'].map(id=>({id,url:'https://'+id+'.example/'}))}]}
+  const saved=[{id:10,index:0,bookmarkId:'a'}, {id:11,index:1,bookmarkId:'b',discarded:true}, {id:12,index:2,bookmarkId:'c'}, {id:13,index:3}]
+  assert.equal(siblingCloseTargets(saved,root,{activeId:10,history:[10,11,13]}).get(10),12)
+  assert.equal(siblingCloseTargets(saved,root,{activeId:10,history:[10,11,13],excluding:[12]}).get(10),13)
+  assert.equal(siblingCloseTargets(saved,root,{activeId:10,history:[10,11],excluding:[12]}).has(10),false)
+})
 test('selected-tab shortcuts reload, hard reload and mute only explicit live tabs; stale selection never falls back',async()=>{
   const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0],cid=f.identity.cookieStoreId
   const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://b.example/',active:false})
@@ -2533,6 +2544,82 @@ test('opt-in sibling policy handles closing siblings, range exclusion and restor
   assert.equal(f.tabs.get(d.id).successorTabId,a.id)
   await f.cmd(id,'closeTabPolicy',{policy:'native'});await f.settle();assert.equal(f.tabs.get(d.id).successorTabId,-1);assert.equal((await f.state(id)).closeTabPolicy,'native')
   assert.ok(f.tabs.has(other.id))
+})
+test('closing the last live child returns to the pre-branch MRU, not its parent or a nearby root',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,parent=(await f.state(id)).tabs[0]
+  const make=(name,opener)=>f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://'+name+'.example/',openerTabId:opener?.id,active:false})
+  const origin=await make('origin'),b=await make('b',parent),c=await make('c',parent),d=await make('d',parent),neighbor=await make('neighbor')
+  await f.settle();await f.cmd(id,'closeTabPolicy',{policy:'siblings'})
+  await f.api.tabs.update(origin.id,{active:true});await f.api.tabs.update(c.id,{active:true});await f.settle()
+  assert.equal(f.tabs.get(c.id).successorTabId,b.id)
+  await f.api.tabs.remove(c.id);await f.settle();assert.ok(f.tabs.get(b.id).active)
+  await f.cmd(id,'closeTab',{tabId:b.id});await f.settle();assert.ok(f.tabs.get(d.id).active)
+  assert.equal(f.tabs.get(d.id).successorTabId,origin.id)
+  await f.cmd(id,'closeCurrentTab',{tabId:d.id});await f.settle()
+  assert.ok(f.tabs.get(origin.id).active&&f.tabs.has(parent.id)&&f.tabs.has(neighbor.id))
+})
+test('range close exhausts the child group and excludes the entire range from MRU',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,parent=(await f.state(id)).tabs[0]
+  const make=(name,opener)=>f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://'+name+'.example/',openerTabId:opener?.id,active:false})
+  const origin=await make('origin'),b=await make('b',parent),c=await make('c',parent),other=await make('other')
+  await f.settle();await f.cmd(id,'closeTabPolicy',{policy:'siblings'})
+  for(const t of [origin,b,c]){await f.api.tabs.update(t.id,{active:true});await f.settle()}
+  await f.cmd(id,'closeTabs',{tabIds:[parent.id,b.id,c.id]});await f.settle()
+  assert.ok(f.tabs.get(origin.id).active&&f.tabs.has(other.id))
+  assert.ok(!f.tabs.has(parent.id)&&!f.tabs.has(b.id)&&!f.tabs.has(c.id))
+})
+test('pinned folder sibling succession skips closed and discarded bookmarks, then restores the outside MRU',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,origin=(await f.state(id)).tabs[0]
+  const make=name=>f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://'+name+'.example/',active:false})
+  const a=await make('a'),unloaded=await make('unloaded'),closed=await make('closed'),b=await make('b'),neighbor=await make('neighbor')
+  await f.settle();await f.cmd(id,'groupTabs',{tabIds:[a.id,unloaded.id,closed.id,b.id],name:'Reading'});await f.settle()
+  const folder=(await f.state(id)).root.children[0]
+  await f.cmd(id,'expand',{bookmarkId:folder.id});await f.settle()
+  await f.cmd(id,'closeTab',{tabId:closed.id});await f.settle()
+  await f.cmd(id,'closeTabPolicy',{policy:'siblings'})
+  for(const t of [origin,unloaded,b]){await f.api.tabs.update(t.id,{active:true});await f.settle()}
+  await f.api.tabs.discard(unloaded.id);await f.settle()
+  assert.equal(f.tabs.get(b.id).successorTabId,a.id)
+  await f.api.tabs.remove(b.id);await f.settle();assert.ok(f.tabs.get(a.id).active)
+  assert.equal(f.tabs.get(a.id).successorTabId,origin.id)
+  await f.cmd(id,'closeTab',{tabId:a.id});await f.settle()
+  const after=await f.state(id)
+  assert.ok(f.tabs.get(origin.id).active&&f.tabs.get(unloaded.id).discarded&&f.tabs.has(neighbor.id))
+  assert.equal(after.root.children[0].children.length,4)
+  assert.equal(after.workspace.expanded.includes(folder.id),false)
+})
+test('the last pinned child still returns to MRU with the whole shelf hidden',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,origin=(await f.state(id)).tabs[0]
+  const a=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://a.example/',active:false})
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://b.example/',active:false})
+  const neighbor=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://neighbor.example/',active:false})
+  await f.settle();await f.cmd(id,'groupTabs',{tabIds:[a.id,b.id],name:'Reading'});await f.settle()
+  await f.cmd(id,'closeTabPolicy',{policy:'siblings'})
+  for(const t of [origin,b,a]){await f.api.tabs.update(t.id,{active:true});await f.settle()}
+  await f.cmd(id,'toggle');await f.settle()
+  assert.equal((await f.state(id)).workspace.bookmarksVisible,false)
+  assert.ok(f.tabs.get(b.id).discarded)
+  assert.equal(f.tabs.get(a.id).successorTabId,origin.id)
+  await f.api.tabs.remove(a.id);await f.settle()
+  assert.ok(f.tabs.get(origin.id).active&&f.tabs.get(b.id).discarded&&f.tabs.has(neighbor.id))
+})
+test('last-child MRU successor is armed on activation even while unrelated session metadata is blocked',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,parent=(await f.state(id)).tabs[0]
+  const child=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://child.example/',openerTabId:parent.id,active:false})
+  const origin=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://origin.example/',active:true})
+  await f.settle();await f.cmd(id,'closeTabPolicy',{policy:'siblings'});await f.settle()
+  assert.equal(f.tabs.get(child.id).successorTabId,parent.id)
+  const known=new Set(f.tabs.keys()),get=f.api.sessions.getTabValue,update=f.api.tabs.update
+  const started=deferred(),release=deferred(),armed=deferred()
+  f.api.sessions.getTabValue=async(tid,key)=>{if(!known.has(tid)){started.resolve();await release.promise}return get(tid,key)}
+  f.api.tabs.update=async(tid,change)=>{const result=await update(tid,change);if(tid===child.id&&change.successorTabId===origin.id)armed.resolve();return result}
+  try{
+    await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://pending.example/',active:false})
+    await beforeDeadline(started.promise,'blocked session metadata')
+    await f.api.tabs.update(child.id,{active:true})
+    await beforeDeadline(armed.promise,'last child close successor')
+    await f.api.tabs.remove(child.id);assert.ok(f.tabs.get(origin.id).active)
+  }finally{release.resolve();f.api.sessions.getTabValue=get;f.api.tabs.update=update;await f.settle()}
 })
 
 test('native preferences command is windowless, profile-wide and restricted to the options page',async()=>{

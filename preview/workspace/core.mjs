@@ -203,30 +203,34 @@ export function projectSidebarRows(tabs, root, { shelfVisible=true, expanded=[],
   return {projection,active,nodeIndex,expandedSet,tabById,bookmarkParents,activeFolderIds,activeTabAncestors,visibleBookmark,bookmarkRows,tabRows,tabOrder}
 }
 
-// Tree-aware native close succession. Prefer preceding siblings, then following
-// siblings, then the nearest surviving live parent. Attached bookmarks follow
-// their containing folder's order, not unrelated native tab-strip positions.
-export function siblingCloseTargets(tabs,root,{shelfVisible=true,excluding=[]}={}) {
+// Prefer preceding siblings, then following siblings. Once a group is
+// exhausted, return to the active tab's MRU outside that group before using
+// its surviving parent. Saved tabs use their containing folder's order,
+// even when the shelf or folder is collapsed; never wake an unloaded sibling.
+export function siblingCloseTargets(tabs,root,{excluding=[],activeId=null,history=[]}={}) {
   const excluded=new Set(excluding),byId=new Map(tabs.map(t=>[t.id,t])),parents=new Map(),positions=new Map()
   for(const node of flattenBookmarks(root).values())for(const [i,child] of (node.children??[]).entries()){parents.set(child.id,node.id);positions.set(child.id,i)}
-  const groups=new Map(),keys=new Map(),eligible=t=>!t.pinned&&!inSplitView(t)
+  const groups=new Map(),eligible=t=>!t.pinned&&!inSplitView(t)
+  const available=t=>eligible(t)&&!excluded.has(t.id)&&!(t.bookmarkId&&t.discarded)
   for(const t of tabs){
     if(!eligible(t))continue
-    const folder=shelfVisible&&t.bookmarkId?parents.get(t.bookmarkId):null
-    const key=folder&&folder!==root?.id?'b:'+folder:!folder&&byId.has(t.parentId)?'t:'+t.parentId:null
+    const folder=t.bookmarkId?parents.get(t.bookmarkId):null
+    const key=folder&&folder!==root?.id?'b:'+folder:!folder&&(byId.has(t.parentId)||excluded.has(t.parentId))?'t:'+t.parentId:null
     if(!key)continue
-    keys.set(t.id,key);const list=groups.get(key)??[];list.push(t);groups.set(key,list)
+    const list=groups.get(key)??[];list.push(t);groups.set(key,list)
   }
   for(const [key,list] of groups)list.sort((a,b)=>key.startsWith('b:')?(positions.get(a.bookmarkId)??0)-(positions.get(b.bookmarkId)??0):a.index-b.index)
   const result=new Map()
   for(const [key,list] of groups){
     let previous=null;const following=new Array(list.length);let next=null
-    for(let i=list.length-1;i>=0;i--){following[i]=next;if(!excluded.has(list[i].id))next=list[i].id}
+    for(let i=list.length-1;i>=0;i--){following[i]=next;if(available(list[i]))next=list[i].id}
     for(let i=0;i<list.length;i++){
       const t=list[i],parent=byId.get(t.parentId)
-      const target=previous??following[i]??(key.startsWith('t:')&&parent&&eligible(parent)&&!excluded.has(parent.id)?parent.id:null)
+      const prior=t.id===activeId&&previous==null&&following[i]==null
+        ?recentCloseTarget(tabs.filter(eligible),history,t.id,[...excluded,...list.map(s=>s.id)]):null
+      const target=previous??following[i]??prior??(key.startsWith('t:')&&parent&&available(parent)?parent.id:null)
       if(target!=null&&target!==t.id)result.set(t.id,target)
-      if(!excluded.has(t.id))previous=t.id
+      if(available(t))previous=t.id
     }
   }
   return result
