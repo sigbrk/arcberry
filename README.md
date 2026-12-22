@@ -64,12 +64,12 @@ Use these mappings for a workspace-centric browsing workflow. **Cmd** (⌘) and 
 | Close workspace | Cmd+Shift+W | Close Window |
 | Reload selected tabs or current tab | Cmd+R | Reload |
 | Hard reload selected tabs or current tab | Cmd+Shift+R | Reload (override cache) |
-| Unload selected tabs or current tab | Control+U | None normally required (Page Source uses Cmd+U on macOS) |
+| Unload selected tabs or current tab | Control+U | Open Tabs (sidebar; Firefox 153+) |
 | Mute or unmute selected tabs or current tab | Control+M | Mute/Unmute Audio |
 | Toggle unloading protection for selected tabs or current tab | Unassigned | Depends on chosen shortcut |
 | Switch to previous workspace tab (MRU) | Unassigned | Depends on chosen shortcut |
 
-Control+K/J, Control+U and Control+Shift+A are macOS manifest defaults; other platforms remain unassigned for these commands. Firefox uses Ctrl+U for Page Source on Windows/Linux. Manually configure the other recommended mappings. Existing custom bindings can survive an update and should not be overwritten automatically.
+Control+K/J, Control+U and Control+Shift+A are macOS manifest defaults; other platforms remain unassigned for these commands. Firefox uses Ctrl+U for Page Source on Windows/Linux. Manually configure the other recommended mappings. Existing custom bindings can survive an update and should not be overwritten automatically. On macOS, Firefox 153+ reserves Control+U for the native Open Tabs sidebar, even when that panel is disabled. Clear the **Open Tabs** binding in `about:keyboard`, then assign Control+U to Arcbery's unload command in Manage Extension Shortcuts. Leave Cmd+U (Page Source) unchanged. See [Mozilla bug 2046497](https://bugzilla.mozilla.org/show_bug.cgi?id=2046497).
 
 Firefox normally uses **Cmd+Z / Cmd+Shift+Z** for text undo/redo on macOS, so retain those bindings. Control+K/J/U can also conflict with focused website or text-editing shortcuts. If a shortcut is unavailable or still conflicts, choose an unused combination rather than disabling unrelated editing shortcuts. Native Cmd+Option+Up/Down tab traversal need not be changed.
 
