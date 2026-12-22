@@ -3703,7 +3703,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       }).catch(warn)})
     }
     api.commands.onCommand.addListener((name, tab) => {
-      if (!['workspace_toggle_bookmarks','workspace_save_active_tab','workspace_close_selection','workspace_close_workspace','workspace_undo','workspace_redo','workspace_new_tab','workspace_mru','workspace_previous_visible_tab','workspace_next_visible_tab','workspace_reload_selection','workspace_hard_reload_selection','workspace_mute_selection','workspace_protect_selection'].includes(name)) return
+      if (!['workspace_toggle_bookmarks','workspace_save_active_tab','workspace_close_selection','workspace_close_workspace','workspace_undo','workspace_redo','workspace_new_tab','workspace_mru','workspace_previous_visible_tab','workspace_next_visible_tab','workspace_reload_selection','workspace_hard_reload_selection','workspace_unload_selection','workspace_mute_selection','workspace_protect_selection'].includes(name)) return
       if (tab?.incognito) return
       // The global keyboard walker has its own ordered, nonblocking queue.
       // Do not serialize it behind background metadata or native updates.
@@ -3723,7 +3723,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       // Ask the existing sidebar for its selection without changing focus.
       // Only a focused sidebar can claim the shortcut. A webpage-focused
       // shortcut must continue to operate on Firefox's active tab.
-      const tabAction=({workspace_reload_selection:'reload',workspace_hard_reload_selection:'hardReload',workspace_mute_selection:'mute',workspace_protect_selection:'protect'})[name]
+      const tabAction=({workspace_reload_selection:'reload',workspace_hard_reload_selection:'hardReload',workspace_unload_selection:'unload',workspace_mute_selection:'mute',workspace_protect_selection:'protect'})[name]
       const selectionMessage = tabAction?'workspaceTabActionShortcut':name==='workspace_save_active_tab'?'workspaceBookmarkShortcut':name==='workspace_close_selection'?'workspaceCloseShortcut':null
       const selection = selectionMessage && Number.isInteger(tab?.windowId)
         ? api.runtime.sendMessage({[selectionMessage]:true,windowId:tab.windowId}).catch(()=>undefined)
@@ -3742,8 +3742,9 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
           const target=selectionReply?await boundedRead(selectionReply,new Error('Arcbery sidebar did not return its selection. Retry the shortcut.')):undefined
           if(target?.ignore)return
           if(tabAction){
-            await requestCommand(win.id,'selectedTabAction',{...(target?.workspaceId?target:{tabId:tab?.id}),action:tabAction})
-            void api.runtime.sendMessage({workspaceCommandResult:true,windowId:win.id,error:''}).catch(()=>{})
+            const workspaceId=current(win.id)?.id
+            const result=await requestCommand(win.id,'selectedTabAction',{...(target?.workspaceId?target:{tabId:tab?.id}),action:tabAction})
+            void api.runtime.sendMessage({workspaceCommandResult:true,windowId:win.id,error:'',...(tabAction==='unload'?{unloadResult:result,workspaceId}:{})}).catch(()=>{})
             return
           }
           if(name==='workspace_close_workspace'){

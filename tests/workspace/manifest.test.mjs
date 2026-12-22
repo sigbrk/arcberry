@@ -45,6 +45,13 @@ test('range tab actions are assignable without overriding native keys',()=>{
   }
 })
 
+test('unload selection defaults to physical Control+U on macOS and is unassigned elsewhere',()=>{
+  const name='workspace_unload_selection',fork=JSON.parse(readFileSync(new URL('../../src/manifest.json',import.meta.url),'utf8'))
+  assert.equal(manifest.commands[name].description,'Unload selected tabs or current tab')
+  assert.deepEqual(manifest.commands[name].suggested_key,{mac:'MacCtrl+U'})
+  assert.deepEqual(fork.commands[name],manifest.commands[name])
+})
+
 test('native add-on preferences page is packaged with its script and styles',()=>{
   const options=manifest.options_ui
   assert.equal(options.page,'workspace/settings.html');assert.equal(options.open_in_tab,false)

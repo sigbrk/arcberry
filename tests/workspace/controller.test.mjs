@@ -2025,7 +2025,7 @@ async function beforeDeadline(promise,label){
 async function shortcutResult(f,name,tab){
   const result=deferred(),send=f.api.runtime.sendMessage
   f.api.runtime.sendMessage=async msg=>{if(msg.workspaceCommandResult){result.resolve(msg);return}return send(msg)}
-  try{f.api.commands.onCommand.emit(name,tab);const response=await beforeDeadline(result.promise,name);assert.equal(response.error,'')}
+  try{f.api.commands.onCommand.emit(name,tab);const response=await beforeDeadline(result.promise,name);assert.equal(response.error,'');return response}
   finally{f.api.runtime.sendMessage=send}
 }
 
@@ -3557,4 +3557,47 @@ for(const kind of ['pinned','ordinary','mixed'])test('multi-selected '+kind+' ta
   assert.deepEqual((await f.state(id)).root,before.root)
   await f.cmd(id,'redo');await f.settle()
   assert.deepEqual((await f.state(id)).root,after.root)
+})
+
+test('unload shortcut targets the current tab when the sidebar has no explicit selection',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0],cid=f.identity.cookieStoreId
+  await f.cmd(id,'saveTab',{tabId:a.id})
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://next.example/',active:false})
+  await f.settle();const before=await f.state(id)
+  const response=await shortcutResult(f,'workspace_unload_selection',await f.api.tabs.get(a.id))
+  await f.settle();const after=await f.state(id)
+  assert.equal(response.workspaceId,before.workspace.id)
+  assert.deepEqual(response.unloadResult,{unloaded:1,alreadyUnloaded:0,remaining:0,reasons:{}})
+  assert.ok(f.tabs.get(a.id).discarded&&f.tabs.get(b.id).active)
+  assert.equal(after.tabs.length,before.tabs.length);assert.deepEqual(after.root,before.root)
+  assert.equal(after.tabs.find(t=>t.id===a.id).bookmarkId,before.tabs.find(t=>t.id===a.id).bookmarkId)
+})
+test('unload shortcut honors explicit selections, protections, and bookmark-only ignore responses',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0],cid=f.identity.cookieStoreId
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://b.example/',active:false})
+  const c=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://protected.example/',active:false,autoDiscardable:false})
+  const d=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://outside.example/',active:false})
+  await f.settle()
+  const ws=(await f.state(id)).workspace
+  let target={workspaceId:ws.id,tabIds:[a.id,b.id,c.id]}
+  const send=f.api.runtime.sendMessage
+  f.api.runtime.sendMessage=async m=>m.workspaceTabActionShortcut?target:send(m)
+  const response=await shortcutResult(f,'workspace_unload_selection',await f.api.tabs.get(a.id))
+  await f.settle()
+  assert.deepEqual(response.unloadResult,{unloaded:2,alreadyUnloaded:0,remaining:1,reasons:{protected:1}})
+  assert.ok(f.tabs.get(a.id).discarded&&f.tabs.get(b.id).discarded)
+  assert.ok(!f.tabs.get(c.id).discarded&&f.tabs.get(d.id).active)
+  assert.equal(f.tabs.size,4)
+  target={ignore:true}
+  f.api.commands.onCommand.emit('workspace_unload_selection',await f.api.tabs.get(d.id));await f.settle()
+  assert.ok(f.tabs.get(d.id).active&&!f.tabs.get(d.id).discarded)
+})
+test('unloading the only active tab via shortcut creates a blank tab in the workspace container',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0]
+  const response=await shortcutResult(f,'workspace_unload_selection',await f.api.tabs.get(a.id))
+  await f.settle();const s=await f.state(id)
+  assert.equal(response.unloadResult.unloaded,1)
+  assert.ok(f.tabs.get(a.id).discarded)
+  const active=s.tabs.find(t=>t.active)
+  assert.notEqual(active.id,a.id);assert.equal(active.url,'about:newtab');assert.equal(active.cookieStoreId,f.identity.cookieStoreId)
 })

@@ -81,6 +81,12 @@
     "workspace_hard_reload_selection": {
       "description": "Hard reload selected tabs or current tab"
     },
+    "workspace_unload_selection": {
+      "suggested_key": {
+        "mac": "MacCtrl+U"
+      },
+      "description": "Unload selected tabs or current tab"
+    },
     "workspace_mute_selection": {
       "description": "Mute or unmute selected tabs or current tab"
     },

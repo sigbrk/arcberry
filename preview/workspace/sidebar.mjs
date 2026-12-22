@@ -396,12 +396,15 @@ function init() {
       ...(index>=0&&index<siblings.length-1?[['Move down',()=>run('moveBookmark',{bookmarkId:b.id,parentId:parent.id,index:index+1})]]:[])]
   }
   function offerTransfer(arg) { pendingTransfer = arg; render() }
+  function reportUnload(r){
+    report(`Unloaded ${r.unloaded??0} tabs · ${r.alreadyUnloaded??0} already unloaded · ${r.remaining??0} retained${Object.keys(r.reasons??{}).length?' ('+Object.entries(r.reasons).map(([reason,n])=>`${n} ${reason}`).join(', ')+')':''}.`)
+  }
   async function unloadSelectedTabs(args){
     error='';status=''
     try{
       const r=await msg('selectedTabAction',{workspaceId:state.workspace.id,tabIds:args.tabIds,action:'unload'})
       if(r?.error)throw Error(r.error)
-      report(`Unloaded ${r.unloaded??0} tabs · ${r.alreadyUnloaded??0} already unloaded · ${r.remaining??0} retained${Object.keys(r.reasons??{}).length?' ('+Object.entries(r.reasons).map(([reason,n])=>`${n} ${reason}`).join(', ')+')':''}.`)
+      reportUnload(r)
     }catch(err){error=String(err.message??err)}
     lastKey='';schedule(true)
   }
@@ -1189,6 +1192,7 @@ function init() {
     if(m.workspaceCommandResult){
       error=m.error??''
       if(m.closeResult&&!error)finishCloseSelection(m.closeResult,m.selectionKey,m.workspaceId)
+      if(m.unloadResult&&!error&&m.workspaceId===state?.workspace.id)reportUnload(m.unloadResult)
       if(m.pinResult&&!error&&m.workspaceId===state?.workspace.id){
         if(selectionKey()===m.selectionKey)clearSelection()
         report(`Pinned ${m.pinResult.saved} pages.${m.pinResult.skippedBlank?` ${m.pinResult.skippedBlank} blank tabs left open.`:''}`)
