@@ -66,6 +66,20 @@ export const isManagementPage = url => managementPages.has(String(url ?? '').spl
 export function matchesIdentity(tab, containerId, bookmarkUrl = tab.url) {
   return tab.cookieStoreId === containerId || (isManagementPage(tab.url) && isManagementPage(bookmarkUrl))
 }
+// Warning-only exemptions. These pages need not use the workspace's cookie
+// store, but that does not make them eligible for cross-container bindings
+// or safe to recreate. Web-backed about: pages remain subject to warnings.
+const webBackedAboutPages = new Set(['about:reader', 'about:neterror', 'about:certerror',
+  'about:blocked', 'about:httpsonlyerror', 'about:tabcrashed', 'about:framecrashed', 'about:srcdoc'])
+const identityWarningExempt = url => {
+  const address = String(url ?? '')
+  return /^(file|chrome|resource|moz-extension):/i.test(address) ||
+    (/^about:/i.test(address) && !webBackedAboutPages.has(address.split(/[?#]/, 1)[0].toLowerCase()))
+}
+export function hasIdentityMismatchWarning(tab, containerId) {
+  if (tab.cookieStoreId === containerId) return false
+  return !identityWarningExempt(tab.url) || (!!tab.pendingUrl && !identityWarningExempt(tab.pendingUrl))
+}
 export function validBinding(workspace, tab, binding, nodes) {
   const url = nodes.get(binding?.bookmarkId)?.url
   return binding?.workspaceId === workspace.id && typeof url === 'string' &&

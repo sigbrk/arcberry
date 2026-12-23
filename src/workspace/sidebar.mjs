@@ -1,4 +1,4 @@
-import { DEFAULT_CONTAINER, projectSidebarRows, collapsedTabDescendantCount, isBlank, domainOf, isManagementPage, matchesIdentity, flattenBookmarks, faviconOrigin, normalizeAppearance, folderColors, displayFolderColor, tabDescendants, liveTabBranch, branchShortcutApplies, flattenTabBranch, captureDragSelection, resolveDragSelection, bookmarkSaveMode, bookmarkSaveIntent } from './core.mjs'
+import { DEFAULT_CONTAINER, projectSidebarRows, collapsedTabDescendantCount, isBlank, domainOf, hasIdentityMismatchWarning, flattenBookmarks, faviconOrigin, normalizeAppearance, folderColors, displayFolderColor, tabDescendants, liveTabBranch, branchShortcutApplies, flattenTabBranch, captureDragSelection, resolveDragSelection, bookmarkSaveMode, bookmarkSaveIntent } from './core.mjs'
 const shell = document.getElementById('workspace-shell')
 const classic = document.getElementById('root_container')
 const win = await browser.windows.getCurrent()
@@ -98,7 +98,7 @@ function init() {
   // Locate only a currently mismatched tab. Activating it must never imply
   // consent to replace it or change the workspace's container.
   async function goToMismatch(tabId) {
-    if(!state.tabs.some(t=>t.id===tabId&&!matchesIdentity(t,state.workspace.containerId)))return
+    if(!state.tabs.some(t=>t.id===tabId&&hasIdentityMismatchWarning(t,state.workspace.containerId)))return
     const request=mismatchReveal={workspaceId:state.workspace.id,tabId,ready:false}
     const ok=await run('activate',{tabId})
     if(mismatchReveal!==request)return
@@ -683,7 +683,7 @@ function init() {
     const footer = h('footer','ws-footer')
     const identity = btn(identityName(ws.containerId), 'Change workspace identity', e=>{
       const items = identityChoices.map(i=>[`${i.cookieStoreId===ws.containerId?'✓ ':''}${i.name}`,()=>{
-        if(i.cookieStoreId!==ws.containerId || tabs.some(t=>t.cookieStoreId!==i.cookieStoreId&&!isManagementPage(t.url))) {pendingIdentity={containerId:i.cookieStoreId,nameLabel:i.name};render()}
+        if(i.cookieStoreId!==ws.containerId || tabs.some(t=>hasIdentityMismatchWarning(t,i.cookieStoreId))) {pendingIdentity={containerId:i.cookieStoreId,nameLabel:i.name};render()}
       }])
       items.push(['Create identity…',()=>{pendingIdentity={create:true};render()}])
       contextMenu(e,items)
@@ -732,7 +732,7 @@ function init() {
     footer.append(btn('', 'Selected items',e=>contextMenu(e,[...selectionMenu(),['Clear selection',clearSelection]]),'ws-selection-count'))
     if(state.navigationSafeMode)footer.append(btn('Paused','Automatic tab actions paused — open Arcbery settings',openSettings,'ws-recovery'))
     if(state.transactions?.length)footer.append(btn('Recovery',`${state.transactions.length} interrupted operation(s) — review recovery checkpoints`,openSettings,'ws-recovery'))
-    const mismatchedTabs=tabs.filter(t=>!matchesIdentity(t,ws.containerId))
+    const mismatchedTabs=tabs.filter(t=>hasIdentityMismatchWarning(t,ws.containerId))
     if(mismatchedTabs.length){
       const warning=btn(`⚠ ${mismatchedTabs.length}`, 'Go to next mismatched tab (right-click for list or repair)',()=>{
         const currentIndex=mismatchedTabs.findIndex(t=>t.active)
@@ -813,10 +813,9 @@ function init() {
       actions.append(btn('Cancel','Cancel deletion',()=>{deleteTarget=null;render()}),btn('Delete permanently','Confirm permanent workspace deletion',async()=>{const target=deleteTarget;deleteTarget=null;render();await run('deleteWorkspace',{workspaceId:target,confirmed:true})},'ws-danger'))
       panel.append(actions);panels.push(panel)
     }
-    // Only mismatched rows get an indicator. Do not imply that the container
-    // default is the actual identity of a preserved native management page.
+    // Keep row warnings consistent with the mismatch counter and repair list.
     const markIdentity = (row, tab) => {
-      if (!tab || tab.cookieStoreId === ws.containerId) return
+      if (!tab || !hasIdentityMismatchWarning(tab, ws.containerId)) return
       const mark = h('span', 'ws-identity-mismatch', '!')
       mark.title = `Actual identity: ${identityName(tab.cookieStoreId)}. This tab does not use the workspace identity.`
       mark.setAttribute('aria-label', mark.title); row.append(mark)

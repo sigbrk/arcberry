@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createWorkspaceController } from '../../src/workspace/controller.mjs'
-import { TAB_KEY, WINDOW_KEY, STORAGE_KEY, matchingTab, projectTabs, projectSidebarRows, collapsedTabDescendantCount, liveTabBranch, branchShortcutApplies, captureDragSelection, resolveDragSelection, bookmarkSaveMode, bookmarkSaveIntent, TREE_KEY, siblingCloseTargets, adjacentCloseTargets, recentCloseTarget } from '../../src/workspace/core.mjs'
+import { TAB_KEY, WINDOW_KEY, STORAGE_KEY, matchingTab, matchesIdentity, hasIdentityMismatchWarning, projectTabs, projectSidebarRows, collapsedTabDescendantCount, liveTabBranch, branchShortcutApplies, captureDragSelection, resolveDragSelection, bookmarkSaveMode, bookmarkSaveIntent, TREE_KEY, siblingCloseTargets, adjacentCloseTargets, recentCloseTarget } from '../../src/workspace/core.mjs'
 
 import { mockBrowser, clone } from './mock-browser.mjs'
 
@@ -2511,10 +2511,53 @@ test('automatic identity correction does not touch private windows, privileged p
   const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId
   const p=f.addWindow({incognito:true,url:'https://private.example/'});await f.settle();assert.equal((await f.state(p.id)).unmanaged,true)
   const management=await f.api.tabs.create({windowId:id,cookieStoreId:'firefox-default',url:'about:config',active:false});const local=await f.api.tabs.create({windowId:id,cookieStoreId:'firefox-default',url:'file:///tmp/local.html',active:false});await f.settle()
-  assert.ok(f.tabs.has(management.id)&&f.tabs.has(local.id));assert.equal((await f.state(id)).identityMismatchCount,1)
-  await f.api.tabs.update(local.id,{url:'https://later.example/'});await f.settle();assert.ok(f.tabs.has(local.id))
+  assert.ok(f.tabs.has(management.id)&&f.tabs.has(local.id));assert.equal((await f.state(id)).identityMismatchCount,0)
+  await f.api.tabs.update(local.id,{url:'https://later.example/'});await f.settle();assert.ok(f.tabs.has(local.id));assert.equal((await f.state(id)).identityMismatchCount,1)
 })
 
+test('native pages and local files are exempt only from identity warnings',()=>{
+  const tab={cookieStoreId:'firefox-default'}
+  const exempt=['about:debugging#/runtime/this-firefox','about:config','about:blank','about:newtab','about:home','about:downloads','ABOUT:preferences#privacy','file:///tmp/document.html','FILE:///tmp/document.pdf','chrome://browser/content/browser.xhtml','resource://gre/modules/test.mjs','moz-extension://extension/page.html']
+  const warned=['https://example.org/','http://example.org/','about:reader?url=https://example.org/','about:neterror?e=connectionFailure','about:certerror','about:blocked','about:httpsonlyerror','about:tabcrashed','about:srcdoc','view-source:https://example.org','blob:https://example.org/id','data:text/html,test','',undefined]
+  for(const url of exempt) {
+    assert.equal(hasIdentityMismatchWarning({...tab,url},'work'),false,url)
+    assert.equal(hasIdentityMismatchWarning({...tab,url,pendingUrl:'https://example.org/'},'work'),true,url)
+  }
+  for(const url of warned) {
+    assert.equal(hasIdentityMismatchWarning({...tab,url},'work'),true,url)
+    assert.equal(hasIdentityMismatchWarning({...tab,url},tab.cookieStoreId),false,url)
+  }
+  assert.equal(hasIdentityMismatchWarning({...tab,url:'file:///tmp/a',pendingUrl:'about:config'},'work'),false)
+  assert.equal(matchesIdentity({...tab,url:'file:///tmp/a'},'work'),false)
+  assert.equal(matchesIdentity({...tab,url:'moz-extension://extension/page.html'},'work'),false)
+  assert.equal(matchesIdentity({...tab,url:'about:config'},'work'),true)
+})
+test('repairing mismatches leaves exempt tabs and their actual containers intact',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId
+  await f.cmd(id,'navigationSafeMode',{enabled:true})
+  const local=[]
+  for(const url of ['file:///tmp/local.html','about:downloads','about:config','moz-extension://extension/page.html']) {
+    local.push(await f.api.tabs.create({windowId:id,cookieStoreId:'firefox-default',url,active:false}))
+  }
+  const wrong=await f.api.tabs.create({windowId:id,cookieStoreId:'firefox-default',url:'https://wrong.example/',active:true});await f.settle()
+  assert.equal((await f.state(id)).identityMismatchCount,1)
+  await f.cmd(id,'changeIdentity',{containerId:cid});await f.settle()
+  const s=await f.state(id)
+  assert.equal(s.identityMismatchCount,0)
+  for(const t of local) {
+    const after=s.tabs.find(u=>u.id===t.id)
+    assert.equal(after.cookieStoreId,t.cookieStoreId);assert.equal(after.url,t.url)
+  }
+  assert.ok(!f.tabs.has(wrong.id));assert.equal(s.tabs.find(t=>t.url===wrong.url).cookieStoreId,cid)
+})
+test('pending web navigation warns on exempt pages and prevents premature identity repair',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId
+  await f.cmd(id,'navigationSafeMode',{enabled:true})
+  const t=await f.api.tabs.create({windowId:id,cookieStoreId:'firefox-default',url:'about:blank',pendingUrl:'https://pending.example/',status:'loading',active:true});await f.settle()
+  assert.equal((await f.state(id)).identityMismatchCount,1)
+  await assert.rejects(f.cmd(id,'changeIdentity',{containerId:cid}),/Wait for pending navigation/)
+  assert.ok(f.tabs.has(t.id))
+})
 test('corrected native root tabs retain newest-first insertion without shifting pinned tabs',async()=>{
   const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId
   const pinned=await f.api.tabs.create({windowId:id,cookieStoreId:cid,index:0,pinned:true,url:'https://pinned.example/'});await f.settle()

@@ -898,10 +898,6 @@ with sync_playwright() as p:
     # keystrokes dispatched inside the extension document are cancelled.
     assert page.evaluate('''()=>{const el=document.querySelector('#workspace-content');const wheel=opts=>!el.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,deltaY:10,...opts}));const key=opts=>!el.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,...opts}));return wheel({ctrlKey:true})&&wheel({metaKey:true})&&!wheel({})&&key({metaKey:true,key:'+'})&&key({ctrlKey:true,key:'-'})&&!key({metaKey:true,key:'d'})}''')
     print('PASS: sidebar zoom events cancelled without disabling normal scroll or bookmark shortcut')
-    page.evaluate("()=>{harness.state.tabs.find(t=>t.id===2).cookieStoreId='firefox-container-1';harness.emit()}")
-    page.wait_for_function("document.querySelector('[data-tab-id=\"2\"] .ws-identity-mismatch')!==null")
-    assert 'Work' in page.locator('[data-tab-id="2"] .ws-identity-mismatch').get_attribute('title')
-    print('PASS: preserved management page displays its actual identity')
     page.locator('.ws-identity').click(button='right');page.get_by_role('menuitem',name='Move workspace into folder…').click()
     merge_panel=page.locator('.ws-confirm-delete').filter(has=page.get_by_label('Merge destination workspace'))
     assert_contextual_accent(merge_panel)
@@ -1245,6 +1241,39 @@ with sync_playwright() as p:
 
     def saved(id, title=None):
         return {'id':id,'title':title or id,'url':'https://example.com/'+id}
+
+    # Browser-native pages and files should never clutter the mismatch UI.
+    # The same tab becomes eligible for warnings as soon as it navigates to a site.
+    data=json.loads(json.dumps(fixture))
+    data['workspace']['bookmarksVisible']=False
+    data['root']['children']=[]
+    data['tabs']=[tab(1,'Current','https://example.org/',active=True),
+                  tab(2,'Native','about:config'),
+                  tab(3,'Local','file:///tmp/test.pdf'),
+                  tab(4,'Web','https://other.example/'),
+                  tab(5,'Reader','about:reader?url=https://other.example/'),
+                  tab(6,'Extension','moz-extension://extension/page.html')]
+    for t in data['tabs'][1:]:
+        t['cookieStoreId']='firefox-container-1'
+    p=disclosure_page(data)
+    counter=p.locator('button.ws-identity-mismatch')
+    assert counter.inner_text()=='⚠ 2'
+    for tid in (2,3,6):
+        assert p.locator(f'[data-tab-id="{tid}"] .ws-identity-mismatch').count()==0
+    for tid in (4,5):
+        assert 'Work' in p.locator(f'[data-tab-id="{tid}"] .ws-identity-mismatch').get_attribute('title')
+    counter.click(button='right')
+    labels=p.get_by_role('menuitem').all_text_contents()
+    assert labels==['Web · Work','Reader · Work','Repair container mismatches…'],labels
+    p.keyboard.press('Escape')
+    p.evaluate("()=>{harness.state.tabs.find(t=>t.id===3).pendingUrl='https://pending.example/';harness.emit()}")
+    p.wait_for_function("document.querySelector('button.ws-identity-mismatch')?.textContent==='⚠ 3'")
+    assert p.locator('[data-tab-id="3"] .ws-identity-mismatch').count()==1
+    p.evaluate("()=>{delete harness.state.tabs.find(t=>t.id===3).pendingUrl;harness.emit()}")
+    p.wait_for_function("document.querySelector('button.ws-identity-mismatch')?.textContent==='⚠ 2'")
+    assert p.locator('[data-tab-id="3"] .ws-identity-mismatch').count()==0
+    p.close()
+    print('PASS: native pages and local files excluded from mismatch indicators and repair menu')
 
     # Select a folded live branch without expanding it, then route all of
     # its hidden descendants through the existing selection-aware actions.

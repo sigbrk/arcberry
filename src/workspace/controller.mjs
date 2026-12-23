@@ -1,7 +1,7 @@
 import { backupPaths, dayNumber, weekNumber, writeBackup } from './auto-backup.mjs'
 import { BACKUP_FORMAT, portableTree, sealBackup, verifyBackup, verifyImportedTree } from './backup.mjs'
 import { DEFAULT_CONTAINER, WINDOW_KEY, TAB_KEY, TREE_KEY, STORAGE_KEY, isBlank, isManagedWindow,
-  flattenBookmarks, validBinding, collapsedClosures, matchingTab, canAutoReopen, untitledWorkspaceNumber, domainOf, markdownLinks, inSplitView, isManagementPage, matchesIdentity, faviconOrigin, normalizeAppearance, parseLinkImport, tabDescendants, flattenTabBranch, bookmarkSaveMode, bookmarkSaveIntent, bookmarkAttachmentPath, bookmarkTarget, bookmarkUrlKind, titleLooksLikeAddress, canSaveBookmarkUrl, projectTabs, projectSidebarRows, siblingCloseTargets, adjacentCloseTargets, recentCloseTarget } from './core.mjs'
+  flattenBookmarks, validBinding, collapsedClosures, matchingTab, canAutoReopen, untitledWorkspaceNumber, domainOf, markdownLinks, inSplitView, isManagementPage, matchesIdentity, hasIdentityMismatchWarning, faviconOrigin, normalizeAppearance, parseLinkImport, tabDescendants, flattenTabBranch, bookmarkSaveMode, bookmarkSaveIntent, bookmarkAttachmentPath, bookmarkTarget, bookmarkUrlKind, titleLooksLikeAddress, canSaveBookmarkUrl, projectTabs, projectSidebarRows, siblingCloseTargets, adjacentCloseTargets, recentCloseTarget } from './core.mjs'
 
 // One writer protects workspace mutations. Interactive commands take precedence
 // over view refreshes and maintenance; slow observation reads run outside it.
@@ -2094,7 +2094,12 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     // Native browser-management pages cannot be recreated by WebExtensions.
     // Leave them in their actual cookie store, even if it differs from the
     // workspace default. Never extend this exception to ordinary web pages.
-    const recreate = old.filter(t => t.cookieStoreId !== cid && !isManagementPage(t.url))
+    // Same-container repair is limited to warned-about tabs, whereas an
+    // explicit identity change retains the stricter reopening safeguards.
+    const repair = cid === ws.containerId
+    if (repair && old.some(t => hasIdentityMismatchWarning(t, cid) && t.pendingUrl && t.pendingUrl !== t.url && !isBlank(t.pendingUrl)))
+      throw Error('Wait for pending navigation to finish before repairing container mismatches.')
+    const recreate = old.filter(t => t.cookieStoreId !== cid && !isManagementPage(t.url) && (!repair || hasIdentityMismatchWarning(t, cid)))
     if (recreate.some(inSplitView)) throw Error('Separate the split view in Firefox before changing identity.')
     recreate.forEach(t => reopenOptions(t, id, cid))
     if (!recreate.length) { ws.containerId = cid; await save(); notifyRegistry(); return }
@@ -2941,7 +2946,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const {snapshot,...workspace}=ws
     sidebarRows(id,ws,tabs,root)
     const iconRevision=`${ws.containerId}:${faviconRevision}`
-    return { workspace, bookmarkPageTitles:bookmarkPageTitles(nodes,tabs), peekFolders:[...windowPeeks(id,ws)], ...(knownTreeRevision===revision?{}:{root}), treeRevision:revision, tabs, identities, identityMismatchCount:tabs.filter(t=>!matchesIdentity(t,ws.containerId)).length, loadedBudget:loadedBudget(), automaticUnloadingPaused:!!registry.automaticUnloadingPaused, navigationSafeMode:safeMode(), navigationRecording:navigationTrace?.windowId===id, autoBackup:{enabled:true,...registry.autoBackup}, appearance:normalizeAppearance(registry.appearance), closeTabPolicy:closeTabPolicy(), folderColors:Object.fromEntries(Object.entries(registry.folderColors??{}).filter(([id])=>nodes.has(id))), transactions:transactions.filter(t=>t.phase!=='committed').map(({id,kind,startedAt,phase,error,input,createdRoots,completedWorkspaces})=>({id,kind,startedAt,phase,error,hasInput:!!input,createdRoots,completedWorkspaces})), faviconRevision:iconRevision, ...(knownTreeRevision===revision&&knownFaviconRevision===iconRevision?{}:{favicons:bookmarkIcons(ws,nodes)}), undoAvailable: !!lastUndo(ws), redoAvailable: !!lastRedo(ws), domainRoutes: registry.domainRoutes ?? [],
+    return { workspace, bookmarkPageTitles:bookmarkPageTitles(nodes,tabs), peekFolders:[...windowPeeks(id,ws)], ...(knownTreeRevision===revision?{}:{root}), treeRevision:revision, tabs, identities, identityMismatchCount:tabs.filter(t=>hasIdentityMismatchWarning(t,ws.containerId)).length, loadedBudget:loadedBudget(), automaticUnloadingPaused:!!registry.automaticUnloadingPaused, navigationSafeMode:safeMode(), navigationRecording:navigationTrace?.windowId===id, autoBackup:{enabled:true,...registry.autoBackup}, appearance:normalizeAppearance(registry.appearance), closeTabPolicy:closeTabPolicy(), folderColors:Object.fromEntries(Object.entries(registry.folderColors??{}).filter(([id])=>nodes.has(id))), transactions:transactions.filter(t=>t.phase!=='committed').map(({id,kind,startedAt,phase,error,input,createdRoots,completedWorkspaces})=>({id,kind,startedAt,phase,error,hasInput:!!input,createdRoots,completedWorkspaces})), faviconRevision:iconRevision, ...(knownTreeRevision===revision&&knownFaviconRevision===iconRevision?{}:{favicons:bookmarkIcons(ws,nodes)}), undoAvailable: !!lastUndo(ws), redoAvailable: !!lastRedo(ws), domainRoutes: registry.domainRoutes ?? [],
       workspaces: Object.values(registry.workspaces).filter(w => w.id !== ws.id).map(w => ({
         id: w.id, name: w.name, status: [...windows.values()].includes(w.id) ? 'open' : (w.status === 'archived' ? 'archived' : 'closed'), containerId: w.containerId, updated: w.updated })) }
   }
