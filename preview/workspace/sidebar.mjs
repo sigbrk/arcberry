@@ -1,4 +1,4 @@
-import { DEFAULT_CONTAINER, projectSidebarRows, collapsedTabDescendantCount, isBlank, domainOf, hasIdentityMismatchWarning, flattenBookmarks, faviconOrigin, normalizeAppearance, folderColors, displayFolderColor, tabDescendants, liveTabBranch, branchShortcutApplies, flattenTabBranch, captureDragSelection, resolveDragSelection, bookmarkSaveMode, bookmarkSaveIntent } from './core.mjs'
+import { DEFAULT_CONTAINER, projectSidebarRows, collapsedTabDescendantCount, isBlank, domainOf, hasIdentityMismatchWarning, flattenBookmarks, faviconOrigin, normalizeAppearance, folderColors, displayFolderColor, tabDescendants, liveTabBranch, branchShortcutApplies, flattenTabBranch, captureDragSelection, resolveDragSelection, bookmarkSaveMode, bookmarkSaveIntent, selectionRowKeyResolver, sidebarSelectionRange, bookmarkToggleSelection, bookmarkSelectionClaimApplies } from './core.mjs'
 const shell = document.getElementById('workspace-shell')
 const classic = document.getElementById('root_container')
 const win = await browser.windows.getCurrent()
@@ -12,7 +12,7 @@ function init() {
   const otherPanelSelector='.ws-confirm-delete,.ws-launcher,.ws-rename-form'
   const contextualPanelSelector=otherPanelSelector+',.ws-name-form'
   let selected = new Set(), anchor = null, visibleOrder = [], followActiveAnchor = false, branchSelection=false
-  let branchShortcutRoot=null
+  let branchShortcutRoot=null, bookmarkSelectionOwner=null, renderedBookmarks=new Map()
   let previousActive=null, previousWorkspace=null, previousShelf=null, previousPanelKey='', lastTitle=null
   let activationIntent=0, activeSignalRevision=0, lastActiveSignal=null, heldPointer=null, pointerReleaseTimer
   let disclosureAnchor=null, folderEditAnchor=null, mismatchReveal=null
@@ -57,6 +57,7 @@ function init() {
   function paintActive(tabId,workspaceId){
     if(!state||state.workspace.id!==workspaceId)return
     if(branchShortcutRoot!==tabId)branchShortcutRoot=null
+    if(bookmarkSelectionOwner!==tabId)bookmarkSelectionOwner=null
     lastActiveSignal={tabId,workspaceId};activeSignalRevision++
     if(state.tabs.some(t=>t.id===tabId))for(const t of state.tabs)t.active=t.id===tabId
     for(const row of shell.querySelectorAll('[data-tab-id]')){
@@ -137,8 +138,7 @@ function init() {
       // A live bookmark may become an unopened bookmark (or vice versa)
       // during asynchronous tab events. Preserve its logical selection.
       if(state?.workspace.id===next.workspace.id){
-        const nextTabs=new Map(next.tabs.map(t=>[t.id,t])),attached=new Map(next.tabs.filter(t=>t.bookmarkId).map(t=>[t.bookmarkId,t.id])),oldTabs=new Map(state.tabs.map(t=>[t.id,t]))
-        const resolve=k=>{if(!k)return k;if(k.startsWith('b:')){const bid=k.slice(2);return attached.has(bid)?tabKey(attached.get(bid)):k}const tid=Number(k.slice(2));if(nextTabs.has(tid))return k;const bid=oldTabs.get(tid)?.bookmarkId;return bid?attached.has(bid)?tabKey(attached.get(bid)):bookmarkKey(bid):k}
+        const resolve=selectionRowKeyResolver(next.tabs,new Map(state.tabs.filter(t=>t.bookmarkId).map(t=>[tabKey(t.id),t.bookmarkId])))
         selected=new Set([...selected].map(resolve));anchor=resolve(anchor)
       }
       state = next
@@ -170,7 +170,7 @@ function init() {
     let back = document.getElementById('workspace-return')
     if (!back) { back = btn('Workspace view', 'Return to workspace sidebar', switchClassic); back.id = 'workspace-return'; document.body.append(back) }
     back.hidden = !classicMode
-    if(classicMode){branchShortcutRoot=null;publishNavigationOrder(false)}
+    if(classicMode){branchShortcutRoot=null;bookmarkSelectionOwner=null;publishNavigationOrder(false)}
     else {publishNavigationOrder();schedule()}
   }
   function field(label, value, onSubmit, placeholder = '') {
@@ -227,8 +227,9 @@ function init() {
   const selectionArgs = () => ({tabIds:[...selected].filter(k=>k.startsWith('t:')).map(k=>Number(k.slice(2))),
     bookmarkIds:[...selected].filter(k=>k.startsWith('b:')).map(k=>k.slice(2))})
   function updateSelection() {
+    const resolve=selectionRowKeyResolver(state?.tabs??[],renderedBookmarks)
     for (const row of shell.querySelectorAll('[data-selection-key]')) {
-      const value = selected.has(row.dataset.selectionKey)
+      const value = selected.has(resolve(row.dataset.selectionKey))
       row.classList.toggle('ws-selected', value)
       row.setAttribute('aria-selected', String(value))
     }
@@ -236,20 +237,19 @@ function init() {
     if (count) {count.hidden=selected.size<2;count.textContent=`${selected.size} selected`;count.title=`${selected.size} selected · Click for actions; Escape clears`}
   }
   function selectItem(e, key, activate) {
-    branchShortcutRoot=null
+    branchShortcutRoot=null;bookmarkSelectionOwner=null
+    const resolve=selectionRowKeyResolver(state.tabs,renderedBookmarks)
+    key=resolve(key)
     if (e.shiftKey) {
-      // A live tab can extend from the current tab even when the sidebar
-      // was reopened or the previous selection was cleared. A saved folder
-      // or unopened bookmark can still establish its own first anchor.
-      const current = shell.querySelector('[data-tab-id].ws-active')?.dataset.selectionKey ??
-        (state?.tabs.find(t=>t.active) ? tabKey(state.tabs.find(t=>t.active).id) : null)
-      const start = anchor !== null && visibleOrder.includes(anchor) ? anchor :
-        key.startsWith('t:') && visibleOrder.includes(current) ? current : key
+      // Both live and unopened page rows extend from the current visible
+      // active tab when no explicit anchor exists. A folder can start its
+      // own selection. Resolve through load/unload events mid-gesture.
+      const order=[...new Set(visibleOrder.map(resolve))]
+      const range=sidebarSelectionRange(state.tabs,state.root,order,anchor,key)
       followActiveAnchor = false
-      const a = visibleOrder.indexOf(start), b = visibleOrder.indexOf(key)
       if (!e.metaKey && !e.ctrlKey) { selected.clear();branchSelection=false }
-      if (a >= 0 && b >= 0) for (const item of visibleOrder.slice(Math.min(a,b),Math.max(a,b)+1)) selected.add(item)
-      anchor = start
+      for (const item of range.keys) selected.add(item)
+      anchor = range.anchor
     } else if (e.metaKey || e.ctrlKey) {
       followActiveAnchor = false
       if (selected.has(key)) selected.delete(key); else selected.add(key)
@@ -261,13 +261,21 @@ function init() {
     // macOS mouse clicks need not focus buttons, and modifier selection
     // does not activate a native tab. Give the range an explicit keyboard
     // focus owner so the close command can find the focused sidebar.
-    if (e.shiftKey || e.metaKey || e.ctrlKey || e.target.closest?.('.ws-folder-row')) shell.querySelector('.ws-content')?.focus({preventScroll:true})
+    if (e.shiftKey || e.metaKey || e.ctrlKey) {
+      // Firefox on macOS can retain native page focus even though the
+      // selection gesture reached the sidebar. Bind the explicit Cmd+D
+      // selection to this active tab until blur/activation/selection change.
+      if(!document.hasFocus())window.focus()
+      shell.querySelector('.ws-content')?.focus({preventScroll:true})
+      if(selected.size)bookmarkSelectionOwner=state.tabs.find(t=>t.active)?.id??null
+    }else if(e.target.closest?.('.ws-folder-row'))shell.querySelector('.ws-content')?.focus({preventScroll:true})
   }
   function selectTab(e, tab, activate) { selectItem(e,tabKey(tab.id),activate) }
   function selectForContext(key) {
+    bookmarkSelectionOwner=null
     if (!selected.has(key)) { selected = new Set([key]); anchor = key; followActiveAnchor=false;branchSelection=false;branchShortcutRoot=null; updateSelection() }
   }
-  function clearSelection() { selected.clear(); anchor=null; followActiveAnchor=false;branchSelection=false;branchShortcutRoot=null; updateSelection() }
+  function clearSelection() { selected.clear(); anchor=null; followActiveAnchor=false;branchSelection=false;branchShortcutRoot=null;bookmarkSelectionOwner=null; updateSelection() }
   function selectTabBranch(request){
     if(!state||classicMode||shell.hidden||request.workspaceId!==state.workspace.id||editing||drag)return
     const focused=document.hasFocus()
@@ -278,7 +286,7 @@ function init() {
     const tabId=key?Number(key.slice(2)):request.tabId??state.tabs.find(t=>t.active)?.id
     const plan=liveTabBranch(state.tabs.filter(t=>t.url!==setupUrl),tabId,state.workspace.bookmarksVisible)
     if(!plan)return
-    closeMenu()
+    closeMenu();bookmarkSelectionOwner=null
     selected=new Set(plan.branch.map(t=>tabKey(t.id)));anchor=tabKey(tabId);followActiveAnchor=false;branchSelection=true
     // window.focus() only focuses the extension's DOM in some Firefox
     // configurations. Keep the explicit global selection tied to the
@@ -554,7 +562,7 @@ function init() {
   }
   function startDrag(e, preferBookmark=false) {
     if (!e.dataTransfer) return
-    branchShortcutRoot=null
+    branchShortcutRoot=null;bookmarkSelectionOwner=null
     const row=e.currentTarget
     // Native dragstart runs after pointerdown; do not collapse a selected
     // range just because the pressed row was re-identified or activated.
@@ -635,7 +643,7 @@ function init() {
     if (!state) return
     const { workspace: ws, root, tabs, identities, workspaces } = state
     const visibleTabs = tabs.filter(t => t.url !== setupUrl)
-    if(previousWorkspace!==ws.id){lastTitle=null;peekFolders.clear();previousActive=null;previousShelf=null;selected.clear();anchor=null;followActiveAnchor=false;branchSelection=false;branchShortcutRoot=null;if(namePrompt&&namePrompt.workspaceId!==ws.id){namePrompt=null;editing=false}previousWorkspace=ws.id}
+    if(previousWorkspace!==ws.id){lastTitle=null;peekFolders.clear();previousActive=null;previousShelf=null;selected.clear();anchor=null;followActiveAnchor=false;branchSelection=false;branchShortcutRoot=null;bookmarkSelectionOwner=null;if(namePrompt&&namePrompt.workspaceId!==ws.id){namePrompt=null;editing=false}previousWorkspace=ws.id}
     // Background owns the peek history so global commands also work when the
     // sidebar is closed. The local fallback supports older/mock state replies.
     if(Array.isArray(state.peekFolders)){peekFolders.clear();for(const entry of state.peekFolders)peekFolders.set(...entry)}
@@ -647,9 +655,10 @@ function init() {
     const validIds = new Set([...visibleTabs.map(t=>tabKey(t.id)), ...[...flattenBookmarks(root).keys()].map(bookmarkKey)])
     selected = new Set([...selected].filter(id=>validIds.has(id)))
     if(branchShortcutRoot!==active?.id)branchShortcutRoot=null
-    visibleOrder = []
+    if(bookmarkSelectionOwner!==active?.id||!selected.size)bookmarkSelectionOwner=null
+    visibleOrder = [];renderedBookmarks=new Map()
     const identityName = id => identities.find(i => i.cookieStoreId === id)?.name ?? (id === DEFAULT_CONTAINER ? 'Default identity' : 'Missing identity')
-    const hadSidebarFocus=document.hasFocus()&&shell.contains(document.activeElement)
+    const hadSidebarFocus=(document.hasFocus()||bookmarkSelectionOwner!==null&&document.activeElement===shell.querySelector('.ws-content'))&&shell.contains(document.activeElement)
     const focusedTitle=hadSidebarFocus&&document.activeElement===lastTitle?.main?lastTitle.main:null
     const previousPanelFocus=hadSidebarFocus?document.activeElement?.closest(contextualPanelSelector):null
     const previousPanelControl=previousPanelFocus?document.activeElement:null
@@ -1031,7 +1040,11 @@ function init() {
       }
       return row
     }
-    const makeProjectedRow=r=>({key:r.tabId!=null?tabKey(r.tabId):bookmarkKey(r.bookmark.id),make:()=>r.kind==='bookmark'?makeBookmarkRow(r.bookmark,r.path,r.leafOnly,r.peek):makeTabRow(r.tab,r.path,r.children,r.peek,r.inBookmarks)})
+    const makeProjectedRow=r=>{
+      const key=r.tabId!=null?tabKey(r.tabId):bookmarkKey(r.bookmark.id),bid=r.bookmark?.id??r.tab?.bookmarkId
+      if(bid)renderedBookmarks.set(key,bid)
+      return {key,make:()=>r.kind==='bookmark'?makeBookmarkRow(r.bookmark,r.path,r.leafOnly,r.peek):makeTabRow(r.tab,r.path,r.children,r.peek,r.inBookmarks)}
+    }
     // Use one scroll surface, but mount only visible rows in large sections.
     // Keep logical selection order independent of which rows are in the DOM.
     // Never detach the focused/editing row or the drag source mid-gesture.
@@ -1167,6 +1180,7 @@ function init() {
   }
   shell.addEventListener('pointerdown',e=>{
     if(!e.isPrimary||e.button!==0)return
+    bookmarkSelectionOwner=null
     clearTimeout(pointerReleaseTimer);heldPointer=e.pointerId
     const row=e.target.closest?.('[data-selection-key]')
     dragGesture=row?.draggable&&state?{row,workspaceId:state.workspace.id,snapshot:dragSnapshot(row)}:null
@@ -1174,7 +1188,7 @@ function init() {
   document.addEventListener('pointerup',e=>releasePointer(e.pointerId),true)
   document.addEventListener('pointercancel',e=>releasePointer(e.pointerId),true)
   shell.addEventListener('dragend',e=>{releasePointer();clearDrag(e)})
-  window.addEventListener('blur',()=>{releasePointer();clearDropIndicator()})
+  window.addEventListener('blur',()=>{bookmarkSelectionOwner=null;releasePointer();clearDropIndicator()})
   document.addEventListener('pointerdown', e=>{if(menu&&!menu.contains(e.target))closeMenu()})
   document.addEventListener('keydown', e=>{if(e.key==='Escape'&&menu){e.preventDefault();closeMenu();return}})
   shell.addEventListener('keydown',e=>{if(e.key==='Escape'&&!editing){if(launcher){e.preventDefault();launcher=false;deleteTarget=null;pendingMerge=null;render()}else clearSelection()}e.stopPropagation()})
@@ -1216,27 +1230,24 @@ function init() {
       return Promise.resolve(closeSelectionArgs())
     }
     if(m.workspaceBookmarkShortcut){
-      if(!selectionShortcutAvailable(m))return
-      if(editing||document.activeElement?.closest('input,textarea,select,[contenteditable=true]'))return Promise.resolve({ignore:true})
+      const ownsSelection=state&&previousWorkspace===state.workspace.id&&!classicMode&&!shell.hidden&&document.activeElement===shell.querySelector('.ws-content')&&
+        bookmarkSelectionClaimApplies(bookmarkSelectionOwner,m.activeTabId,state.tabs)
+      if(!selectionShortcutAvailable(m)&&!ownsSelection)return
+      if(editing||drag||document.activeElement?.closest('input,textarea,select,[contenteditable=true]'))return Promise.resolve({ignore:true})
       if(!selected.size||selected.size===1&&followActiveAnchor&&[...selected][0].startsWith('t:'))return
-      // Live saved rows use t: keys, unopened pages use b: keys. Resolve
-      // both to exact bookmark IDs, including offscreen logical range rows.
-      // Folder headers and unsaved rows are never implicitly unpinned.
-      const nodes=flattenBookmarks(state.root),byTab=new Map(state.tabs.map(t=>[t.id,t])),visible=new Set(visibleOrder)
-      const eligibleOrder=branchSelection?[...selected]:visibleOrder
-      const bookmarkIds=[...new Set([...selected].filter(k=>branchSelection||visible.has(k)).map(k=>k.startsWith('b:')?k.slice(2):byTab.get(Number(k.slice(2)))?.bookmarkId).filter(id=>nodes.get(id)?.url))]
-      if(bookmarkIds.length){
-        if(selected.size===1)return Promise.resolve({workspaceId:state.workspace.id,bookmarkId:bookmarkIds[0]})
+      // Resolve the selected logical rows, not the previous DOM/row order.
+      // Inactive saved pages may have no native tab or a discarded one.
+      const resolve=selectionRowKeyResolver(state.tabs,renderedBookmarks)
+      const keys=[...new Set([...selected].map(resolve))]
+      const {bookmarkIds,tabIds}=bookmarkToggleSelection(state.tabs,state.root,keys,visibleOrder.map(resolve))
+      if(bookmarkIds?.length){
+        if(keys.length===1)return Promise.resolve({workspaceId:state.workspace.id,bookmarkId:bookmarkIds[0]})
         return Promise.resolve({workspaceId:state.workspace.id,bookmarkIds,selectionKey:selectionKey()})
       }
-      if(selected.size===1){
-        const key=[...selected][0],tab=key.startsWith('t:')&&(branchSelection||visible.has(key))?byTab.get(Number(key.slice(2))):null
-        if(tab)return Promise.resolve({workspaceId:state.workspace.id,tabId:tab.id})
+      if(tabIds?.length){
+        if(keys.length===1)return Promise.resolve({workspaceId:state.workspace.id,tabId:tabIds[0]})
+        return Promise.resolve({workspaceId:state.workspace.id,tabIds,expectedTree:bookmarkSaveIntent(state.tabs,state.root,{tabIds}),selectionKey:selectionKey()})
       }
-      // With no selected saved pages, pin the selected ordinary live forest
-      // directly. Ignore folder headers and use the logical (not DOM) range.
-      const tabIds=eligibleOrder.filter(k=>selected.has(k)&&k.startsWith('t:')).map(k=>Number(k.slice(2))).filter(id=>byTab.has(id)&&!byTab.get(id).bookmarkId)
-      if(tabIds.length)return Promise.resolve({workspaceId:state.workspace.id,tabIds,expectedTree:bookmarkSaveIntent(state.tabs,state.root,{tabIds}),selectionKey:selectionKey()})
       return Promise.resolve({ignore:true})
     }
     if(m.workspaceCommandResult){

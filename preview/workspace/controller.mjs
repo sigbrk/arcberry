@@ -1425,10 +1425,16 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const rollback=[],entries=[],created=[]
     let placement={side:arg.side,targetTabId:arg.targetTabId??null}
     const advance=tid=>{placement={side:'after',targetTabId:tid}}
+    // Cmd+D can detach bookmarks backed by both Firefox-native pinned and
+    // unpinned tabs. Keep a separate insertion anchor in each partition;
+    // a native pinned tab cannot be a placement target for an unpinned one.
+    const partitionAnchors=new Map()
     try{
       for(const tab of chosen){
+        if(arg.removeUnopened)placement=partitionAnchors.has(tab.pinned)?{side:'after',targetTabId:partitionAnchors.get(tab.pinned)}:{side:'before',targetTabId:null}
         if(tab.bookmarkId)await removeLiveBookmark(ws,tab,{placement,rollback,entries})
         else entries.push(await placeOrdinaryTab(id,ws,tab,placement,rollback))
+        if(arg.removeUnopened)partitionAnchors.set(tab.pinned,tab.id)
         advance(tab.id)
       }
       for(const b of leaves){

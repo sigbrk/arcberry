@@ -146,6 +146,43 @@ export function flattenTabBranch(tabs, tabId, shelfVisible=true) {
   return plan?.branch.length>1?plan:null
 }
 
+// A saved row can gain or lose its native tab while a pointer gesture
+// holds the rendered rows in place. Resolve either rendered key to the
+// current logical row, using the saved ID rather than its URL.
+export function selectionRowKeyResolver(tabs, previousBookmarks=new Map()) {
+  const byId=new Set(tabs.map(t=>t.id)), attached=new Map(tabs.filter(t=>t.bookmarkId).map(t=>[t.bookmarkId,t.id]))
+  return key=>{
+    if(!key)return key
+    if(key.startsWith('t:')&&byId.has(Number(key.slice(2))))return key
+    const bid=key.startsWith('b:')?key.slice(2):previousBookmarks.get(key)
+    return bid?(attached.has(bid)?'t:'+attached.get(bid):'b:'+bid):key
+  }
+}
+// Shift-clicking an unopened page has the same implicit active-tab anchor
+// as clicking a live tab. Folder headers still establish their own anchor.
+export function sidebarSelectionRange(tabs,root,order,anchor,key) {
+  const active=tabs.find(t=>t.active),current=active?'t:'+active.id:null
+  const page=key.startsWith('t:')||!!flattenBookmarks(root).get(key.slice(2))?.url
+  const start=anchor!==null&&order.includes(anchor)?anchor:page&&order.includes(current)?current:key
+  const a=order.indexOf(start),b=order.indexOf(key)
+  return {anchor:start,keys:a>=0&&b>=0?order.slice(Math.min(a,b),Math.max(a,b)+1):[]}
+}
+// Explicit saved leaves take priority over ordinary tabs in a mixed range.
+// Do not filter by the last rendered order: an attachment or disclosure
+// can change after the selection is made. A selected folder is not a leaf.
+export function bookmarkToggleSelection(tabs,root,keys,order=[]) {
+  const selected=new Set(keys),nodes=flattenBookmarks(root),byTab=new Map(tabs.map(t=>[t.id,t]))
+  const bookmarkIds=[...new Set([...selected].map(k=>k.startsWith('b:')?k.slice(2):byTab.get(Number(k.slice(2)))?.bookmarkId).filter(id=>nodes.get(id)?.url))]
+  if(bookmarkIds.length)return {bookmarkIds}
+  const tabIds=[...new Set([...order,...selected])].filter(k=>selected.has(k)&&k.startsWith('t:')).map(k=>Number(k.slice(2))).filter(id=>byTab.has(id)&&!byTab.get(id).bookmarkId)
+  return {tabIds}
+}
+// Retain an explicit mouse selection when Firefox fails to transfer native
+// focus to the sidebar. Never claim a shortcut from a different active tab.
+export function bookmarkSelectionClaimApplies(owner,keypressTabId,tabs) {
+  return Number.isInteger(owner)&&owner===keypressTabId&&tabs.some(t=>t.id===owner&&t.active)
+}
+
 // Capture a drag's complete selection before native pointer/focus events can
 // change it. Bookmark IDs are the stable identity of both live and unloaded
 // saved rows; an attachment can appear or disappear during the gesture.

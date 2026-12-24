@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createWorkspaceController } from '../../src/workspace/controller.mjs'
-import { TAB_KEY, WINDOW_KEY, STORAGE_KEY, matchingTab, matchesIdentity, hasIdentityMismatchWarning, projectTabs, projectSidebarRows, collapsedTabDescendantCount, liveTabBranch, branchShortcutApplies, captureDragSelection, resolveDragSelection, bookmarkSaveMode, bookmarkSaveIntent, TREE_KEY, siblingCloseTargets, adjacentCloseTargets, recentCloseTarget } from '../../src/workspace/core.mjs'
+import { TAB_KEY, WINDOW_KEY, STORAGE_KEY, matchingTab, matchesIdentity, hasIdentityMismatchWarning, projectTabs, projectSidebarRows, collapsedTabDescendantCount, liveTabBranch, branchShortcutApplies, captureDragSelection, resolveDragSelection, selectionRowKeyResolver, sidebarSelectionRange, bookmarkToggleSelection, bookmarkSelectionClaimApplies, bookmarkSaveMode, bookmarkSaveIntent, TREE_KEY, siblingCloseTargets, adjacentCloseTargets, recentCloseTarget } from '../../src/workspace/core.mjs'
 
 import { mockBrowser, clone } from './mock-browser.mjs'
 
@@ -3363,6 +3363,69 @@ test('explicit unload keeps ordinary and saved native tabs and respects protecte
   assert.equal(after.tabs.find(t=>t.id===a.id).bookmarkId,bookmarkId)
   assert.equal(after.tabs.length,before.tabs.length+1) // active target: blank fallback
   assert.equal((await f.cmd(id,'selectedTabAction',{tabIds:[child.id],action:'unload'})).alreadyUnloaded,1)
+})
+test('Shift selection anchors from the active saved page even when the endpoint is unopened',()=>{
+  const tabs=[{id:1,bookmarkId:'a',active:true},{id:2,bookmarkId:'b',discarded:true},{id:3}]
+  const root={id:'root',children:[{id:'a',url:'https://a.example/'},{id:'b',url:'https://b.example/'},{id:'folder',children:[{id:'c',url:'https://c.example/'}]}]}
+  const order=['t:1','t:2','b:folder','b:c','t:3']
+  for(const endpoint of ['t:2','b:c']){
+    const range=sidebarSelectionRange(tabs,root,order,null,endpoint)
+    assert.equal(range.anchor,'t:1');assert.equal(range.keys[0],'t:1');assert.equal(range.keys.at(-1),endpoint)
+  }
+  const range=sidebarSelectionRange(tabs,root,order,null,'b:c')
+  assert.deepEqual(bookmarkToggleSelection(tabs,root,range.keys,order),{bookmarkIds:['a','b','c']})
+  assert.deepEqual(sidebarSelectionRange(tabs,root,order,null,'b:folder'),{anchor:'b:folder',keys:['b:folder']})
+  assert.deepEqual(sidebarSelectionRange(tabs,root,order,'b:c','t:1').keys,range.keys)
+  assert.deepEqual(bookmarkToggleSelection(tabs,root,['t:3','b:folder'],order),{tabIds:[3]})
+  assert.deepEqual(bookmarkToggleSelection(tabs,root,['b:folder'],order),{tabIds:[]})
+})
+test('bookmark toggle resolves selections through attach/detach, hidden rows, and duplicate URLs',()=>{
+  const url='https://duplicate.example/'
+  const root={id:'root',children:['a','b','c','d'].map(id=>({id,url}))}
+  const before=[{id:1,bookmarkId:'a',active:true},{id:2,bookmarkId:'b',discarded:true},{id:5}]
+  const after=[{id:1,bookmarkId:'a',active:true},{id:3,bookmarkId:'c',discarded:true},{id:5}]
+  const previous=new Map([['t:1','a'],['t:2','b']])
+  const oldOrder=['t:1','t:2','b:c','b:d','t:5'],selected=['t:1','t:2','b:c','t:5']
+  const resolve=selectionRowKeyResolver(after,previous)
+  assert.deepEqual(selected.map(resolve),['t:1','b:b','t:3','t:5'])
+  // The old visible order does not yet contain the changed keys.
+  assert.deepEqual(bookmarkToggleSelection(after,root,selected.map(resolve),oldOrder),{bookmarkIds:['a','b','c']})
+  // The closed selection remains valid even if its parent folder is folded.
+  assert.deepEqual(bookmarkToggleSelection(after,root,['b:b','b:d'],['t:1','t:5']),{bookmarkIds:['b','d']})
+  // No unrelated active tab or duplicate URL may be substituted.
+  assert.deepEqual(bookmarkToggleSelection(before,root,['b:missing'],oldOrder),{tabIds:[]})
+  assert.equal(bookmarkSelectionClaimApplies(1,1,after),true)
+  assert.equal(bookmarkSelectionClaimApplies(1,3,after),false)
+  assert.equal(bookmarkSelectionClaimApplies(1,1,after.map(t=>({...t,active:t.id===3}))),false)
+  assert.equal(bookmarkSelectionClaimApplies(null,1,after),false)
+})
+test('Cmd+D unpins an entirely unopened selection without creating tabs or removing URL duplicates',async()=>{
+  const f=await fixture(),id=f.first.id,s=await f.state(id),active=s.tabs[0],url='https://same.example/'
+  const b=f.seedLegacyBookmark({parentId:s.root.id,title:'One',url})
+  const c=f.seedLegacyBookmark({parentId:s.root.id,title:'Two',url})
+  const keep=f.seedLegacyBookmark({parentId:s.root.id,title:'Keep duplicate',url})
+  await f.settle()
+  const create=f.api.tabs.create,send=f.api.runtime.sendMessage
+  let creates=0;f.api.tabs.create=async opts=>{creates++;return create(opts)}
+  f.api.runtime.sendMessage=async m=>m.workspaceBookmarkShortcut?{workspaceId:s.workspace.id,bookmarkIds:[b.id,c.id],selectionKey:'closed-range'}:send(m)
+  await shortcutResult(f,'workspace_save_active_tab',await f.api.tabs.get(active.id));await f.settle()
+  let after=await f.state(id)
+  assert.equal(creates,0);assert.equal(after.tabs.length,1);assert.equal(after.tabs[0].id,active.id)
+  assert.deepEqual(after.root.children.map(n=>n.id),[keep.id])
+  await f.cmd(id,'undo');await f.settle();after=await f.state(id)
+  assert.deepEqual(after.root.children.map(n=>n.id),[b.id,c.id,keep.id])
+})
+test('Cmd+D detaches saved pages across native Firefox pin partitions without moving across them',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  await f.cmd(id,'saveTab',{tabId:a.id})
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,pinned:true,index:0,url:'https://native-pinned.example/',active:false})
+  await f.settle();await f.cmd(id,'saveTab',{tabId:b.id});await f.api.tabs.discard(b.id);await f.settle()
+  const s=await f.state(id),ids=s.tabs.map(t=>t.bookmarkId)
+  await f.cmd(id,'unpinSelection',{workspaceId:s.workspace.id,bookmarkIds:ids});await f.settle()
+  const after=await f.state(id)
+  assert.equal(after.root.children.length,0);assert.deepEqual(after.tabs.map(t=>[t.id,t.pinned,t.bookmarkId]),[[b.id,true,null],[a.id,false,null]])
+  assert.ok(f.tabs.get(b.id).discarded);assert.ok(f.tabs.get(a.id).active)
+  await f.cmd(id,'undo');await f.settle();assert.equal((await f.state(id)).root.children.length,2)
 })
 test('Cmd+D unpins selected attached and unopened saved pages as one undoable operation',async()=>{
   const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]

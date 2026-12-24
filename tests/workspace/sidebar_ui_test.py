@@ -54,7 +54,7 @@ const browser = {
   sidebarAction:{close:async()=>{}},
   runtime:{getURL:p=>'moz-extension://test/'+p, connect:({name})=>({onDisconnect:{addListener(){}},onMessage:{addListener(fn){harness.branchShortcut=tabId=>fn({workspaceSelectBranchShortcut:true,workspaceId:state.workspace.id,tabId})}},postMessage:message=>{harness.navigationOrder=message;harness.navigationPortName=name}}), openOptionsPage:async()=>{calls.push({openOptionsPage:true})}, onMessage:{addListener:fn=>listeners.push(fn)},
     sendMessage:async m=>{
-      if(m.workspaceAction==='state')return structuredClone(state);
+      if(m.workspaceAction==='state'){harness.stateReads=(harness.stateReads??0)+1;return structuredClone(state);}
       calls.push(structuredClone(m));
       if(harness.folderWrite&&['folder','groupTabs','saveSelection'].includes(m.workspaceAction))await harness.folderWrite(m);
       if(m.workspaceAction==='exportBackup')return {text:JSON.stringify({format:'arcbery-workspaces',version:1})};
@@ -1274,6 +1274,56 @@ with sync_playwright() as p:
     assert p.locator('[data-tab-id="3"] .ws-identity-mismatch').count()==0
     p.close()
     print('PASS: native pages and local files excluded from mismatch indicators and repair menu')
+
+    # Shift-clicking an unopened endpoint works even with no prior anchor
+    # or native sidebar focus. Include a discarded attachment in the range.
+    data=json.loads(json.dumps(fixture))
+    data['workspace']['expanded']=[]
+    data['root']['children']=[saved('live'),saved('discarded'),saved('closed'),saved('other')]
+    data['tabs']=[tab(1,'Live','https://example.com/live',bookmark='live',active=True),
+                  tab(2,'Discarded','https://example.com/discarded',bookmark='discarded'),
+                  tab(4,'Ordinary','https://example.com/ordinary')]
+    data['tabs'][1]['discarded']=True
+    p=disclosure_page(data)
+    p.evaluate("()=>{const original=document.hasFocus;document.hasFocus=()=>false;harness.restoreFocus=()=>{document.hasFocus=original}}")
+    p.locator('[data-bookmark-id="closed"] .ws-main').click(modifiers=['Shift'])
+    target=p.evaluate('harness.bookmarkShortcut()')
+    assert set(target['bookmarkIds'])=={'live','discarded','closed'},target
+    assert p.locator('.ws-selection-count').inner_text()=='3 selected'
+    assert p.evaluate('document.activeElement.id')=='workspace-content'
+    # Both directions of a load-state transition preserve selection and focus.
+    p.evaluate("""()=>{harness.state.tabs=harness.state.tabs.filter(t=>t.id!==2);
+      harness.state.tabs.push({id:3,title:'Closed now attached',url:'https://example.com/closed',bookmarkId:'closed',parentId:null,active:false,discarded:true,cookieStoreId:'firefox-default',folded:false});harness.emit()}""")
+    p.locator('[data-tab-id="3"].ws-selected').wait_for()
+    assert p.locator('[data-bookmark-id="discarded"].ws-selected').count()==1
+    assert p.evaluate('document.activeElement.id')=='workspace-content'
+    assert set(p.evaluate('harness.bookmarkShortcut()')['bookmarkIds'])=={'live','discarded','closed'}
+    # A native focus exit invalidates the temporary keyboard claim.
+    p.evaluate("window.dispatchEvent(new Event('blur'))")
+    assert p.evaluate('harness.bookmarkShortcut()') is None
+    p.evaluate('harness.restoreFocus()')
+    p.locator('#workspace-content').focus();p.keyboard.press('Escape')
+    # Select only unopened rows: neither opening them nor switching native
+    # active tabs is needed to obtain their exact IDs.
+    p.locator('[data-bookmark-id="discarded"] .ws-main').click(modifiers=['Meta'])
+    p.locator('[data-bookmark-id="other"] .ws-main').click(modifiers=['Meta'])
+    assert set(p.evaluate('harness.bookmarkShortcut()')['bookmarkIds'])=={'discarded','other'}
+    assert p.evaluate("harness.state.tabs.find(t=>t.active).id")==1
+    assert not p.evaluate("harness.calls.some(m=>m.workspaceAction==='activate'||m.workspaceAction==='openBookmark')")
+    # A state refresh can change keys while pointerdown holds the old DOM.
+    # The shortcut must still target the selected saved IDs, not drop a
+    # selection because the new key is not in the old visibleOrder.
+    p.evaluate("""()=>{harness.readsBefore=harness.stateReads;
+      document.querySelector('#workspace-content').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,isPrimary:true,pointerId:99}));
+      harness.state.tabs.push({id:5,title:'Other now attached',url:'https://example.com/other',bookmarkId:'other',parentId:null,active:false,cookieStoreId:'firefox-default',folded:false});
+      harness.emit()}""")
+    p.wait_for_function("harness.stateReads>harness.readsBefore")
+    assert p.locator('[data-tab-id="5"]').count()==0
+    assert set(p.evaluate('harness.bookmarkShortcut()')['bookmarkIds'])=={'discarded','other'}
+    p.evaluate("document.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,isPrimary:true,pointerId:99}))")
+    p.locator('[data-tab-id="5"].ws-selected').wait_for()
+    p.close()
+    print('PASS: Cmd+D ranges with loaded, discarded and unopened pages, focus loss, and held-pointer attachment changes')
 
     # Select a folded live branch without expanding it, then route all of
     # its hidden descendants through the existing selection-aware actions.
