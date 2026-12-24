@@ -90,3 +90,12 @@ test('native workspace link menu requires only the menus API, not webpage access
   assert.ok(!manifest.permissions.includes('<all_urls>'))
   assert.ok(!manifest.content_scripts?.length)
 })
+
+test('workspace picker commands default to physical macOS control shortcuts only',()=>{
+  const fork=JSON.parse(readFileSync(new URL('../../src/manifest.json',import.meta.url),'utf8'))
+  for(const [name,key] of [['workspace_move_to_workspace','MacCtrl+Shift+M'],['workspace_switch_workspace','MacCtrl+Shift+S']]){
+    assert.ok(manifest.commands[name]?.description)
+    assert.deepEqual(manifest.commands[name].suggested_key,{mac:key})
+    assert.deepEqual(fork.commands[name],manifest.commands[name])
+  }
+})

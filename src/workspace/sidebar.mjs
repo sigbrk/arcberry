@@ -1,4 +1,4 @@
-import { DEFAULT_CONTAINER, projectSidebarRows, collapsedTabDescendantCount, isBlank, domainOf, hasIdentityMismatchWarning, flattenBookmarks, faviconOrigin, normalizeAppearance, folderColors, displayFolderColor, tabDescendants, liveTabBranch, branchShortcutApplies, flattenTabBranch, captureDragSelection, resolveDragSelection, bookmarkSaveMode, bookmarkSaveIntent, selectionRowKeyResolver, sidebarSelectionRange, bookmarkToggleSelection, bookmarkSelectionClaimApplies } from './core.mjs'
+import { DEFAULT_CONTAINER, projectSidebarRows, collapsedTabDescendantCount, isBlank, domainOf, hasIdentityMismatchWarning, flattenBookmarks, faviconOrigin, normalizeAppearance, folderColors, displayFolderColor, tabDescendants, liveTabBranch, branchShortcutApplies, flattenTabBranch, captureDragSelection, resolveDragSelection, bookmarkSaveMode, bookmarkSaveIntent, selectionRowKeyResolver, sidebarSelectionRange, bookmarkToggleSelection, bookmarkSelectionClaimApplies, workspacePickerChoices, workspaceTransferSelection } from './core.mjs'
 const shell = document.getElementById('workspace-shell')
 const classic = document.getElementById('root_container')
 const win = await browser.windows.getCurrent()
@@ -7,7 +7,7 @@ if (shell && win.type === 'normal' && !win.incognito) init()
 function init() {
   let state, error = '', status = '', timer, loading = false, refreshAgain = false, lastKey = '', launcher = false, editing = false
   let classicMode = false, drag = null, menu = null, deleteTarget = null
-  let pendingTransfer = null, pendingMerge = null, pendingIdentity = null, renameOpen = false
+  let picker = null, pickerSequence=0, pendingMerge = null, pendingIdentity = null, renameOpen = false
   let namePrompt=null, namePromptSequence=0
   const otherPanelSelector='.ws-confirm-delete,.ws-launcher,.ws-rename-form'
   const contextualPanelSelector=otherPanelSelector+',.ws-name-form'
@@ -37,7 +37,7 @@ function init() {
     if(!browser.runtime.connect)return
     const message=available?{
       windowId:win.id,workspaceId:state.workspace.id,activeTabId:state.tabs.find(t=>t.active)?.id??null,
-      tabIds:[...new Set(visibleOrder.filter(key=>key.startsWith('t:')).map(key=>Number(key.slice(2))))]
+      tabIds:[...new Set(visibleOrder.filter(key=>key.startsWith('t:')).map(key=>Number(key.slice(2))))],pickerId:picker?.id??null
     }:{windowId:win.id,available:false}
     const key=JSON.stringify(message)
     if(navigationPort&&key===lastPublishedNavigation)return
@@ -46,7 +46,12 @@ function init() {
         const port=browser.runtime.connect({name:'arcbery-visible-navigation'})
         navigationPort=port
         port.onDisconnect.addListener(()=>{if(navigationPort===port){navigationPort=null;lastPublishedNavigation=null}})
-        port.onMessage?.addListener(m=>{if(navigationPort===port&&m?.workspaceSelectBranchShortcut)selectTabBranch(m)})
+        port.onMessage?.addListener(m=>{
+          if(navigationPort!==port)return
+          if(m?.workspaceSelectBranchShortcut)selectTabBranch(m)
+          else if(m?.workspacePickerShortcut)openShortcutPicker(m)
+          else if(m?.workspacePickerStep&&m.workspaceId===state?.workspace.id&&m.pickerId===picker?.id)picker.step?.(m.direction)
+        })
       }
       navigationPort.postMessage(message);lastPublishedNavigation=key
     }catch{navigationPort=null;lastPublishedNavigation=null}
@@ -170,7 +175,7 @@ function init() {
     let back = document.getElementById('workspace-return')
     if (!back) { back = btn('Workspace view', 'Return to workspace sidebar', switchClassic); back.id = 'workspace-return'; document.body.append(back) }
     back.hidden = !classicMode
-    if(classicMode){branchShortcutRoot=null;bookmarkSelectionOwner=null;publishNavigationOrder(false)}
+    if(classicMode){picker=null;branchShortcutRoot=null;bookmarkSelectionOwner=null;publishNavigationOrder(false)}
     else {publishNavigationOrder();schedule()}
   }
   function field(label, value, onSubmit, placeholder = '') {
@@ -431,7 +436,111 @@ function init() {
       ...(index>0?[['Move up',()=>run('moveBookmark',{bookmarkId:b.id,parentId:parent.id,index:index-1})]]:[]),
       ...(index>=0&&index<siblings.length-1?[['Move down',()=>run('moveBookmark',{bookmarkId:b.id,parentId:parent.id,index:index+1})]]:[])]
   }
-  function offerTransfer(arg) { pendingTransfer = arg; render() }
+  function openPicker(mode,arg={}){
+    if(!state||classicMode||shell.hidden||editing||drag||picker?.busy||bulkBusy||bulkTarget)return
+    closeMenu();launcher=false;pendingMerge=null;pendingIdentity=null;renameOpen=false;deleteTarget=null
+    picker={id:++pickerSequence,mode,sourceWorkspaceId:state.workspace.id,arg:structuredClone(mode==='move'?workspaceTransferSelection(state.tabs,arg):arg),query:'',selectedId:null,busy:false,error:''}
+    // The picker owns keyboard navigation while visible, but never changes
+    // the source selection or activates a tab just to obtain focus.
+    render()
+    if(!document.hasFocus())window.focus()
+    focusPickerSearch()
+    // Some Firefox versions focus only the sidebar DOM, not native chrome.
+    // Keep the keyboard-only fallback visible until native focus arrives.
+    setTimeout(updatePickerFocusHint,100)
+  }
+  function updatePickerFocusHint(){const hint=shell.querySelector('.ws-picker-focus-hint');if(hint)hint.hidden=document.hasFocus()}
+  function focusPickerSearch(){if(picker&&!picker.busy){shell.querySelector('.ws-picker-search')?.focus({preventScroll:true});updatePickerFocusHint()}}
+  function offerTransfer(arg){openPicker('move',arg)}
+  function openShortcutPicker(m){
+    if(!state||m.workspaceId!==state.workspace.id||!['move','switch'].includes(m.mode)||editing||drag||picker?.busy)return
+    if(picker?.mode===m.mode){if(!document.hasFocus())window.focus();focusPickerSearch();return}
+    if(m.mode==='switch'){openPicker('switch');return}
+    const ownsSelection=document.activeElement===shell.querySelector('.ws-content')&&bookmarkSelectionClaimApplies(bookmarkSelectionOwner,m.activeTabId,state.tabs)
+    const explicit=m.allowSelection&&(selectionShortcutAvailable(m)||ownsSelection)&&selected.size&&
+      !(selected.size===1&&followActiveAnchor&&[...selected][0].startsWith('t:'))
+    const activeId=m.activeTabId??state.tabs.find(t=>t.active)?.id
+    // A newly opened or webpage-focused sidebar must not use stale selections.
+    const source=explicit?selectionArgs():{tabIds:Number.isInteger(activeId)?[activeId]:[]}
+    if(!source.tabIds?.length&&!source.bookmarkIds?.length)return
+    openPicker('move',source)
+  }
+  function cancelPicker(){
+    if(!picker||picker.busy)return
+    picker=null;render();shell.querySelector('.ws-content')?.focus({preventScroll:true})
+  }
+  function workspacePickerPanel(identityName){
+    const request=picker,ws=state.workspace,move=request.mode==='move',newOnly=!!request.arg.newOnly
+    const panel=h('section','ws-confirm-delete ws-workspace-picker')
+    panel.setAttribute('role','group');panel.setAttribute('aria-label',move?'Move to workspace':'Switch workspace')
+    const heading=move?(newOnly?'Create workspace from folder':'Move to workspace'):'Switch workspace'
+    panel.append(h('p','ws-picker-heading',heading))
+    const search=h('input','ws-picker-search');search.type='search';search.placeholder='Search workspaces…';search.value=request.query
+    search.setAttribute('role','combobox');search.setAttribute('aria-label','Search workspaces');search.setAttribute('aria-autocomplete','list');search.setAttribute('aria-expanded','true')
+    const list=h('div','ws-picker-results');list.id='ws-picker-results';list.setAttribute('role','listbox');list.setAttribute('aria-label','Matching workspaces');search.setAttribute('aria-controls',list.id)
+    const warning=h('small','ws-warning','Different identity: tabs reopen unloaded or reload.')
+    const errorNote=h('small','ws-error',request.error);errorNote.hidden=!request.error;errorNote.setAttribute('role','alert')
+    const actions=h('div','ws-line ws-picker-actions')
+    const confirm=btn(move?(newOnly?'Create workspace':'Move'):'Switch',move?(newOnly?'Confirm workspace creation':'Confirm workspace transfer'):'Confirm workspace switch',()=>void submit(false),'ws-primary')
+    const cancel=btn('Cancel',move?'Cancel transfer':'Cancel workspace switch',cancelPicker)
+    const hints=h('small','ws-picker-hints',move?'↑ ↓ / Ctrl+K J · Enter to move · Shift+Enter to stay · Esc':'↑ ↓ / Ctrl+K J · Enter to switch · Esc')
+    const focusHint=h('small','ws-picker-focus-hint ws-warning','Firefox kept focus outside the sidebar. Use F6 / Shift+F6 to focus it.');focusHint.hidden=document.hasFocus()
+    actions.append(confirm,cancel);panel.append(search,list,warning,errorNote,actions,hints,focusHint)
+    let choices=[]
+    function update(scroll=false,reset=false){
+      choices=workspacePickerChoices(state.workspaces,request.query,{includeNew:move,newOnly,currentId:ws.id})
+      if(reset||!choices.some(w=>w.id===request.selectedId))request.selectedId=choices[0]?.id??null
+      list.replaceChildren()
+      const active=choices.find(w=>w.id===request.selectedId)
+      for(const [i,w] of choices.entries()){
+        const chosen=w.id===request.selectedId
+        const item=h('button','ws-picker-result');item.type='button';item.tabIndex=-1;item.id='ws-picker-option-'+i
+        item.dataset.workspaceId=w.id;item.setAttribute('role','option');item.setAttribute('aria-selected',String(chosen));item.disabled=request.busy
+        const title=h('span','ws-picker-name',w.name),detail=h('small','ws-picker-detail',w.status==='new'?'New window':identityName(w.containerId)+' · '+w.status)
+        item.append(title,detail);item.title=w.name+' · '+detail.textContent
+        item.addEventListener('mousedown',e=>e.preventDefault())
+        item.addEventListener('click',()=>{request.selectedId=w.id;update(true);search.focus({preventScroll:true})})
+        list.append(item)
+        if(chosen)search.setAttribute('aria-activedescendant',item.id)
+      }
+      if(!choices.length){search.removeAttribute('aria-activedescendant');list.append(h('p','ws-note','No matching workspaces.'))}
+      warning.hidden=!move||!active||active.status==='new'||active.containerId===ws.containerId
+      confirm.disabled=!active||request.busy;cancel.disabled=request.busy;search.disabled=request.busy
+      if(scroll){const row=list.querySelector('[aria-selected="true"]');if(row){if(row.getBoundingClientRect().top<list.getBoundingClientRect().top)list.scrollTop+=row.getBoundingClientRect().top-list.getBoundingClientRect().top;else if(row.getBoundingClientRect().bottom>list.getBoundingClientRect().bottom)list.scrollTop+=row.getBoundingClientRect().bottom-list.getBoundingClientRect().bottom}}
+    }
+    request.step=direction=>{
+      if(picker!==request||request.busy||!choices.length)return
+      const i=choices.findIndex(w=>w.id===request.selectedId)
+      request.selectedId=choices[(i+direction+choices.length)%choices.length].id;update(true)
+    }
+    async function submit(stay){
+      if(picker!==request||request.busy||state.workspace.id!==request.sourceWorkspaceId)return
+      const choice=choices.find(w=>w.id===request.selectedId);if(!choice)return
+      request.busy=true;request.error='';update();errorNote.hidden=true
+      const target={sourceWorkspaceId:request.sourceWorkspaceId,...(choice.id?{workspaceId:choice.id,expectedDestinationContainerId:choice.containerId}:{expectedDestinationContainerId:ws.containerId})}
+      try{
+        const result=await msg(move?'transfer':'switchWorkspace',move?{...request.arg,...target,stayInSource:stay}:target)
+        if(result?.error)throw Error(result.error)
+        if(picker!==request)return
+        picker=null;if(move)clearSelection()
+        if(result?.warning)report(result.warning)
+        lastKey='';render();schedule(true)
+        if(stay)shell.querySelector('.ws-content')?.focus({preventScroll:true})
+      }catch(err){
+        if(picker!==request)return
+        request.busy=false;request.error=String(err.message??err);render();shell.querySelector('.ws-picker-search')?.focus({preventScroll:true})
+      }
+    }
+    search.addEventListener('input',()=>{request.query=search.value;request.error='';errorNote.hidden=true;update(true,true)})
+    panel.addEventListener('keydown',e=>{
+      if(e.isComposing)return
+      const key=e.key.toLowerCase(),direction=e.key==='ArrowUp'||e.ctrlKey&&!e.altKey&&!e.metaKey&&!e.shiftKey&&key==='k'?-1:e.key==='ArrowDown'||e.ctrlKey&&!e.altKey&&!e.metaKey&&!e.shiftKey&&key==='j'?1:0
+      if(direction){e.preventDefault();e.stopPropagation();request.step(direction)}
+      else if(e.key==='Escape'){e.preventDefault();e.stopPropagation();cancelPicker()}
+      else if(e.key==='Enter'&&(e.target===search||e.target===confirm||e.target.closest('.ws-picker-result'))){e.preventDefault();e.stopPropagation();if(!e.repeat)void submit(move&&e.shiftKey)}
+    })
+    update();return panel
+  }
   function reportUnload(r){
     report(`Unloaded ${r.unloaded??0} tabs · ${r.alreadyUnloaded??0} already unloaded · ${r.remaining??0} retained${Object.keys(r.reasons??{}).length?' ('+Object.entries(r.reasons).map(([reason,n])=>`${n} ${reason}`).join(', ')+')':''}.`)
   }
@@ -643,7 +752,7 @@ function init() {
     if (!state) return
     const { workspace: ws, root, tabs, identities, workspaces } = state
     const visibleTabs = tabs.filter(t => t.url !== setupUrl)
-    if(previousWorkspace!==ws.id){lastTitle=null;peekFolders.clear();previousActive=null;previousShelf=null;selected.clear();anchor=null;followActiveAnchor=false;branchSelection=false;branchShortcutRoot=null;bookmarkSelectionOwner=null;if(namePrompt&&namePrompt.workspaceId!==ws.id){namePrompt=null;editing=false}previousWorkspace=ws.id}
+    if(previousWorkspace!==ws.id){if(picker?.sourceWorkspaceId!==ws.id)picker=null;lastTitle=null;peekFolders.clear();previousActive=null;previousShelf=null;selected.clear();anchor=null;followActiveAnchor=false;branchSelection=false;branchShortcutRoot=null;bookmarkSelectionOwner=null;if(namePrompt&&namePrompt.workspaceId!==ws.id){namePrompt=null;editing=false}previousWorkspace=ws.id}
     // Background owns the peek history so global commands also work when the
     // sidebar is closed. The local fallback supports older/mock state replies.
     if(Array.isArray(state.peekFolders)){peekFolders.clear();for(const entry of state.peekFolders)peekFolders.set(...entry)}
@@ -658,11 +767,13 @@ function init() {
     if(bookmarkSelectionOwner!==active?.id||!selected.size)bookmarkSelectionOwner=null
     visibleOrder = [];renderedBookmarks=new Map()
     const identityName = id => identities.find(i => i.cookieStoreId === id)?.name ?? (id === DEFAULT_CONTAINER ? 'Default identity' : 'Missing identity')
-    const hadSidebarFocus=(document.hasFocus()||bookmarkSelectionOwner!==null&&document.activeElement===shell.querySelector('.ws-content'))&&shell.contains(document.activeElement)
+    const hadSidebarFocus=(document.hasFocus()||!!picker&&!!document.activeElement?.closest('.ws-workspace-picker')||bookmarkSelectionOwner!==null&&document.activeElement===shell.querySelector('.ws-content'))&&shell.contains(document.activeElement)
     const focusedTitle=hadSidebarFocus&&document.activeElement===lastTitle?.main?lastTitle.main:null
     const previousPanelFocus=hadSidebarFocus?document.activeElement?.closest(contextualPanelSelector):null
     const previousPanelControl=previousPanelFocus?document.activeElement:null
     const previousPanelLabel=previousPanelControl?.getAttribute('aria-label')
+    const previousSearch=previousPanelControl?.classList.contains('ws-picker-search')?previousPanelControl:null
+    const previousSearchSelection=previousSearch?[previousSearch.selectionStart,previousSearch.selectionEnd]:null
     const previousPane=shell.querySelector('.ws-content'),oldActive=previousPane?.querySelector('.ws-active');const oldView=previousPane?.getBoundingClientRect(),oldRect=oldActive?.getBoundingClientRect();const wasVisible=!!(oldView&&oldRect&&oldRect.top>=oldView.top&&oldRect.bottom<=oldView.bottom)
     const focusedPane=hadSidebarFocus&&document.activeElement===previousPane
     const scrollTop = previousPane?.scrollTop ?? 0
@@ -683,7 +794,7 @@ function init() {
     const disclosedRect=disclosedRow?.getBoundingClientRect?.()
     const disclosureOffset=disclosedRect&&oldView&&disclosedRect.bottom>oldView.top&&disclosedRect.top<oldView.bottom?disclosedRect.top-oldView.top:null
     const openingNamePrompt=!!namePrompt&&!namePrompt.form.isConnected
-    const panelKey=JSON.stringify([namePrompt?.key,launcher,bulkTarget,renameOpen,pendingIdentity,pendingTransfer,pendingMerge,deleteTarget]);const newPanel=panelKey!==previousPanelKey&&!!(namePrompt||launcher||bulkTarget||renameOpen||pendingIdentity||pendingTransfer||pendingMerge||deleteTarget);previousPanelKey=panelKey
+    const panelKey=JSON.stringify([namePrompt?.key,launcher,bulkTarget,renameOpen,pendingIdentity,picker?.id,pendingMerge,deleteTarget]);const newPanel=panelKey!==previousPanelKey&&!!(namePrompt||launcher||bulkTarget||renameOpen||pendingIdentity||picker||pendingMerge||deleteTarget);previousPanelKey=panelKey
     const expandingShelf=previousShelf===false&&ws.bookmarksVisible;previousShelf=ws.bookmarksVisible
     shell.classList.toggle('ws-shelf-collapsed', !ws.bookmarksVisible)
     const contents = [], panels = []
@@ -720,6 +831,7 @@ function init() {
       ...(state.redoAvailable?[['Redo last Arcbery action',()=>run('redo')]]:[]),
       ...(state.undoAvailable?[['Undo last Arcbery action',()=>run('undo')]]:[]),
       ['Manage workspaces…',()=>{launcher=!launcher;render()}],
+      ['Switch workspace…',()=>openPicker('switch')],
       ['New tab',()=>run('newTab')],
       ['Create folder…',()=>folderForm(root.id)],
       ['Close workspace',()=>run('closeWorkspace')],
@@ -790,16 +902,7 @@ function init() {
       const update=()=>{const dest=choices.find(w=>w.id===select.value);note.hidden=!dest||dest.containerId===sourceContainer}
       select.addEventListener('change',update);panel.append(note);update()
     }
-    if(pendingTransfer) {
-      const panel=h('section','ws-confirm-delete');panel.append(h('p','',pendingTransfer.newOnly?'Create workspace from folder':'Move to workspace'))
-      const select=h('select','ws-destination');select.setAttribute('aria-label','Destination workspace')
-      const first=h('option','','New workspace (new window)');first.value='';select.append(first);select.disabled=!!pendingTransfer.newOnly
-      addDestinationOptions(select,[...workspaces].sort((a,b)=>b.updated-a.updated))
-      panel.append(select);identityChangeWarning(panel,select,workspaces,ws.containerId)
-      const actions=h('div','ws-line')
-      actions.append(btn(pendingTransfer.newOnly?'Create workspace':'Move',pendingTransfer.newOnly?'Confirm workspace creation':'Confirm workspace transfer',async()=>{const arg={...pendingTransfer,...(select.value?{workspaceId:select.value}:{})};pendingTransfer=null;if(await run('transfer',arg)){clearSelection()}schedule()},'ws-primary'),btn('Cancel','Cancel transfer',()=>{pendingTransfer=null;render()}))
-      panel.append(actions);panels.push(panel)
-    }
+    if(picker)panels.push(workspacePickerPanel(identityName))
     if(pendingMerge){
       const all=[ws,...workspaces],source=all.find(w=>w.id===pendingMerge)
       if(source){
@@ -1130,7 +1233,7 @@ function init() {
       const view=pane.getBoundingClientRect(),row=host.classList.contains('ws-virtual')?null:host.children[i]?.getBoundingClientRect(),top=row?.top??host.getBoundingClientRect().top+i*rowPitch,bottom=row?.bottom??top+rowHeight
       if(top<view.top||bottom>view.bottom)pane.scrollTop+=top-view.top;break}}
     if(expandingShelf&&!holdFolderEdit&&!newPanel&&!namePrompt){const divider=pane.querySelector('.ws-divider');if(divider){const view=pane.getBoundingClientRect(),r=divider.getBoundingClientRect();pane.scrollTop+=r.top+r.height/2-(view.top+view.height/2)}}
-    if(newPanel&&overlay){const panel=openingNamePrompt?namePrompt.form:overlay.querySelector(otherPanelSelector)??namePrompt?.form;if(panel){panel.tabIndex=-1;panel.focus({preventScroll:true});overlay.scrollTop=panel.offsetTop}}
+    if(newPanel&&overlay){const panel=openingNamePrompt?namePrompt.form:overlay.querySelector(otherPanelSelector)??namePrompt?.form;if(panel){panel.tabIndex=-1;(panel.querySelector('.ws-picker-search')??panel).focus({preventScroll:true});overlay.scrollTop=panel.offsetTop}}
     // A warning click explicitly requests a reveal, even if the tab is
     // already active or the options panel had focus. The normal active-tab
     // projection peeks through folded ancestors without changing disclosure.
@@ -1151,7 +1254,7 @@ function init() {
     if(virtualSections.length){let queued=false;const scheduleVirtual=()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;if(pane.isConnected)updateVirtual(pane)})};pane.addEventListener('scroll',scheduleVirtual,{passive:true});pane.addEventListener('focusout',scheduleVirtual);pane.addEventListener('dragend',scheduleVirtual);updateVirtual(pane)}
     if(!newPanel&&previousPanelFocus){
       const panel=[...(overlay?.querySelectorAll(contextualPanelSelector)??[])].find(p=>p.className===previousPanelFocus.className)
-      if(panel){panel.tabIndex=-1;const control=panel.contains(previousPanelControl)?previousPanelControl:previousPanelLabel?[...panel.querySelectorAll('[aria-label]')].find(e=>e.getAttribute('aria-label')===previousPanelLabel):null;(control??panel).focus({preventScroll:true})}
+      if(panel){panel.tabIndex=-1;const control=panel.contains(previousPanelControl)?previousPanelControl:previousPanelLabel?[...panel.querySelectorAll('[aria-label]')].find(e=>e.getAttribute('aria-label')===previousPanelLabel):null;(control??panel).focus({preventScroll:true});if(previousSearchSelection&&control?.classList.contains('ws-picker-search'))control.setSelectionRange(...previousSearchSelection)}
     }else if(!newPanel&&focusedTitle?.isConnected)focusedTitle.focus({preventScroll:true})
     else if(!newPanel&&focusedPane)pane.focus({preventScroll:true})
     // Offscreen and temporarily hidden selections remain selected until cleared.
@@ -1188,10 +1291,11 @@ function init() {
   document.addEventListener('pointerup',e=>releasePointer(e.pointerId),true)
   document.addEventListener('pointercancel',e=>releasePointer(e.pointerId),true)
   shell.addEventListener('dragend',e=>{releasePointer();clearDrag(e)})
-  window.addEventListener('blur',()=>{bookmarkSelectionOwner=null;releasePointer();clearDropIndicator()})
+  window.addEventListener('blur',()=>{bookmarkSelectionOwner=null;releasePointer();clearDropIndicator();updatePickerFocusHint()})
+  window.addEventListener('focus',()=>{if(picker)focusPickerSearch()})
   document.addEventListener('pointerdown', e=>{if(menu&&!menu.contains(e.target))closeMenu()})
   document.addEventListener('keydown', e=>{if(e.key==='Escape'&&menu){e.preventDefault();closeMenu();return}})
-  shell.addEventListener('keydown',e=>{if(e.key==='Escape'&&!editing){if(launcher){e.preventDefault();launcher=false;deleteTarget=null;pendingMerge=null;render()}else clearSelection()}e.stopPropagation()})
+  shell.addEventListener('keydown',e=>{if(e.key==='Escape'&&!editing){if(picker){e.preventDefault();cancelPicker()}else if(launcher){e.preventDefault();launcher=false;deleteTarget=null;pendingMerge=null;render()}else clearSelection()}e.stopPropagation()})
   browser.runtime.onMessage.addListener(m=>{
     if(m?.windowId!==win.id)return
     if(m.workspaceActiveTab){

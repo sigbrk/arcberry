@@ -52,7 +52,7 @@ Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{harne
 const browser = {
   windows:{getCurrent:async()=>({id:1,type:'normal',incognito:false})},
   sidebarAction:{close:async()=>{}},
-  runtime:{getURL:p=>'moz-extension://test/'+p, connect:({name})=>({onDisconnect:{addListener(){}},onMessage:{addListener(fn){harness.branchShortcut=tabId=>fn({workspaceSelectBranchShortcut:true,workspaceId:state.workspace.id,tabId})}},postMessage:message=>{harness.navigationOrder=message;harness.navigationPortName=name}}), openOptionsPage:async()=>{calls.push({openOptionsPage:true})}, onMessage:{addListener:fn=>listeners.push(fn)},
+  runtime:{getURL:p=>'moz-extension://test/'+p, connect:({name})=>({onDisconnect:{addListener(){}},onMessage:{addListener(fn){harness.branchShortcut=tabId=>fn({workspaceSelectBranchShortcut:true,workspaceId:state.workspace.id,tabId});harness.pickerShortcut=(mode,activeTabId=state.tabs.find(t=>t.active)?.id,allowSelection=true)=>fn({workspacePickerShortcut:true,workspaceId:state.workspace.id,mode,activeTabId,allowSelection});harness.pickerStep=direction=>fn({workspacePickerStep:true,workspaceId:state.workspace.id,pickerId:harness.navigationOrder?.pickerId,direction})}},postMessage:message=>{harness.navigationOrder=message;harness.navigationPortName=name}}), openOptionsPage:async()=>{calls.push({openOptionsPage:true})}, onMessage:{addListener:fn=>listeners.push(fn)},
     sendMessage:async m=>{
       if(m.workspaceAction==='state'){harness.stateReads=(harness.stateReads??0)+1;return structuredClone(state);}
       calls.push(structuredClone(m));
@@ -743,11 +743,12 @@ with sync_playwright() as p:
     page.locator('[data-tab-id="5"] .ws-main').click(modifiers=['Meta'])
     page.locator('[data-tab-id="1"]').click(button='right')
     page.get_by_role('menuitem',name='Move to workspace…').click()
-    transfer_panel=page.locator('.ws-confirm-delete').filter(has=page.get_by_role('combobox',name='Destination workspace'))
+    transfer_panel=page.locator('.ws-workspace-picker')
     assert_contextual_accent(transfer_panel)
-    page.get_by_role('combobox',name='Destination workspace').focus()
+    page.get_by_role('combobox',name='Search workspaces').focus()
     assert_contextual_accent(transfer_panel)
-    page.get_by_role('combobox',name='Destination workspace').select_option('other')
+    page.get_by_role('combobox',name='Search workspaces').fill('Research')
+    page.locator('.ws-picker-result[data-workspace-id="other"]').click()
     page.get_by_role('button',name='Confirm workspace transfer').click()
     page.wait_for_function("harness.calls.some(c=>c.workspaceAction==='transfer')")
     assert page.evaluate('harness.calls.at(-1).arg.workspaceId') == 'other'
@@ -1241,6 +1242,75 @@ with sync_playwright() as p:
 
     def saved(id, title=None):
         return {'id':id,'title':title or id,'url':'https://example.com/'+id}
+
+    # Shared keyboard picker: capture a mixed selection, filter by name,
+    # cancel without changes, and use either confirmation mode.
+    data=json.loads(json.dumps(fixture))
+    data['workspaces']=[
+        {'id':'research','name':'Research','status':'open','containerId':identity,'updated':20},
+        {'id':'reading','name':'Reading List','status':'closed','containerId':'firefox-container-1','updated':10},
+        {'id':'archived','name':'Archive','status':'archived','containerId':identity,'updated':5},
+        {'id':'temp','name':'Temporary','status':'open','containerId':identity,'pendingUntitledName':True,'updated':100}]
+    p=disclosure_page(data)
+    pane=p.locator('#workspace-content')
+    pane.focus();p.keyboard.press('Escape')
+    p.locator('[data-tab-id="1"] .ws-main').click(modifiers=['Meta'])
+    p.locator('[data-bookmark-id="root-b"] .ws-main').click(modifiers=['Meta'])
+    before=pane.evaluate('e=>e.scrollTop')
+    p.evaluate("harness.pickerShortcut('move')")
+    search=p.get_by_role('combobox',name='Search workspaces')
+    assert search.evaluate('e=>e===document.activeElement')
+    assert p.locator('.ws-workspace-picker').evaluate("e=>e.parentElement.classList.contains('ws-context-overlay')&&!document.querySelector('#workspace-content').contains(e)")
+    assert pane.evaluate('e=>e.scrollTop')==before
+    assert p.locator('.ws-picker-result[data-workspace-id="temp"]').count()==0
+    search.fill('read')
+    assert p.locator('.ws-picker-result[aria-selected="true"]').get_attribute('data-workspace-id')=='reading'
+    assert p.locator('.ws-workspace-picker .ws-warning').is_visible()
+    search.fill('nothing matches')
+    assert p.get_by_role('button',name='Confirm workspace transfer').is_disabled()
+    search.press('Enter')
+    assert not p.evaluate("harness.calls.some(m=>m.workspaceAction==='transfer')")
+    search.fill('Re')
+    assert p.locator('.ws-picker-result[aria-selected="true"]').get_attribute('data-workspace-id')=='research'
+    p.evaluate('harness.pickerStep(1)')
+    assert p.locator('.ws-picker-result[aria-selected="true"]').get_attribute('data-workspace-id')=='reading'
+    search.press('Control+k')
+    assert p.locator('.ws-picker-result[aria-selected="true"]').get_attribute('data-workspace-id')=='research'
+    search.press('ArrowDown')
+    assert p.locator('.ws-picker-result[aria-selected="true"]').get_attribute('data-workspace-id')=='reading'
+    p.evaluate("()=>{harness.state.tabs.find(t=>t.id===6).title='Refreshed while picking';harness.emit()}")
+    p.get_by_text('Refreshed while picking',exact=True).wait_for()
+    assert search.input_value()=='Re' and search.evaluate('e=>e===document.activeElement')
+    assert p.locator('.ws-picker-result[aria-selected="true"]').get_attribute('data-workspace-id')=='reading'
+    search.press('Escape')
+    p.locator('.ws-workspace-picker').wait_for(state='detached')
+    assert p.locator('.ws-selected').count()==2
+    assert not p.evaluate("harness.calls.some(m=>m.workspaceAction==='transfer')")
+    p.evaluate("harness.pickerShortcut('move')")
+    search.fill('reading');search.press('Shift+Enter')
+    p.wait_for_function("harness.calls.some(m=>m.workspaceAction==='transfer')")
+    payload=p.evaluate("harness.calls.filter(m=>m.workspaceAction==='transfer').at(-1).arg")
+    assert payload['workspaceId']=='reading' and payload['stayInSource'] is True
+    assert payload['sourceWorkspaceId']=='test' and payload['expectedDestinationContainerId']=='firefox-container-1'
+    assert payload['tabIds']==[1] and payload['bookmarkIds']==['root-b']
+    p.locator('.ws-workspace-picker').wait_for(state='detached')
+    assert p.locator('.ws-selected').count()==0
+    p.locator('[data-tab-id="6"] .ws-main').click(modifiers=['Meta'])
+    p.evaluate("harness.pickerShortcut('move',1,false)")
+    search.fill('research');search.press('Enter')
+    p.wait_for_function("harness.calls.filter(m=>m.workspaceAction==='transfer').length===2")
+    payload=p.evaluate("harness.calls.filter(m=>m.workspaceAction==='transfer').at(-1).arg")
+    assert payload['tabIds']==[1] and payload['workspaceId']=='research' and payload['stayInSource'] is False
+    p.locator('.ws-workspace-picker').wait_for(state='detached')
+    p.evaluate("harness.pickerShortcut('switch')")
+    search.fill('arch');search.press('Enter')
+    p.wait_for_function("harness.calls.some(m=>m.workspaceAction==='switchWorkspace')")
+    payload=p.evaluate("harness.calls.find(m=>m.workspaceAction==='switchWorkspace').arg")
+    assert payload=={'sourceWorkspaceId':'test','workspaceId':'archived','expectedDestinationContainerId':identity}
+    p.locator('.ws-workspace-picker').wait_for(state='detached')
+    assert p.evaluate('harness.navigationOrder.pickerId') is None
+    p.close()
+    print('PASS: shared keyboard picker search, selection, refresh, cancel, follow/stay and standalone switch')
 
     # Browser-native pages and files should never clutter the mismatch UI.
     # The same tab becomes eligible for warnings as soon as it navigates to a site.

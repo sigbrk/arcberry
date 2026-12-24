@@ -463,3 +463,42 @@ export function bookmarkSaveMode(tabs, root, {tabIds=[],bookmarkIds=[]}={}) {
   return {mode:roots>1?'group':roots===1&&(hasNew||extend)?'direct':'none',hasNew,roots,extend,canGroup}
 
 }
+
+// Shared destination ranking for move/switch. Exact/prefix/substring matches
+// beat loose subsequences, with recent workspaces breaking equivalent ranks.
+export function workspacePickerChoices(workspaces,query='',{includeNew=false,newOnly=false,currentId=null}={}){
+  const normalize=value=>String(value??'').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().trim()
+  const q=normalize(query),tokens=q.split(/\s+/).filter(Boolean)
+  function score(name){
+    const n=normalize(name)
+    if(!q)return 0
+    if(n===q)return 0
+    if(n.startsWith(q))return 1
+    if(n.includes(q))return 2
+    if(tokens.every(t=>n.includes(t)))return 3
+    let i=0,gap=0,last=-1
+    for(const c of q.replace(/\s+/g,'')){
+      const at=n.indexOf(c,i);if(at<0)return Infinity
+      if(last>=0)gap+=at-last-1
+      last=at;i=at+1
+    }
+    return 4+gap
+  }
+  const choices=newOnly?[]:workspaces.filter(w=>w.id!==currentId&&!w.pendingUntitledName).map(w=>({...w,rank:score(w.name)}))
+    .filter(w=>Number.isFinite(w.rank)).sort((a,b)=>a.rank-b.rank||(b.updated??0)-(a.updated??0)||a.name.localeCompare(b.name)||a.id.localeCompare(b.id))
+  if(includeNew&&(newOnly||!q||Number.isFinite(score('New workspace'))))choices.push({id:'',name:'New workspace',status:'new',rank:0})
+  return choices
+}
+
+// Capture saved rows by bookmark ID so a live/discarded page becoming
+// unopened while the picker is displayed does not lose that explicit item.
+export function workspaceTransferSelection(tabs,arg){
+  if(!Array.isArray(arg.tabIds))return {...arg}
+  const byId=new Map(tabs.map(t=>[t.id,t])),bookmarkIds=new Set(arg.bookmarkIds??[]),tabIds=[]
+  for(const id of new Set(arg.tabIds)){
+    const bid=byId.get(id)?.bookmarkId
+    if(bid)bookmarkIds.add(bid)
+    else tabIds.push(id)
+  }
+  return {...arg,tabIds,bookmarkIds:[...bookmarkIds]}
+}

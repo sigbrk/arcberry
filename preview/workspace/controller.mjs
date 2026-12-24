@@ -24,7 +24,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   // All IDs remain window-scoped; none of this transient state is persisted.
   const displayedNavigation=new Map(),nativeActiveTabs=new Map()
   // UI-only request queued until an opened sidebar publishes its first rows.
-  const pendingBranchSelections=new Map()
+  const pendingBranchSelections=new Map(),pendingWorkspacePickers=new Map()
   let activeSequence=0
   // Owned native successors are session-local, never portable backup data.
   const closeSuccessors=new Map(), closeSuccessorQueues=new Map()
@@ -1860,26 +1860,15 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     await closeHidden(id, target)
     notifyRegistry()
   }
-  // The native link menu is an explicit workspace choice, not an identity
-  // mismatch or a domain-routing candidate. Open in the destination's actual
-  // container from the first request; never recreate or move a source tab.
-  async function openLinkInWorkspace(source,sourceWorkspaceId,targetId,containerId,url) {
-    if(!canSaveBookmarkUrl(url))throw Error('Only HTTP(S) links can be opened in a workspace.')
-    const live=await api.tabs.get(source.id).catch(()=>null)
-    if(!live||live.incognito||live.windowId!==source.windowId||
-      !isManagedWindow(await getWindow(source.windowId))||current(source.windowId)?.id!==sourceWorkspaceId)
-      throw Error('The source workspace changed. Open the link menu again.')
-    const target=registry.workspaces[targetId]
-    if(!target||target.id===sourceWorkspaceId||target.pendingUntitledName||target.containerId!==containerId)
-      throw Error('The destination workspace or container changed. Open the link menu again.')
-    if(!await identityExists(containerId))throw Error('The destination container no longer exists.')
+  async function ensureWorkspaceWindow(target) {
     let id=await openWindowFor(target)
     if(id===null){
-      // Restore in a separate provisional window, never the window where the
-      // user clicked. Native session restoration may return a different ID.
-      const win=await api.windows.create({type:'normal',cookieStoreId:containerId,focused:false})
+      if(!await identityExists(target.containerId))throw Error('The destination container no longer exists.')
+      // Restore in a separate provisional window. Native session
+      // restoration may return a different window ID.
+      const win=await api.windows.create({type:'normal',cookieStoreId:target.containerId,focused:false})
       if(!isManagedWindow(win))throw Error('Firefox did not create a normal workspace window.')
-      const provisional=await newWorkspace(win,containerId,true)
+      const provisional=await newWorkspace(win,target.containerId,true)
       try{
         await capture(win.id,null,{successors:false})
         await restore(win.id,provisional,target.id)
@@ -1898,6 +1887,33 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       }
       id=await openWindowFor(target)
     }
+    if(id===null||current(id)!==target||!isManagedWindow(await getWindow(id)))
+      throw Error('The destination workspace could not be opened.')
+    return id
+  }
+  async function switchWorkspace(id,ws,arg){
+    if(arg.sourceWorkspaceId!==ws.id)throw Error('The source workspace changed. Open the picker again.')
+    const target=registry.workspaces[arg.workspaceId]
+    if(!target||target.id===ws.id||target.pendingUntitledName)throw Error('Choose another workspace.')
+    if(arg.expectedDestinationContainerId!==target.containerId)throw Error('The destination identity changed. Select the workspace again.')
+    const destId=await ensureWorkspaceWindow(target)
+    await focusWorkspaceWindow(destId,target)
+    return true
+  }
+  // The native link menu is an explicit workspace choice, not an identity
+  // mismatch or a domain-routing candidate. Open in the destination's actual
+  // container from the first request; never recreate or move a source tab.
+  async function openLinkInWorkspace(source,sourceWorkspaceId,targetId,containerId,url) {
+    if(!canSaveBookmarkUrl(url))throw Error('Only HTTP(S) links can be opened in a workspace.')
+    const live=await api.tabs.get(source.id).catch(()=>null)
+    if(!live||live.incognito||live.windowId!==source.windowId||
+      !isManagedWindow(await getWindow(source.windowId))||current(source.windowId)?.id!==sourceWorkspaceId)
+      throw Error('The source workspace changed. Open the link menu again.')
+    const target=registry.workspaces[targetId]
+    if(!target||target.id===sourceWorkspaceId||target.pendingUntitledName||target.containerId!==containerId)
+      throw Error('The destination workspace or container changed. Open the link menu again.')
+    if(!await identityExists(containerId))throw Error('The destination container no longer exists.')
+    const id=await ensureWorkspaceWindow(target)
     const index=id===null?null:await firstOrdinaryIndex(id)
     if(id===null||current(id)!==target||target.containerId!==containerId||
       !isManagedWindow(await getWindow(id))||!await identityExists(containerId))
@@ -2129,6 +2145,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     notifyRegistry()
   }
   async function transfer(id, ws, arg, reverse = null, autoRoute = false, replayPromotion = false) {
+    if(arg.sourceWorkspaceId!=null&&arg.sourceWorkspaceId!==ws.id)throw Error('The source workspace changed. Open the picker again.')
     trees.delete(ws.id)
     const source = await tabsFor(id, ws), { nodes } = await treeFor(ws)
     const folder = arg.folderId ? nodes.get(arg.folderId) : null
@@ -2153,20 +2170,17 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     let dest = arg.workspaceId ? registry.workspaces[arg.workspaceId] : null
     if (arg.workspaceId && (!dest || dest.id === ws.id)) throw Error('Choose another workspace.')
     const cid = dest?.containerId ?? ws.containerId
+    if(arg.expectedDestinationContainerId!=null&&arg.expectedDestinationContainerId!==cid)throw Error('The destination identity changed. Select the workspace again.')
     if (!await identityExists(cid)) throw Error('Destination identity no longer exists.')
     selected.filter(t => t.cookieStoreId !== cid).forEach(t => reopenOptions(t, id, cid))
     const destName = String(arg.name ?? folder?.title ?? '').trim()
-    let destId = dest ? await openWindowFor(dest) : null, placeholder = null
+    let destId = dest ? await ensureWorkspaceWindow(dest) : null, placeholder = null
     if (destId === null) {
       const win = await api.windows.create({ type: 'normal', cookieStoreId: cid, focused: false })
       destId = win.id
-      const provisional = await newWorkspace(win, cid, true)
-      if (dest) await restore(destId, provisional, dest.id)
-      else {
-        dest = provisional; dest.fresh = false
-        placeholder = (await api.tabs.query({ windowId: destId }))[0]?.id
-        if (destName) { await api.bookmarks.update(await folderFor(dest), { title: destName }); dest.name = destName; await setTitle(destId, dest) }
-      }
+      dest = await newWorkspace(win, cid, true); dest.fresh = false
+      placeholder = (await api.tabs.query({ windowId: destId }))[0]?.id
+      if (destName) { await api.bookmarks.update(await folderFor(dest), { title: destName }); dest.name = destName; await setTitle(destId, dest) }
     }
     if (placeholder == null && dest.fresh) {
       const existing = await api.tabs.query({windowId:destId})
@@ -2290,7 +2304,15 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     if (!reverse && selected.every(t=>t.cookieStoreId===sourceContainer)) pushUndo({kind:'transfer',source:ws.id,dest:dest.id,
       sourceContainer,destContainer, folderId:folder?.id, bookmarkId:bookmark?.id, bookmarkIds:arg.bookmarkIds, promoted, autoRoute, nodes:originalNodes, trees:originalTrees,
       originalIds:selected.map(t=>t.id), moved:selected.map(t=>map.get(t.id)), branchIds:branch?[...branch.keys()]:[]})
-    if (!autoRoute || selected.some(t=>t.active)) { await api.windows.update(destId,{focused:true}); lastFocused=destId }
+    if (!autoRoute || selected.some(t=>t.active)) {
+      // A picker transfer is already committed. A window-manager failure
+      // must not make it seem as if the move itself needs to be retried.
+      const stay=arg.stayInSource===true&&!reverse&&!autoRoute
+      if(arg.sourceWorkspaceId!=null||stay){
+        try{await focusWorkspaceWindow(stay?id:destId,stay?ws:dest)}
+        catch{map.focusWarning='Items moved, but Firefox could not focus the requested workspace window.'}
+      }else{await api.windows.update(destId,{focused:true});lastFocused=destId}
+    }
     notifyRegistry()
     return map
   }
@@ -2954,7 +2976,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const iconRevision=`${ws.containerId}:${faviconRevision}`
     return { workspace, bookmarkPageTitles:bookmarkPageTitles(nodes,tabs), peekFolders:[...windowPeeks(id,ws)], ...(knownTreeRevision===revision?{}:{root}), treeRevision:revision, tabs, identities, identityMismatchCount:tabs.filter(t=>hasIdentityMismatchWarning(t,ws.containerId)).length, loadedBudget:loadedBudget(), automaticUnloadingPaused:!!registry.automaticUnloadingPaused, navigationSafeMode:safeMode(), navigationRecording:navigationTrace?.windowId===id, autoBackup:{enabled:true,...registry.autoBackup}, appearance:normalizeAppearance(registry.appearance), closeTabPolicy:closeTabPolicy(), folderColors:Object.fromEntries(Object.entries(registry.folderColors??{}).filter(([id])=>nodes.has(id))), transactions:transactions.filter(t=>t.phase!=='committed').map(({id,kind,startedAt,phase,error,input,createdRoots,completedWorkspaces})=>({id,kind,startedAt,phase,error,hasInput:!!input,createdRoots,completedWorkspaces})), faviconRevision:iconRevision, ...(knownTreeRevision===revision&&knownFaviconRevision===iconRevision?{}:{favicons:bookmarkIcons(ws,nodes)}), undoAvailable: !!lastUndo(ws), redoAvailable: !!lastRedo(ws), domainRoutes: registry.domainRoutes ?? [],
       workspaces: Object.values(registry.workspaces).filter(w => w.id !== ws.id).map(w => ({
-        id: w.id, name: w.name, status: [...windows.values()].includes(w.id) ? 'open' : (w.status === 'archived' ? 'archived' : 'closed'), containerId: w.containerId, updated: w.updated })) }
+        id: w.id, name: w.name, status: [...windows.values()].includes(w.id) ? 'open' : (w.status === 'archived' ? 'archived' : 'closed'), containerId: w.containerId, updated: w.updated, pendingUntitledName:!!w.pendingUntitledName })) }
   }
   // Profile settings have a separate, window-independent entry point, but
   // all writes still pass through the same serialized registry command queue.
@@ -3125,6 +3147,31 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     pendingBranchSelections.set(id,{workspaceId:ws.id,tabId,expires:Date.now()+10000})
     return deliverBranchSelection(id)
   }
+  function deliverWorkspacePicker(id){
+    const request=pendingWorkspacePickers.get(id),view=displayedNavigation.get(id)
+    if(!request)return false
+    if(request.workspaceId!==current(id)?.id||Date.now()>request.expires){pendingWorkspacePickers.delete(id);return false}
+    if(view?.workspaceId!==request.workspaceId)return false
+    try{
+      view.port.postMessage({workspacePickerShortcut:true,workspaceId:request.workspaceId,mode:request.mode,activeTabId:request.tabId,allowSelection:request.allowSelection})
+      pendingWorkspacePickers.delete(id);return true
+    }catch{return false}
+  }
+  function queueWorkspacePicker(id,mode,tabId){
+    const ws=current(id)
+    if(!ws)return false
+    const existing=displayedNavigation.get(id)?.workspaceId===ws.id
+    const request={workspaceId:ws.id,mode,tabId,allowSelection:existing,expires:Date.now()+10000}
+    pendingWorkspacePickers.set(id,request)
+    if(deliverWorkspacePicker(id))return true
+    request.allowSelection=false
+    return false
+  }
+  function stepWorkspacePicker(id,ws,direction){
+    const view=displayedNavigation.get(id)
+    if(view?.workspaceId!==ws.id||!Number.isInteger(view.pickerId))return false
+    try{view.port.postMessage({workspacePickerStep:true,workspaceId:ws.id,pickerId:view.pickerId,direction});return true}catch{return false}
+  }
   function connectNavigationSidebar(port){
     if(port.name!=='arcbery-visible-navigation')return
     // runtime.onConnect is extension-local; additionally require our sidebar
@@ -3140,8 +3187,8 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       if(message.available===false){clear();return}
       if(!ws||message.workspaceId!==ws.id||!Array.isArray(message.tabIds)||
         !message.tabIds.every(tid=>Number.isInteger(tid)&&tid>=0))return
-      displayedNavigation.set(windowId,{port,workspaceId:ws.id,tabIds:[...new Set(message.tabIds)],activeTabId:Number.isInteger(message.activeTabId)?message.activeTabId:null})
-      deliverBranchSelection(windowId)
+      displayedNavigation.set(windowId,{port,workspaceId:ws.id,tabIds:[...new Set(message.tabIds)],activeTabId:Number.isInteger(message.activeTabId)?message.activeTabId:null,pickerId:Number.isInteger(message.pickerId)?message.pickerId:null})
+      deliverBranchSelection(windowId);deliverWorkspacePicker(windowId)
     })
     port.onDisconnect.addListener(clear)
   }
@@ -3433,7 +3480,13 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         await api.tabs.update(t.id,{active:true});break
       }
       case 'changeIdentity': return transaction('identity change',async()=>{const before=ws.containerId;await replaceIdentity(id,ws,arg);if(before!==ws.containerId)registry.domainRoutes=(registry.domainRoutes??[]).filter(r=>r.workspaceId!==ws.id);await save();await captureAfterAction(id);notifyRegistry();return true},null,[ws.id])
-      case 'transfer': return transaction('workspace transfer',async()=>{await transfer(id,ws,arg);return true},null,[ws.id,arg.workspaceId])
+      case 'transfer': {
+        if(arg.sourceWorkspaceId!=null&&arg.sourceWorkspaceId!==ws.id)throw Error('The source workspace changed. Open the picker again.')
+        const target=arg.workspaceId?registry.workspaces[arg.workspaceId]:ws
+        if(arg.sourceWorkspaceId!=null&&(!target||arg.workspaceId&&(target.id===ws.id||target.pendingUntitledName)||arg.expectedDestinationContainerId!==target.containerId))throw Error('The destination workspace or identity changed. Select the workspace again.')
+        return transaction('workspace transfer',async()=>{const moved=await transfer(id,ws,arg);return moved.focusWarning?{warning:moved.focusWarning}:true},null,[ws.id,arg.workspaceId])
+      }
+      case 'switchWorkspace': return switchWorkspace(id,ws,arg)
       case 'mergeWorkspace': {
         const source=registry.workspaces[arg.sourceId??ws.id],dest=registry.workspaces[arg.workspaceId]
         if(arg.confirmed!==true||!source||!dest||source.id===dest.id)throw Error('Confirm moving a workspace into a different workspace folder.')
@@ -3686,7 +3739,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     api.windows.onRemoved.addListener(id => { void enqueue(async () => {
       cancelVisibleNavigation(id);visibleNavigationQueues.delete(id)
       // Retain the bumped epoch until queued jobs have seen cancellation.
-      activationRequests.delete(id);displayedNavigation.delete(id);pendingBranchSelections.delete(id);nativeActiveTabs.delete(id);closeSuccessors.delete(id);const ws = current(id); if(navigationTrace?.windowId===id){stopNavigationListeners();navigationTrace=null} windows.delete(id); treeOverrides.delete(id); tabRevisions.delete(id); recent.delete(id); saveDiagnostics.delete(id); sidebarPeeks.delete(id)
+      activationRequests.delete(id);displayedNavigation.delete(id);pendingBranchSelections.delete(id);pendingWorkspacePickers.delete(id);nativeActiveTabs.delete(id);closeSuccessors.delete(id);const ws = current(id); if(navigationTrace?.windowId===id){stopNavigationListeners();navigationTrace=null} windows.delete(id); treeOverrides.delete(id); tabRevisions.delete(id); recent.delete(id); saveDiagnostics.delete(id); sidebarPeeks.delete(id)
       for(const [tid,candidate] of identityCandidates)if(candidate.windowId===id){identityCandidates.delete(tid);pendingIdentityChecks.delete(tid)}
       if (ws) {
         ws.status = [...windows.values()].includes(ws.id) ? 'open' : 'closed'
@@ -3815,8 +3868,21 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       }).catch(warn)})
     }
     api.commands.onCommand.addListener((name, tab) => {
-      if (!['workspace_toggle_bookmarks','workspace_save_active_tab','workspace_close_selection','workspace_close_workspace','workspace_undo','workspace_redo','workspace_new_tab','workspace_mru','workspace_previous_visible_tab','workspace_next_visible_tab','workspace_move_item_up','workspace_move_item_down','workspace_select_tab_branch','workspace_reload_selection','workspace_hard_reload_selection','workspace_unload_selection','workspace_mute_selection','workspace_protect_selection'].includes(name)) return
+      if (!['workspace_toggle_bookmarks','workspace_save_active_tab','workspace_close_selection','workspace_close_workspace','workspace_undo','workspace_redo','workspace_new_tab','workspace_mru','workspace_previous_visible_tab','workspace_next_visible_tab','workspace_move_item_up','workspace_move_item_down','workspace_move_to_workspace','workspace_switch_workspace','workspace_select_tab_branch','workspace_reload_selection','workspace_hard_reload_selection','workspace_unload_selection','workspace_mute_selection','workspace_protect_selection'].includes(name)) return
       if (tab?.incognito) return
+      if(name==='workspace_move_to_workspace'||name==='workspace_switch_workspace'){
+        const mode=name==='workspace_move_to_workspace'?'move':'switch'
+        // Preserve the native keypress target. Existing sidebars capture their
+        // selection before requesting focus; newly opened ones use that tab.
+        const open=()=>{try{Promise.resolve(api.sidebarAction.open()).catch(warn)}catch(err){warn(err)}}
+        if(Number.isInteger(tab?.windowId)){
+          if(current(tab.windowId)&&!queueWorkspacePicker(tab.windowId,mode,tab.id))open()
+        }else{
+          open()
+          void api.windows.getLastFocused().then(win=>{if(isManagedWindow(win))queueWorkspacePicker(win.id,mode,tab?.id)}).catch(warn)
+        }
+        return
+      }
       if(name==='workspace_select_tab_branch'){
         // Opening a closed sidebar requires the native keyboard user gesture.
         // Deliver immediately to an existing sidebar, or when its port is
@@ -3836,6 +3902,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         const action=name==='workspace_previous_visible_tab'?'previousVisibleTab':'nextVisibleTab'
         const dispatch=id=>{
           const ws=current(id);if(!ws)return
+          if(stepWorkspacePicker(id,ws,action==='previousVisibleTab'?-1:1))return
           if(Number.isInteger(tab?.id))traceEvent(id,tab.id,'walker-key',{direction:action==='previousVisibleTab'?-1:1})
           void requestVisibleNavigation(id,ws,action,tab?.id).then(
             ()=>api.runtime.sendMessage({workspaceCommandResult:true,windowId:id,error:''}).catch(()=>{}),

@@ -555,6 +555,18 @@
       },
       "description": "Move tab, bookmark or folder down"
     },
+    "workspace_move_to_workspace": {
+      "suggested_key": {
+        "mac": "MacCtrl+Shift+M"
+      },
+      "description": "Move selected items or current tab to workspace"
+    },
+    "workspace_switch_workspace": {
+      "suggested_key": {
+        "mac": "MacCtrl+Shift+S"
+      },
+      "description": "Switch workspace"
+    },
     "workspace_next_visible_tab": {
       "suggested_key": {
         "mac": "MacCtrl+J"

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createWorkspaceController } from '../../src/workspace/controller.mjs'
-import { TAB_KEY, WINDOW_KEY, STORAGE_KEY, matchingTab, matchesIdentity, hasIdentityMismatchWarning, projectTabs, projectSidebarRows, collapsedTabDescendantCount, liveTabBranch, branchShortcutApplies, captureDragSelection, resolveDragSelection, selectionRowKeyResolver, sidebarSelectionRange, bookmarkToggleSelection, bookmarkSelectionClaimApplies, bookmarkSaveMode, bookmarkSaveIntent, TREE_KEY, siblingCloseTargets, adjacentCloseTargets, recentCloseTarget } from '../../src/workspace/core.mjs'
+import { TAB_KEY, WINDOW_KEY, STORAGE_KEY, matchingTab, matchesIdentity, hasIdentityMismatchWarning, projectTabs, projectSidebarRows, collapsedTabDescendantCount, liveTabBranch, branchShortcutApplies, captureDragSelection, resolveDragSelection, selectionRowKeyResolver, sidebarSelectionRange, bookmarkToggleSelection, bookmarkSelectionClaimApplies, workspacePickerChoices, workspaceTransferSelection, bookmarkSaveMode, bookmarkSaveIntent, TREE_KEY, siblingCloseTargets, adjacentCloseTargets, recentCloseTarget } from '../../src/workspace/core.mjs'
 
 import { mockBrowser, clone } from './mock-browser.mjs'
 
@@ -3021,7 +3021,7 @@ function connectDisplayedOrder(f,id,workspaceId,tabIds){
   const messages=[]
   const port={name:'arcbery-visible-navigation',sender:{url:f.api.runtime.getURL('sidebar.html')},onMessage,onDisconnect,postMessage:m=>messages.push(m)}
   f.api.runtime.onConnect.emit(port)
-  const publish=ids=>onMessage.handlers.forEach(fn=>fn({windowId:id,workspaceId,tabIds:ids}))
+  const publish=(ids,pickerId=null)=>onMessage.handlers.forEach(fn=>fn({windowId:id,workspaceId,tabIds:ids,pickerId}))
   publish(tabIds)
   return {publish,messages,disconnect:()=>onDisconnect.handlers.forEach(fn=>fn())}
 }
@@ -3986,4 +3986,103 @@ test('unload tab tree recursively retains protected descendants and leaves unrel
   assert.deepEqual(after.tabs.map(t=>[t.id,t.parentId,t.folded]),before.tabs.map(t=>[t.id,t.parentId,t.folded]))
   await assert.rejects(f.cmd(id,'selectedTabAction',{tabId:outside.id,action:'unload',includeDescendants:true}),/unpinned tab with child tabs/)
   await assert.rejects(f.cmd(id,'selectedTabAction',{tabId:saved.id,action:'unload',includeDescendants:true}),/unpinned tab with child tabs/)
+})
+
+test('workspace picker ranks exact, prefix, substring and fuzzy names while excluding the current and transient workspaces',()=>{
+  const workspaces=[{id:'current',name:'Project'},{id:'exact',name:'Prójéct',updated:1},{id:'prefix',name:'Project Alpha',updated:2},
+    {id:'contains',name:'Research Project',updated:3},{id:'loose',name:'Pro Ject',updated:4},{id:'other',name:'Personal',updated:5},{id:'temp',name:'Project',pendingUntitledName:true}]
+  assert.deepEqual(workspacePickerChoices(workspaces,'project',{currentId:'current'}).map(w=>w.id),['exact','prefix','contains','loose'])
+  assert.deepEqual(workspacePickerChoices(workspaces,'prjct',{currentId:'current'}).map(w=>w.id).sort(),['contains','exact','loose','prefix'])
+  assert.deepEqual(workspacePickerChoices(workspaces,'no-match',{includeNew:true,currentId:'current'}),[])
+  assert.equal(workspacePickerChoices(workspaces,'',{includeNew:true,currentId:'current'}).at(-1).id,'')
+  assert.deepEqual(workspacePickerChoices(workspaces,'',{includeNew:true,newOnly:true}).map(w=>w.id),[''])
+})
+test('keyboard workspace picker opens the matching sidebar and consumes global K/J only while published',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0],ws=(await f.state(id)).workspace
+  const other=f.addWindow();await f.settle();const s=await f.state(other.id)
+  const unrelated=connectDisplayedOrder(f,other.id,s.workspace.id,s.tabs.map(t=>t.id))
+  let opens=0;f.api.sidebarAction.open=async()=>{opens++}
+  const native=await f.api.tabs.get(a.id)
+  f.api.commands.onCommand.emit('workspace_move_to_workspace',native)
+  assert.equal(opens,1);assert.deepEqual(unrelated.messages,[])
+  const port=connectDisplayedOrder(f,id,ws.id,[a.id])
+  assert.deepEqual(port.messages,[{workspacePickerShortcut:true,workspaceId:ws.id,mode:'move',activeTabId:a.id,allowSelection:false}])
+  f.api.commands.onCommand.emit('workspace_switch_workspace',native)
+  assert.deepEqual(port.messages.at(-1),{workspacePickerShortcut:true,workspaceId:ws.id,mode:'switch',activeTabId:a.id,allowSelection:true})
+  assert.equal(opens,1)
+  port.publish([a.id],7)
+  f.api.commands.onCommand.emit('workspace_previous_visible_tab',native)
+  f.api.commands.onCommand.emit('workspace_next_visible_tab',native)
+  assert.deepEqual(port.messages.slice(-2),[-1,1].map(direction=>({workspacePickerStep:true,workspaceId:ws.id,pickerId:7,direction})))
+  port.publish([a.id]);const count=port.messages.length
+  f.api.commands.onCommand.emit('workspace_next_visible_tab',native);await f.settle()
+  assert.equal(port.messages.length,count)
+})
+test('switch workspace focuses an existing minimized window without altering the source',async()=>{
+  const f=await fixture(),id=f.first.id,source=await f.state(id),w=f.addWindow();await f.settle()
+  await f.cmd(w.id,'initialize',{name:'Research'});await f.settle()
+  const target=(await f.state(w.id)).workspace
+  await f.api.windows.update(id,{focused:true});f.wins.get(w.id).state='minimized'
+  await f.cmd(id,'switchWorkspace',{sourceWorkspaceId:source.workspace.id,workspaceId:target.id,expectedDestinationContainerId:target.containerId});await f.settle()
+  assert.equal(f.wins.size,2);assert.equal(f.wins.get(w.id).focused,true);assert.equal(f.wins.get(w.id).state,'normal')
+  assert.deepEqual((await f.state(id)).tabs.map(t=>t.id),source.tabs.map(t=>t.id))
+})
+test('switch picker restores closed workspace separately and rejects stale source or identity',async()=>{
+  const f=await fixture(),id=f.first.id,source=await f.state(id),w=f.addWindow();await f.settle()
+  await f.cmd(w.id,'initialize',{name:'Research'});const t=(await f.state(w.id)).tabs[0]
+  await f.api.tabs.update(t.id,{url:'https://research.example/'});await f.settle()
+  const target=(await f.state(w.id)).workspace
+  await f.cmd(w.id,'closeWorkspace');await f.settle()
+  const arg={sourceWorkspaceId:source.workspace.id,workspaceId:target.id,expectedDestinationContainerId:target.containerId}
+  await assert.rejects(f.cmd(id,'switchWorkspace',{...arg,sourceWorkspaceId:'stale'}),/source workspace changed/);f.errors.length=0
+  await assert.rejects(f.cmd(id,'switchWorkspace',{...arg,expectedDestinationContainerId:'stale'}),/destination identity changed/);f.errors.length=0
+  assert.equal(f.wins.size,1)
+  await f.cmd(id,'switchWorkspace',arg);await f.settle()
+  const dest=[...f.wins.keys()].find(wid=>wid!==id)
+  assert.equal((await f.state(dest)).workspace.id,target.id);assert.ok(f.wins.get(dest).focused)
+  assert.equal((await f.state(id)).tabs[0].id,source.tabs[0].id)
+  assert.ok((await f.state(dest)).tabs.some(t=>t.url==='https://research.example/'))
+})
+test('picker transfer stays in source or follows destination, including trees and unopened bookmarks',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  const child=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://child.example/',openerTabId:a.id,active:false})
+  const keep=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://keep.example/',active:false})
+  await f.settle();const source=await f.state(id)
+  const closed=f.seedLegacyBookmark({parentId:source.root.id,title:'Closed',url:'https://closed.example/'})
+  const w=f.addWindow();await f.settle();await f.cmd(w.id,'initialize',{name:'Research'});await f.settle()
+  const target=(await f.state(w.id)).workspace,arg={sourceWorkspaceId:source.workspace.id,workspaceId:target.id,expectedDestinationContainerId:target.containerId}
+  await f.api.windows.update(id,{focused:true})
+  await assert.rejects(f.cmd(id,'transfer',{...arg,expectedDestinationContainerId:'stale',tabIds:[a.id]}),/destination workspace or identity changed/);f.errors.length=0
+  assert.ok(f.tabs.has(a.id)&&f.tabs.get(a.id).windowId===id)
+  await f.cmd(id,'transfer',{...arg,tabIds:[a.id],bookmarkIds:[closed.id],stayInSource:true});await f.settle()
+  assert.ok(f.wins.get(id).focused);let moved=await f.state(w.id)
+  assert.equal(moved.tabs.find(t=>t.id===child.id).parentId,a.id);assert.ok(moved.root.children.some(b=>b.id===closed.id))
+  assert.ok(!moved.tabs.some(t=>t.url===closed.url))
+  await f.cmd(id,'transfer',{...arg,tabIds:[keep.id],stayInSource:false});await f.settle()
+  assert.ok(f.wins.get(w.id).focused);assert.ok(f.wins.has(id));assert.ok(f.tabs.get(keep.id).windowId===w.id)
+})
+test('stay-in-source transfer restores a closed destination without leaving focus there',async()=>{
+  const f=await fixture(),id=f.first.id,source=await f.state(id),a=source.tabs[0],w=f.addWindow();await f.settle()
+  await f.cmd(w.id,'initialize',{name:'Research',newIdentity:'Research identity'});const t=(await f.state(w.id)).tabs[0]
+  await f.api.tabs.update(t.id,{url:'https://research.example/'});await f.settle()
+  const target=(await f.state(w.id)).workspace;await f.cmd(w.id,'closeWorkspace');await f.settle()
+  await f.cmd(id,'transfer',{sourceWorkspaceId:source.workspace.id,workspaceId:target.id,expectedDestinationContainerId:target.containerId,tabIds:[a.id],stayInSource:true});await f.settle()
+  const dest=[...f.wins.keys()].find(wid=>wid!==id),moved=await f.state(dest)
+  assert.equal(moved.workspace.id,target.id);assert.equal(moved.tabs.find(t=>t.url===a.url).cookieStoreId,target.containerId)
+  assert.ok(f.wins.get(id).focused);assert.ok((await f.state(id)).tabs.length)
+})
+
+test('picker freezes selected saved rows by bookmark ID even if their native attachment closes',async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId,a=(await f.state(id)).tabs[0]
+  await f.cmd(id,'saveTab',{tabId:a.id})
+  const keep=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://keep.example/',active:true});await f.settle()
+  const source=await f.state(id),bid=source.tabs.find(t=>t.id===a.id).bookmarkId
+  const selection=workspaceTransferSelection(source.tabs,{tabIds:[a.id],bookmarkIds:[]})
+  assert.deepEqual(selection,{tabIds:[],bookmarkIds:[bid]})
+  await f.api.tabs.remove(a.id);await f.settle()
+  const w=f.addWindow();await f.settle();await f.cmd(w.id,'initialize',{name:'Destination'});await f.settle()
+  const target=(await f.state(w.id)).workspace
+  await f.cmd(id,'transfer',{...selection,sourceWorkspaceId:source.workspace.id,workspaceId:target.id,expectedDestinationContainerId:target.containerId});await f.settle()
+  const moved=await f.state(w.id)
+  assert.ok(moved.root.children.some(b=>b.id===bid));assert.ok(!moved.tabs.some(t=>t.url===a.url));assert.ok(f.tabs.has(keep.id))
 })
