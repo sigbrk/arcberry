@@ -8,7 +8,7 @@ from playwright.sync_api import sync_playwright
 
 source = Path(__file__).resolve().parents[2] / 'preview/workspace'
 core = (source / 'core.mjs').read_text().replace('export ', '')
-sidebar = (source / 'sidebar.mjs').read_text().split('\n', 1)[1]
+sidebar = (source / 'picker-view.mjs').read_text().split('\n', 1)[1].replace('export ', '') + '\n' + (source / 'sidebar.mjs').read_text().split('\n', 2)[2]
 correct = 'firefox-container-1'
 wrong = 'firefox-container-2'
 

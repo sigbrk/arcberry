@@ -4086,3 +4086,85 @@ test('picker freezes selected saved rows by bookmark ID even if their native att
   const moved=await f.state(w.id)
   assert.ok(moved.root.children.some(b=>b.id===bid));assert.ok(!moved.tabs.some(t=>t.url===a.url));assert.ok(f.tabs.has(keep.id))
 })
+
+function installToolbarPicker(f,{fail=false}={}){
+  const popups=new Map(),opens=[],ports=[]
+  f.api.browserAction={
+    async setPopup({windowId,popup}){if(popup===null)popups.delete(windowId);else popups.set(windowId,popup)},
+    async openPopup({windowId}){
+      opens.push(windowId)
+      if(fail)throw Error('Native popup unavailable')
+      const messages=[],listeners=[],disconnectListeners=[]
+      const port={name:'arcbery-toolbar-picker',sender:{url:popups.get(windowId)},onMessage:{addListener:fn=>listeners.push(fn)},onDisconnect:{addListener:fn=>disconnectListeners.push(fn)},postMessage:m=>messages.push(m)}
+      const popup={windowId,messages,submit:(workspaceId,stay=false)=>listeners.forEach(fn=>fn({action:'submit',workspaceId,stay})),close:()=>disconnectListeners.forEach(fn=>fn())}
+      ports.push(popup);f.api.runtime.onConnect.emit(port)
+    }
+  }
+  return {popups,opens,ports}
+}
+test('native workspace switch picker is window-scoped, routes global K/J and resets the toolbar on dismissal',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0]
+  const other=f.addWindow();await f.settle();await f.cmd(other.id,'initialize',{name:'Research'});await f.settle()
+  const target=(await f.state(other.id)).workspace
+  await f.api.windows.update(id,{focused:true})
+  const ui=installToolbarPicker(f);let sidebarOpens=0;f.api.sidebarAction.open=async()=>{sidebarOpens++}
+  const before=f.wins.size,native=await f.api.tabs.get(a.id)
+  f.api.commands.onCommand.emit('workspace_switch_workspace',native);await f.settle()
+  assert.deepEqual(ui.opens,[id]);assert.equal(sidebarOpens,0);assert.equal(f.wins.size,before);assert.equal(ui.popups.size,1)
+  const popup=ui.ports[0]
+  assert.equal(popup.messages[0].init.mode,'switch')
+  assert.ok(popup.messages[0].init.workspaces.some(w=>w.id===target.id))
+  f.api.commands.onCommand.emit('workspace_previous_visible_tab',native)
+  f.api.commands.onCommand.emit('workspace_next_visible_tab',native)
+  assert.deepEqual(popup.messages.slice(-2),[{direction:-1},{direction:1}])
+  popup.close();await f.settle();assert.equal(ui.popups.size,0);assert.equal(f.wins.size,before)
+  f.api.commands.onCommand.emit('workspace_switch_workspace',native);await f.settle()
+  assert.equal(ui.opens.length,2)
+  ui.ports[1].submit(target.id);await f.settle()
+  assert.equal(f.wins.get(other.id).focused,true);assert.equal(f.wins.size,before);assert.equal(f.tabs.get(a.id).windowId,id)
+  ui.ports[1].close();await f.settle();assert.equal(ui.popups.size,0)
+})
+test('native move picker captures sidebar selection before opening and keeps unopened bookmarks by ID',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0],cid=f.identity.cookieStoreId
+  const b=await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://move.example/',active:false})
+  await f.settle();const source=await f.state(id)
+  const saved=f.seedLegacyBookmark({parentId:source.root.id,title:'Closed',url:'https://closed.example/'})
+  const other=f.addWindow();await f.settle();await f.cmd(other.id,'initialize',{name:'Research'});await f.settle()
+  const dest=(await f.state(other.id)).workspace
+  await f.api.windows.update(id,{focused:true})
+  const sidebar=connectDisplayedOrder(f,id,source.workspace.id,[a.id,b.id]),ui=installToolbarPicker(f)
+  const seen=[]
+  f.api.runtime.sendMessage=async m=>{
+    if(m.workspacePickerSelection){
+      assert.equal(ui.opens.length,0);assert.equal(m.activeTabId,a.id)
+      return {workspaceId:source.workspace.id,arg:{tabIds:[b.id],bookmarkIds:[saved.id]},selectionKey:'captured'}
+    }
+    if(m.pickerMoveResult)seen.push(m)
+  }
+  f.api.commands.onCommand.emit('workspace_move_to_workspace',await f.api.tabs.get(a.id));await f.settle()
+  assert.equal(ui.ports[0].messages[0].init.mode,'move')
+  assert.deepEqual(sidebar.messages,[])
+  ui.ports[0].submit(dest.id,true);ui.ports[0].submit(dest.id,true);await f.settle()
+  assert.equal(f.tabs.get(a.id).windowId,id);assert.equal(f.tabs.get(b.id).windowId,other.id)
+  assert.ok((await f.state(other.id)).root.children.some(n=>n.id===saved.id))
+  assert.ok(f.wins.get(id).focused);assert.equal(seen.length,1);assert.equal(seen[0].selectionKey,'captured')
+  ui.ports[0].close();await f.settle();assert.equal(ui.popups.size,0)
+})
+test('native picker rejects invalid destination and cancellation leaves source intact',async()=>{
+  const f=await fixture(),id=f.first.id,source=await f.state(id),a=source.tabs[0],ui=installToolbarPicker(f)
+  f.api.commands.onCommand.emit('workspace_move_to_workspace',await f.api.tabs.get(a.id));await f.settle()
+  const p=ui.ports[0];p.submit('unknown');await f.settle()
+  assert.match(p.messages.at(-1).result.error,/Choose a workspace/)
+  p.close();await f.settle()
+  assert.equal(ui.popups.size,0);assert.equal(f.tabs.get(a.id).windowId,id);assert.equal(f.wins.size,1)
+})
+test('native picker open failure restores normal toolbar click and falls back to existing sidebar picker',async()=>{
+  const f=await fixture(),id=f.first.id,source=await f.state(id),a=source.tabs[0],ui=installToolbarPicker(f,{fail:true})
+  let sidebarOpens=0;f.api.sidebarAction.open=async()=>{sidebarOpens++}
+  f.api.commands.onCommand.emit('workspace_move_to_workspace',await f.api.tabs.get(a.id));await f.settle()
+  assert.equal(ui.popups.size,0);assert.equal(sidebarOpens,1)
+  const sidebar=connectDisplayedOrder(f,id,source.workspace.id,[a.id])
+  assert.equal(sidebar.messages[0].workspacePickerShortcut,true)
+  assert.equal(sidebar.messages[0].mode,'move')
+  assert.equal(f.wins.size,1)
+})

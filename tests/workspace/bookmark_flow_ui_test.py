@@ -57,7 +57,7 @@ with sync_playwright() as p:
     page.evaluate("""()=>{const storage=new Map();Object.defineProperty(window,'sessionStorage',{value:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)}});if(!crypto.subtle)Object.defineProperty(crypto,'subtle',{value:{digest:async(algorithm,buf)=>new Uint8Array(await testDigest(Array.from(new Uint8Array(buf)))).buffer}});if(!crypto.randomUUID)Object.defineProperty(crypto,'randomUUID',{value:()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('').replace(/^(........)(....)(....)(....)(............)$/,'$1-$2-$3-$4-$5')})}""")
     def module(path):
         return re.sub(r"^import [\s\S]*? from ['\"][^'\"]+['\"]\s*;?\n",'',(root/path).read_text(),flags=re.M).replace('export ','')
-    files=['src/workspace/core.mjs','src/workspace/backup.mjs','src/workspace/auto-backup.mjs','tests/workspace/mock-browser.mjs','src/workspace/controller.mjs']
+    files=['src/workspace/core.mjs','src/workspace/picker-view.mjs','src/workspace/backup.mjs','src/workspace/auto-backup.mjs','tests/workspace/mock-browser.mjs','src/workspace/controller.mjs']
     page.evaluate('async()=>{\n'+'\n'.join(module(f) for f in files)+'\n'+setup+'\n'+module('src/workspace/sidebar.mjs')+'\n}')
     page.locator('.ws-identity').wait_for()
     ids=page.evaluate('harness.ids')

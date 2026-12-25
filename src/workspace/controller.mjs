@@ -1,7 +1,7 @@
 import { backupPaths, dayNumber, weekNumber, writeBackup } from './auto-backup.mjs'
 import { BACKUP_FORMAT, portableTree, sealBackup, verifyBackup, verifyImportedTree } from './backup.mjs'
 import { DEFAULT_CONTAINER, WINDOW_KEY, TAB_KEY, TREE_KEY, STORAGE_KEY, isBlank, isManagedWindow,
-  flattenBookmarks, validBinding, collapsedClosures, matchingTab, canAutoReopen, untitledWorkspaceNumber, domainOf, markdownLinks, inSplitView, isManagementPage, matchesIdentity, hasIdentityMismatchWarning, faviconOrigin, normalizeAppearance, parseLinkImport, tabDescendants, flattenTabBranch, bookmarkSaveMode, bookmarkSaveIntent, bookmarkAttachmentPath, bookmarkTarget, bookmarkUrlKind, titleLooksLikeAddress, canSaveBookmarkUrl, projectTabs, projectSidebarRows, siblingCloseTargets, adjacentCloseTargets, recentCloseTarget } from './core.mjs'
+  flattenBookmarks, validBinding, collapsedClosures, matchingTab, canAutoReopen, untitledWorkspaceNumber, domainOf, markdownLinks, inSplitView, isManagementPage, matchesIdentity, hasIdentityMismatchWarning, faviconOrigin, normalizeAppearance, parseLinkImport, tabDescendants, flattenTabBranch, bookmarkSaveMode, bookmarkSaveIntent, bookmarkAttachmentPath, bookmarkTarget, bookmarkUrlKind, titleLooksLikeAddress, canSaveBookmarkUrl, projectTabs, projectSidebarRows, siblingCloseTargets, adjacentCloseTargets, recentCloseTarget, workspacePickerChoices, workspaceTransferSelection } from './core.mjs'
 
 // One writer protects workspace mutations. Interactive commands take precedence
 // over view refreshes and maintenance; slow observation reads run outside it.
@@ -25,6 +25,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   const displayedNavigation=new Map(),nativeActiveTabs=new Map()
   // UI-only request queued until an opened sidebar publishes its first rows.
   const pendingBranchSelections=new Map(),pendingWorkspacePickers=new Map()
+  const toolbarPickers=new Map();let toolbarPickerSequence=0
   let activeSequence=0
   // Owned native successors are session-local, never portable backup data.
   const closeSuccessors=new Map(), closeSuccessorQueues=new Map()
@@ -266,6 +267,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   }
   const setupUrl = api.runtime.getURL('workspace/setup.html')
   const settingsUrl = api.runtime.getURL('workspace/settings.html')
+  const toolbarPickerUrl = api.runtime.getURL('workspace/picker.html')
   const emptyUrl = url => isBlank(url) || url === setupUrl
   let lastFocused = null
   const USER=0, VIEW=1, MAINTENANCE=2
@@ -2966,6 +2968,10 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
   const sidebarPeeks=new Map()
   function windowPeeks(id,ws){let entry=sidebarPeeks.get(id);if(entry?.workspaceId!==ws.id){entry={workspaceId:ws.id,folders:new Map()};sidebarPeeks.set(id,entry)}return entry.folders}
   function sidebarRows(id,ws,tabs,root){return projectSidebarRows(tabs.filter(t=>t.url!==setupUrl),root,{shelfVisible:ws.bookmarksVisible,expanded:ws.expanded,peekFolders:windowPeeks(id,ws)})}
+  const pickerWorkspaces=ws=>Object.values(registry.workspaces).filter(w=>w.id!==ws.id).map(w=>({
+    id:w.id,name:w.name,status:[...windows.values()].includes(w.id)?'open':w.status==='archived'?'archived':'closed',
+    containerId:w.containerId,updated:w.updated,pendingUntitledName:!!w.pendingUntitledName
+  }))
   async function state(id, knownTreeRevision, knownFaviconRevision, prepared=null) {
     const ws = current(id)
     if (!ws) return { unmanaged: true }
@@ -2975,8 +2981,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     sidebarRows(id,ws,tabs,root)
     const iconRevision=`${ws.containerId}:${faviconRevision}`
     return { workspace, bookmarkPageTitles:bookmarkPageTitles(nodes,tabs), peekFolders:[...windowPeeks(id,ws)], ...(knownTreeRevision===revision?{}:{root}), treeRevision:revision, tabs, identities, identityMismatchCount:tabs.filter(t=>hasIdentityMismatchWarning(t,ws.containerId)).length, loadedBudget:loadedBudget(), automaticUnloadingPaused:!!registry.automaticUnloadingPaused, navigationSafeMode:safeMode(), navigationRecording:navigationTrace?.windowId===id, autoBackup:{enabled:true,...registry.autoBackup}, appearance:normalizeAppearance(registry.appearance), closeTabPolicy:closeTabPolicy(), folderColors:Object.fromEntries(Object.entries(registry.folderColors??{}).filter(([id])=>nodes.has(id))), transactions:transactions.filter(t=>t.phase!=='committed').map(({id,kind,startedAt,phase,error,input,createdRoots,completedWorkspaces})=>({id,kind,startedAt,phase,error,hasInput:!!input,createdRoots,completedWorkspaces})), faviconRevision:iconRevision, ...(knownTreeRevision===revision&&knownFaviconRevision===iconRevision?{}:{favicons:bookmarkIcons(ws,nodes)}), undoAvailable: !!lastUndo(ws), redoAvailable: !!lastRedo(ws), domainRoutes: registry.domainRoutes ?? [],
-      workspaces: Object.values(registry.workspaces).filter(w => w.id !== ws.id).map(w => ({
-        id: w.id, name: w.name, status: [...windows.values()].includes(w.id) ? 'open' : (w.status === 'archived' ? 'archived' : 'closed'), containerId: w.containerId, updated: w.updated, pendingUntitledName:!!w.pendingUntitledName })) }
+      workspaces:pickerWorkspaces(ws) }
   }
   // Profile settings have a separate, window-independent entry point, but
   // all writes still pass through the same serialized registry command queue.
@@ -3153,26 +3158,121 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     if(request.workspaceId!==current(id)?.id||Date.now()>request.expires){pendingWorkspacePickers.delete(id);return false}
     if(view?.workspaceId!==request.workspaceId)return false
     try{
-      view.port.postMessage({workspacePickerShortcut:true,workspaceId:request.workspaceId,mode:request.mode,activeTabId:request.tabId,allowSelection:request.allowSelection})
+      view.port.postMessage({workspacePickerShortcut:true,workspaceId:request.workspaceId,mode:request.mode,activeTabId:request.tabId,allowSelection:request.allowSelection,...(request.source?{source:request.source}:{})})
       pendingWorkspacePickers.delete(id);return true
     }catch{return false}
   }
-  function queueWorkspacePicker(id,mode,tabId){
+  function queueWorkspacePicker(id,mode,tabId,source=null){
     const ws=current(id)
     if(!ws)return false
     const existing=displayedNavigation.get(id)?.workspaceId===ws.id
-    const request={workspaceId:ws.id,mode,tabId,allowSelection:existing,expires:Date.now()+10000}
+    const request={workspaceId:ws.id,mode,tabId,allowSelection:existing,source,expires:Date.now()+10000}
     pendingWorkspacePickers.set(id,request)
     if(deliverWorkspacePicker(id))return true
     request.allowSelection=false
     return false
   }
+  // Keyboard commands use a native browser-action panel, not a new OS
+  // window. Temporarily attach the popup only to the originating window;
+  // ordinary toolbar clicks continue to toggle the sidebar after dismissal.
+  async function releaseToolbarPicker(session){
+    const id=session.id
+    if(toolbarPickers.get(id)!==session||session.closing)return
+    session.closing=true;clearTimeout(session.timer)
+    try{await api.browserAction.setPopup({windowId:id,popup:null})}
+    catch(err){if(current(id))warn(err)}
+    finally{if(toolbarPickers.get(id)===session)toolbarPickers.delete(id)}
+  }
+  function postPicker(session,message){
+    try{session.port?.postMessage(message)}catch{}
+  }
+  function openSidebarPicker(id,mode,tabId,source=null){
+    if(!queueWorkspacePicker(id,mode,tabId,source)){
+      try{Promise.resolve(api.sidebarAction.open()).catch(warn)}catch(err){warn(err)}
+    }
+  }
+  function openToolbarPicker(id,mode,tabId){
+    const ws=current(id);if(!ws)return
+    // A contextual sidebar picker already owns this window’s navigation.
+    if(Number.isInteger(displayedNavigation.get(id)?.pickerId)||!api.browserAction?.openPopup||!api.browserAction?.setPopup){
+      openSidebarPicker(id,mode,tabId);return
+    }
+    const existing=toolbarPickers.get(id)
+    if(existing){if(!existing.closing)postPicker(existing,{focus:true});return}
+    // Capture explicit logical selections before Firefox moves native focus.
+    const allowSelection=displayedNavigation.get(id)?.workspaceId===ws.id
+    const askSelection=activeTabId=>mode==='move'&&allowSelection?api.runtime.sendMessage({
+      workspacePickerSelection:true,windowId:id,workspaceId:ws.id,activeTabId,allowSelection
+    }).catch(()=>undefined):null
+    const selection=Number.isInteger(tabId)?askSelection(tabId):null
+    const session={id,mode,workspaceId:ws.id,url:toolbarPickerUrl+'#'+(++toolbarPickerSequence),port:null,closing:false,busy:false}
+    toolbarPickers.set(id,session)
+    void trackObservation(async()=>{
+      try{
+        if(mode==='move'&&!Number.isInteger(tabId))tabId=(await api.tabs.query({windowId:id})).find(t=>t.active)?.id
+        const reply=selection??askSelection(tabId)
+        const captured=reply?await boundedRead(reply,new Error('Arcbery sidebar did not return its selection. Retry the shortcut.')).catch(err=>{
+          void api.runtime.sendMessage({workspaceCommandResult:true,windowId:id,error:String(err.message??err)}).catch(()=>{})
+          return {ignore:true}
+        }):null
+        if(captured?.ignore||mode==='move'&&!Number.isInteger(tabId)||current(id)!==ws||session.closing){
+          if(toolbarPickers.get(id)===session&&!session.closing)toolbarPickers.delete(id);return
+        }
+        if(captured?.workspaceId&&captured.workspaceId!==ws.id)throw Error('The source workspace changed. Open the picker again.')
+        session.arg=mode==='move'?(captured?.arg??workspaceTransferSelection(ws.snapshot??[],{tabIds:[tabId]})):{}
+        session.selectionKey=captured?.selectionKey??null
+        session.workspace={id:ws.id,containerId:ws.containerId}
+        session.workspaces=pickerWorkspaces(ws)
+        await api.browserAction.setPopup({windowId:id,popup:session.url})
+        if(session.closing)return
+        // No indefinite stale action on a failed launch or abandoned preload.
+        session.timer=setTimeout(()=>{if(!session.port)void releaseToolbarPicker(session)},5000)
+        session.timer.unref?.()
+        await api.browserAction.openPopup({windowId:id})
+      }catch(err){
+        await releaseToolbarPicker(session)
+        // E.g. older Firefox requires a user gesture or the toolbar is hidden.
+        // Don't open a sidebar in a different window if focus changed.
+        const focused=await api.windows.getLastFocused().catch(()=>null)
+        if(focused?.id===id&&current(id)===ws)openSidebarPicker(id,mode,tabId,session.arg?{arg:session.arg}:null)
+        else warn(err)
+      }
+    }).catch(warn)
+  }
+  function connectToolbarPicker(port){
+    const session=[...toolbarPickers.values()].find(s=>s.url===port.sender?.url)
+    if(!session||session.closing||session.port||!session.arg)return
+    session.port=port;clearTimeout(session.timer)
+    port.onDisconnect.addListener(()=>void releaseToolbarPicker(session))
+    port.onMessage.addListener(message=>{
+      if(session.closing||session.busy||session.done||message?.action!=='submit')return
+      const move=session.mode==='move',choice=workspacePickerChoices(session.workspaces,'',{includeNew:move,currentId:session.workspaceId}).find(w=>w.id===message.workspaceId)
+      if(!choice){postPicker(session,{result:{error:'Choose a workspace.'}});return}
+      session.busy=true
+      const target={sourceWorkspaceId:session.workspaceId,...(choice.id?{workspaceId:choice.id,expectedDestinationContainerId:choice.containerId}:{expectedDestinationContainerId:session.workspace.containerId})}
+      void trackObservation(async()=>{
+        try{
+          const result=await requestCommand(session.id,move?'transfer':'switchWorkspace',move?{...session.arg,...target,stayInSource:message.stay===true}:target)
+          session.done=true
+          if(move)void api.runtime.sendMessage({workspaceCommandResult:true,windowId:session.id,workspaceId:session.workspaceId,selectionKey:session.selectionKey,pickerMoveResult:result}).catch(()=>{})
+          postPicker(session,{result})
+        }catch(err){postPicker(session,{result:{error:String(err.message??err)}})}
+        finally{session.busy=false}
+      }).catch(warn)
+    })
+    void api.contextualIdentities.query({}).then(identities=>{
+      if(!session.closing)postPicker(session,{init:{mode:session.mode,workspace:session.workspace,workspaces:session.workspaces,identities}})
+    }).catch(err=>postPicker(session,{error:String(err.message??err)}))
+  }
   function stepWorkspacePicker(id,ws,direction){
+    const session=toolbarPickers.get(id)
+    if(session?.workspaceId===ws.id&&!session.closing){postPicker(session,{direction});return true}
     const view=displayedNavigation.get(id)
     if(view?.workspaceId!==ws.id||!Number.isInteger(view.pickerId))return false
     try{view.port.postMessage({workspacePickerStep:true,workspaceId:ws.id,pickerId:view.pickerId,direction});return true}catch{return false}
   }
   function connectNavigationSidebar(port){
+    if(port.name==='arcbery-toolbar-picker'){connectToolbarPicker(port);return}
     if(port.name!=='arcbery-visible-navigation')return
     // runtime.onConnect is extension-local; additionally require our sidebar
     // document, not a content script or an arbitrary extension page.
@@ -3739,6 +3839,7 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     api.windows.onRemoved.addListener(id => { void enqueue(async () => {
       cancelVisibleNavigation(id);visibleNavigationQueues.delete(id)
       // Retain the bumped epoch until queued jobs have seen cancellation.
+      const toolbarPicker=toolbarPickers.get(id);if(toolbarPicker)void releaseToolbarPicker(toolbarPicker);
       activationRequests.delete(id);displayedNavigation.delete(id);pendingBranchSelections.delete(id);pendingWorkspacePickers.delete(id);nativeActiveTabs.delete(id);closeSuccessors.delete(id);const ws = current(id); if(navigationTrace?.windowId===id){stopNavigationListeners();navigationTrace=null} windows.delete(id); treeOverrides.delete(id); tabRevisions.delete(id); recent.delete(id); saveDiagnostics.delete(id); sidebarPeeks.delete(id)
       for(const [tid,candidate] of identityCandidates)if(candidate.windowId===id){identityCandidates.delete(tid);pendingIdentityChecks.delete(tid)}
       if (ws) {
@@ -3872,15 +3973,8 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
       if (tab?.incognito) return
       if(name==='workspace_move_to_workspace'||name==='workspace_switch_workspace'){
         const mode=name==='workspace_move_to_workspace'?'move':'switch'
-        // Preserve the native keypress target. Existing sidebars capture their
-        // selection before requesting focus; newly opened ones use that tab.
-        const open=()=>{try{Promise.resolve(api.sidebarAction.open()).catch(warn)}catch(err){warn(err)}}
-        if(Number.isInteger(tab?.windowId)){
-          if(current(tab.windowId)&&!queueWorkspacePicker(tab.windowId,mode,tab.id))open()
-        }else{
-          open()
-          void api.windows.getLastFocused().then(win=>{if(isManagedWindow(win))queueWorkspacePicker(win.id,mode,tab?.id)}).catch(warn)
-        }
+        if(Number.isInteger(tab?.windowId))openToolbarPicker(tab.windowId,mode,tab.id)
+        else void api.windows.getLastFocused().then(win=>{if(isManagedWindow(win))openToolbarPicker(win.id,mode,tab?.id)}).catch(warn)
         return
       }
       if(name==='workspace_select_tab_branch'){

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="color-scheme" content="light dark">
+  <title>Arcbery workspace picker</title>
+  <link rel="stylesheet" href="sidebar.css">
+  <link rel="stylesheet" href="picker.css">
+</head>
+<body>
+  <main id="workspace-shell">
+    <section class="ws-confirm-delete ws-workspace-picker">
+      <input class="ws-picker-search" type="search" autofocus aria-label="Search workspaces" placeholder="Search workspaces…">
+      <p id="picker-status" role="status">Loading workspaces…</p>
+    </section>
+  </main>
+  <script type="module" src="picker.mjs"></script>
+</body>
+</html>
