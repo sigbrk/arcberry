@@ -62,9 +62,37 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 #workspace-shell .ws-line button { padding: 3px 4px; }
 .ws-selection-count { white-space: nowrap; font-size: 11px; opacity: .9; }
 .ws-selection-count[hidden] { display: none !important; }
-.ws-menu { position: fixed; z-index: 10001; display: flex; flex-direction: column; gap: 2px; min-width: 150px; max-width: calc(100vw - 8px); padding: 4px; border: 1px solid light-dark(#cdd1da,#474d57); border-radius: 7px; box-shadow: 0 5px 15px #0004; background: light-dark(#fff,#292d35); color: light-dark(#272b32,#e3e6ec); color-scheme: light dark; font: 12px/1.35 system-ui,sans-serif; }
-.ws-menu-item { text-align: left; padding: 6px 8px; background: transparent; border: 0; color: inherit; font: inherit; border-radius: 4px; cursor: pointer; }
-.ws-menu-item:hover,.ws-menu-item:focus-visible { background: light-dark(#e6e8ed,#414754); outline: none; }
+/* Floating menu: translucent material over the sidebar, with the Arcbery
+ * accent reserved for the hovered/focused command. Keep the whole border box
+ * inside the existing 4px viewport inset, including on narrow sidebars. */
+.ws-menu {
+  position:fixed; z-index:10001; display:flex; flex-direction:column; gap:1px; box-sizing:border-box;
+  min-width:min(176px,calc(100vw - 8px)); max-width:calc(100vw - 8px); max-height:calc(100vh - 8px);
+  padding:5px; border:1px solid light-dark(#93929d55,#e1dced29); border-radius:12px;
+  background:light-dark(#f8f8fc,#2b2c31); color:light-dark(#292831,#f1eff5); color-scheme:light dark;
+  box-shadow:0 10px 28px #0004,0 2px 7px #0002,inset 0 1px 0 light-dark(#fffc,#ffffff14);
+  font:14px/1.35 system-ui,sans-serif; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin;
+}
+@supports (backdrop-filter:blur(1px)) {
+  .ws-menu { background:light-dark(rgb(248 248 252 / .88),rgb(43 44 49 / .86)); backdrop-filter:blur(16px) saturate(125%); }
+}
+.ws-menu-item {
+  flex:0 0 auto; min-width:0; text-align:start; padding:5px 11px; overflow-wrap:anywhere;
+  background:transparent; border:0; color:inherit; font:inherit; border-radius:7px; cursor:pointer;
+}
+.ws-menu-item:hover,.ws-menu-item:focus-visible {
+  background:light-dark(#6945b3,#7952c3); color:#fff; outline:none;
+}
+.ws-menu-item:focus-visible { outline:1px solid light-dark(#4b2e8a,#d0b7fb); outline-offset:-1px; }
+.ws-menu-item:active { background:light-dark(#54368f,#6742a9); }
+@media (prefers-reduced-transparency:reduce) {
+  .ws-menu { background:light-dark(#f8f8fc,#2b2c31); backdrop-filter:none; }
+}
+@media (forced-colors:active) {
+  .ws-menu { background:Canvas; color:CanvasText; border-color:ButtonBorder; backdrop-filter:none; box-shadow:none; }
+  .ws-menu-item { color:CanvasText; }
+  .ws-menu-item:is(:hover,:focus-visible,:active) { forced-color-adjust:none; background:Highlight; color:HighlightText; outline:1px solid Highlight; outline-offset:-1px; }
+}
 
 .ws-confirm-delete,.ws-rename-form,.ws-name-form { border-radius: 6px; padding: 6px; flex-shrink: 0; }
 .ws-confirm-delete p { margin: 2px 0 6px; font-size: 11px; overflow-wrap: anywhere; }
@@ -122,7 +150,6 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 .ws-favicon { height: 18px; }
 .ws-tree-stem { top: calc(50% + 9px); }
 #workspace-shell .ws-identity { font-size: 12px; padding: 4px 5px; }
-.ws-menu { font-size: 14px; max-height: calc(100vh - 8px); overflow-y: auto; }
 
 /* The frame separates the scrollable rows from floating contextual panels.
  * Overlays don't consume row space; large panels scroll independently. */

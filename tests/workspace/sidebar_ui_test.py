@@ -730,7 +730,22 @@ with sync_playwright() as p:
     assert pill_style(page.locator('#workspace-tabs [data-tab-id="3"]')) == light
     print('PASS: collapsed layout retains tabs and identity only')
     page.locator('.ws-identity').click(button='right')
-    page.get_by_role('menuitem',name='Show bookmarks').click()
+    context=page.get_by_role('menu')
+    show_bookmarks=page.get_by_role('menuitem',name='Show bookmarks')
+    show_bookmarks.hover()
+    original_scheme=page.evaluate("matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'")
+    for scheme, highlight in [('light','rgb(105, 69, 179)'),('dark','rgb(121, 82, 195)')]:
+        page.emulate_media(color_scheme=scheme)
+        material=context.evaluate('''e=>{const s=getComputedStyle(e);return [s.borderRadius,s.paddingTop,s.boxSizing,s.backgroundColor,s.backdropFilter]}''')
+        assert material[:3]==['12px','5px','border-box'], material
+        if page.evaluate("CSS.supports('backdrop-filter','blur(1px)')"):
+            assert material[3].startswith('rgba(') and 'blur(16px)' in material[4], material
+        assert show_bookmarks.evaluate('''e=>{const s=getComputedStyle(e);return [s.borderRadius,s.backgroundColor,s.color]}''')==['7px',highlight,'rgb(255, 255, 255)']
+        assert context.evaluate('''e=>{const r=e.getBoundingClientRect();return r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight}''')
+    page.emulate_media(forced_colors='active')
+    assert context.evaluate("e=>getComputedStyle(e).backdropFilter")=='none'
+    page.emulate_media(color_scheme=original_scheme,forced_colors='none')
+    show_bookmarks.click()
     page.locator('#workspace-bookmarks').wait_for()
     print('PASS: reopen shelf through identity context menu')
     page.locator('.ws-identity').click()
