@@ -732,15 +732,19 @@ with sync_playwright() as p:
     page.locator('.ws-identity').click(button='right')
     context=page.get_by_role('menu')
     show_bookmarks=page.get_by_role('menuitem',name='Show bookmarks')
+    assert context.locator('[role=separator]').count() >= 2
+    assert context.locator('[role=separator]:first-child,[role=separator]:last-child,[role=separator]+[role=separator]').count()==0
+    assert context.locator('[role=menuitem][title]').count()==0
+    assert show_bookmarks.bounding_box()['height']==24
     show_bookmarks.hover()
     original_scheme=page.evaluate("matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'")
-    for scheme, highlight in [('light','rgb(105, 69, 179)'),('dark','rgb(121, 82, 195)')]:
+    for scheme, highlight in [('light','rgb(20, 100, 210)'),('dark','rgb(35, 107, 218)')]:
         page.emulate_media(color_scheme=scheme)
         material=context.evaluate('''e=>{const s=getComputedStyle(e);return [s.borderRadius,s.paddingTop,s.boxSizing,s.backgroundColor,s.backdropFilter]}''')
-        assert material[:3]==['12px','5px','border-box'], material
-        if page.evaluate("CSS.supports('backdrop-filter','blur(1px)')"):
-            assert material[3].startswith('rgba(') and 'blur(16px)' in material[4], material
-        assert show_bookmarks.evaluate('''e=>{const s=getComputedStyle(e);return [s.borderRadius,s.backgroundColor,s.color]}''')==['7px',highlight,'rgb(255, 255, 255)']
+        assert material[:3]==['11px','4px','border-box'], material
+        if page.evaluate("CSS.supports('backdrop-filter','blur(1px)') && !matchMedia('(prefers-reduced-transparency: reduce)').matches"):
+            assert material[3].startswith('rgba(') and 'blur(10px)' in material[4], material
+        assert show_bookmarks.evaluate('''e=>{const s=getComputedStyle(e);return [s.borderRadius,s.backgroundColor,s.color]}''')==['6px',highlight,'rgb(255, 255, 255)']
         assert context.evaluate('''e=>{const r=e.getBoundingClientRect();return r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight}''')
     page.emulate_media(forced_colors='active')
     assert context.evaluate("e=>getComputedStyle(e).backdropFilter")=='none'

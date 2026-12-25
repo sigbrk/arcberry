@@ -62,34 +62,40 @@ body.workspace-mode #root_container { position: absolute; inset: 0; visibility: 
 #workspace-shell .ws-line button { padding: 3px 4px; }
 .ws-selection-count { white-space: nowrap; font-size: 11px; opacity: .9; }
 .ws-selection-count[hidden] { display: none !important; }
-/* Floating menu: translucent material over the sidebar, with the Arcbery
- * accent reserved for the hovered/focused command. Keep the whole border box
- * inside the existing 4px viewport inset, including on narrow sidebars. */
+/* Menus sit on top of the tab tree. Keep the viewport inset even when
+ * a long label wraps or a tall menu needs its own scrollbar. */
 .ws-menu {
-  position:fixed; z-index:10001; display:flex; flex-direction:column; gap:1px; box-sizing:border-box;
+  position:fixed; z-index:10001; display:flex; flex-direction:column; box-sizing:border-box;
   min-width:min(176px,calc(100vw - 8px)); max-width:calc(100vw - 8px); max-height:calc(100vh - 8px);
-  padding:5px; border:1px solid light-dark(#93929d55,#e1dced29); border-radius:12px;
-  background:light-dark(#f8f8fc,#2b2c31); color:light-dark(#292831,#f1eff5); color-scheme:light dark;
-  box-shadow:0 10px 28px #0004,0 2px 7px #0002,inset 0 1px 0 light-dark(#fffc,#ffffff14);
-  font:14px/1.35 system-ui,sans-serif; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin;
+  padding:4px; border:1px solid light-dark(#00000020,#ffffff1c); border-radius:11px;
+  background:light-dark(#f6f6f7,#303031); color:light-dark(#252527,#e7e7e9); color-scheme:light dark;
+  box-shadow:0 8px 24px #0003,0 1px 4px #0002;
+  font:13px/18px system-ui,sans-serif; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin;
 }
 @supports (backdrop-filter:blur(1px)) {
-  .ws-menu { background:light-dark(rgb(248 248 252 / .88),rgb(43 44 49 / .86)); backdrop-filter:blur(16px) saturate(125%); }
+  .ws-menu {
+    background:light-dark(rgb(250 250 251 / .76),rgb(43 43 44 / .65));
+    backdrop-filter:blur(10px) saturate(70%);
+  }
 }
 .ws-menu-item {
-  flex:0 0 auto; min-width:0; text-align:start; padding:5px 11px; overflow-wrap:anywhere;
-  background:transparent; border:0; color:inherit; font:inherit; border-radius:7px; cursor:pointer;
+  flex:0 0 auto; min-width:0; text-align:start; padding:3px 11px; overflow-wrap:anywhere;
+  background:transparent; border:0; color:inherit; font:inherit; border-radius:6px; cursor:default;
+}
+.ws-menu-separator {
+  flex:none; margin:5px 11px; border-block-start:1px solid light-dark(#00000026,#ffffff26);
 }
 .ws-menu-item:hover,.ws-menu-item:focus-visible {
-  background:light-dark(#6945b3,#7952c3); color:#fff; outline:none;
+  background:light-dark(#1464d2,#236bda); color:#fff; outline:none;
 }
-.ws-menu-item:focus-visible { outline:1px solid light-dark(#4b2e8a,#d0b7fb); outline-offset:-1px; }
-.ws-menu-item:active { background:light-dark(#54368f,#6742a9); }
+.ws-menu-item:focus-visible { outline:1px solid light-dark(#113f91,#bfd8ff); outline-offset:-1px; }
+.ws-menu-item:active { background:light-dark(#1054af,#1c5dbf); }
 @media (prefers-reduced-transparency:reduce) {
-  .ws-menu { background:light-dark(#f8f8fc,#2b2c31); backdrop-filter:none; }
+  .ws-menu { background:light-dark(#f6f6f7,#303031); backdrop-filter:none; }
 }
 @media (forced-colors:active) {
   .ws-menu { background:Canvas; color:CanvasText; border-color:ButtonBorder; backdrop-filter:none; box-shadow:none; }
+  .ws-menu-separator { border-color:GrayText; }
   .ws-menu-item { color:CanvasText; }
   .ws-menu-item:is(:hover,:focus-visible,:active) { forced-color-adjust:none; background:Highlight; color:HighlightText; outline:1px solid Highlight; outline-offset:-1px; }
 }

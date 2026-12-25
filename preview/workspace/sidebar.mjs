@@ -218,8 +218,17 @@ function init() {
   function contextMenu(e, items, {bottom=false} = {}) {
     e.preventDefault(); e.stopPropagation(); closeMenu()
     menu = h('div', 'ws-menu'); menu.setAttribute('role', 'menu')
-    for (const [label, action] of items) {
+    // Conditional groups may be empty. Only insert a divider between actions.
+    let separate=false
+    for (const entry of items) {
+      if(entry===null){separate=!!menu.childElementCount;continue}
+      if(separate){
+        const divider=h('div','ws-menu-separator')
+        divider.setAttribute('role','separator');menu.append(divider);separate=false
+      }
+      const [label,action]=entry
       const item = btn(label, label, () => { closeMenu(); action() }, 'ws-menu-item')
+      item.removeAttribute('title')
       item.setAttribute('role', 'menuitem'); menu.append(item)
     }
     document.body.append(menu)
@@ -529,8 +538,8 @@ function init() {
     return [...(mode==='direct'?[[label,()=>groupSelected(args)]]:[]),
       ...(includeTransfer?[['Move to workspace…', () => offerTransfer(args)]]:[]),
       ...(n>1&&canGroup?[['Create folder…',()=>groupSelected(args,true)]]:[]),
-      ...(n>1?tabActionMenu(args):[]), ['Copy as Markdown',()=>copyMarkdown(args)],
-      ...(n>1?[[args.bookmarkIds.length?'Close selected tabs / unload folders':`Close ${n} tabs`,closeSelectedItems]]:[])]
+      ...(n>1?[null,...tabActionMenu(args)]:[]), ['Copy as Markdown',()=>copyMarkdown(args)],
+      ...(n>1?[null,[args.bookmarkIds.length?'Close selected tabs / unload folders':`Close ${n} tabs`,closeSelectedItems]]:[])]
   }
   function tabContext(e, tab) {
     selectForContext(tabKey(tab.id))
@@ -544,11 +553,11 @@ function init() {
         ['Move to workspace…',()=>offerTransfer(args)],
         ...(tab.bookmarkId&&saveMode.canGroup?[['Create folder…',()=>groupSelected(args,true)]]:[]),
         [tab.protected?'Remove tab protection':'Protect tab from unloading',()=>run('protectTab',{tabId:tab.id,protected:!tab.protected})],
-        ['New child tab',()=>run('newTab',{parentId:tab.id})],
+        null, ['New child tab',()=>run('newTab',{parentId:tab.id})],
         ...(flattenTabBranch(state.tabs,tab.id,state.workspace.bookmarksVisible)?[['Flatten tree',()=>run('flattenTabs',{tabId:tab.id})]]:[]),
         ...tabActionMenu(args).slice(0,3),
         ...(!tab.bookmarkId&&flattenTabBranch(state.tabs,tab.id,state.workspace.bookmarksVisible)?[['Unload tab tree',()=>unloadSelectedTabs({tabId:tab.id,includeDescendants:true})]]:[]),
-        ...selectionMenu({includeTransfer:false,saveMode}))
+        null, ...selectionMenu({includeTransfer:false,saveMode}))
       if(tab.bookmarkId){const b=flattenBookmarks(state.root).get(tab.bookmarkId);if(b)items.push(...bookmarkActions(b));}else items.push(['Rename…',()=>editTab(tab)]);
       if(tab.bookmarkId)items.push(['Reset to original bookmark URL',()=>run('resetBookmark',{tabId:tab.id})],['Remove bookmark (keep tab)',()=>run('removeLiveBookmark',{tabId:tab.id})],['Detach live tab from bookmark',()=>run('detach',{tabId:tab.id})])
       const domain=domainOf(tab.url)
@@ -559,7 +568,7 @@ function init() {
       }
     } else items.push(...selectionMenu())
     if(n===1&&!args.bookmarkIds.length){
-      items.push(['Close tab',()=>run('closeTabs',args)])
+      items.push(null,['Close tab',()=>run('closeTabs',args)])
       if(state.tabs.some(t=>t.parentId===tab.id))items.push(['Close tab branch',()=>run('closeTabs',{...args,includeDescendants:true})])
     }
     contextMenu(e,items)
@@ -571,10 +580,10 @@ function init() {
     if(b.url)items.push(['Copy URL',()=>copyUrl(b.url)],['Move to workspace…',()=>offerTransfer({bookmarkId:b.id})],['Create folder…',()=>groupSelected({tabIds:[],bookmarkIds:[b.id]},true)])
     // Repair live descendants of a saved folder without moving that folder.
     if(!b.url&&bookmarkSaveMode(state.tabs,state.root,{bookmarkIds:[b.id]}).extend)items.push(['Save child tabs',()=>groupSelected({tabIds:[],bookmarkIds:[b.id]})])
-    items.push(...bookmarkActions(b))
+    items.push(null,...bookmarkActions(b))
     if(!b.url&&b.children?.some(c=>c.type!=='separator'))items.push(['Flatten tree',()=>run('flattenFolder',{folderId:b.id})])
-    if(!b.url)items.push(['Folder color…',()=>contextMenu(e,folderColors.map(([label,color])=>[label,()=>run('folderColor',{folderId:b.id,color})]))],['Create folder…',()=>folderForm(b.id)],['Import links…',()=>openBulk(b.id)],['Unload folder tabs',async()=>{try{const r=await msg('unloadFolder',{folderId:b.id});if(r?.error)throw Error(r.error);report(`Unloaded ${r.unloaded} tabs · ${r.remaining} retained${Object.keys(r.reasons??{}).length?' ('+Object.entries(r.reasons).map(([reason,n])=>`${n} ${reason}`).join(', ')+')':''}.`);lastKey='';schedule()}catch(err){error=String(err.message??err);lastKey='';schedule()}}],['Create workspace from folder…',()=>offerTransfer({folderId:b.id,newOnly:true})],['Move to workspace…',()=>offerTransfer({folderId:b.id})],['Copy as Markdown',()=>copyMarkdown({bookmarkId:b.id})],['Delete folder',()=>deleteFolder(b.id)])
-    else items.push(['Copy as Markdown',()=>copyMarkdown({bookmarkId:b.id})],['Remove bookmark',()=>run('removeBookmark',{workspaceId:state.workspace.id,bookmarkId:b.id})])
+    if(!b.url)items.push(null,['Folder color…',()=>contextMenu(e,folderColors.map(([label,color])=>[label,()=>run('folderColor',{folderId:b.id,color})]))],['Create folder…',()=>folderForm(b.id)],['Import links…',()=>openBulk(b.id)],['Unload folder tabs',async()=>{try{const r=await msg('unloadFolder',{folderId:b.id});if(r?.error)throw Error(r.error);report(`Unloaded ${r.unloaded} tabs · ${r.remaining} retained${Object.keys(r.reasons??{}).length?' ('+Object.entries(r.reasons).map(([reason,n])=>`${n} ${reason}`).join(', ')+')':''}.`);lastKey='';schedule()}catch(err){error=String(err.message??err);lastKey='';schedule()}}],['Create workspace from folder…',()=>offerTransfer({folderId:b.id,newOnly:true})],['Move to workspace…',()=>offerTransfer({folderId:b.id})],['Copy as Markdown',()=>copyMarkdown({bookmarkId:b.id})],null,['Delete folder',()=>deleteFolder(b.id)])
+    else items.push(['Copy as Markdown',()=>copyMarkdown({bookmarkId:b.id})],null,['Remove bookmark',()=>run('removeBookmark',{workspaceId:state.workspace.id,bookmarkId:b.id})])
     contextMenu(e,items)
   }
   async function deleteFolder(folderId) {
@@ -755,7 +764,7 @@ function init() {
       const items = identityChoices.map(i=>[`${i.cookieStoreId===ws.containerId?'✓ ':''}${i.name}`,()=>{
         if(i.cookieStoreId!==ws.containerId || tabs.some(t=>hasIdentityMismatchWarning(t,i.cookieStoreId))) {pendingIdentity={containerId:i.cookieStoreId,nameLabel:i.name};render()}
       }])
-      items.push(['Create identity…',()=>{pendingIdentity={create:true};render()}])
+      items.push(null,['Create identity…',()=>{pendingIdentity={create:true};render()}])
       contextMenu(e,items)
     },'ws-identity')
     const color = identities.find(i=>i.cookieStoreId===ws.containerId)?.colorCode
@@ -764,7 +773,7 @@ function init() {
     // menu is opened from the header or the optional footer.
     const footerSubmenu = items=>contextMenu({preventDefault(){},stopPropagation(){},clientX:10,clientY:appearance.showHeader?65:innerHeight-50},items)
     const actions = () => [
-      ['Delete workspace permanently…',()=>{deleteTarget=ws.id;render()}],
+      ['Delete workspace permanently…',()=>{deleteTarget=ws.id;render()}],null,
       ...(state.undoAvailable?[['Forget last undo action',()=>run('dismissUndo')]]:[]),
       ...(classic?[['Switch to classic Sidebery',switchClassic]]:[]),
       ['Diagnostics…',()=>footerSubmenu([
@@ -774,13 +783,13 @@ function init() {
       ['Arcbery settings…',openSettings],
       ['Automatic unloading…',()=>footerSubmenu([0,15,30,60,120].map(minutes=>[`${(ws.unloadMinutes??0)===minutes?'✓ ':''}${minutes?`After ${minutes} minutes`:'Off'}`,()=>run('unloadPolicy',{minutes})]))],
       ...(workspaces.length?[['Move workspace into folder…',()=>{pendingMerge=ws.id;render()}]]:[]),
-      ['Rename workspace…',beginWorkspaceRename],
+      ['Rename workspace…',beginWorkspaceRename],null,
       ['Unload workspace now',()=>run('suspend')],
       ['Previous tab',()=>run('mru')],
       ['Import links…',()=>openBulk(root.id)],
       ...(state.redoAvailable?[['Redo last Arcbery action',()=>run('redo')]]:[]),
       ...(state.undoAvailable?[['Undo last Arcbery action',()=>run('undo')]]:[]),
-      ['Manage workspaces…',()=>{launcher=!launcher;render()}],
+      null,['Manage workspaces…',()=>{launcher=!launcher;render()}],
       ['Switch workspace…',()=>openPicker('switch')],
       ['New tab',()=>run('newTab')],
       ['Create folder…',()=>folderForm(root.id)],
@@ -811,7 +820,7 @@ function init() {
       },'ws-identity-mismatch')
       warning.addEventListener('contextmenu',e=>contextMenu(e,[
         ...mismatchedTabs.map(t=>[`${t.title||t.url||'Untitled tab'} · ${identityName(t.cookieStoreId)}`,()=>goToMismatch(t.id)]),
-        ['Repair container mismatches…',()=>{pendingIdentity={containerId:ws.containerId,nameLabel:identityName(ws.containerId)};render()}]
+        null,['Repair container mismatches…',()=>{pendingIdentity={containerId:ws.containerId,nameLabel:identityName(ws.containerId)};render()}]
       ]))
       footer.append(warning)
     }
