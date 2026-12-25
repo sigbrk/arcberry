@@ -1,6 +1,12 @@
 /* Native toolbar panel: size to contents, never create a browser window. */
 body { margin: 0; color-scheme: light dark; }
-#workspace-shell { position: static; width: 340px; border-radius: 0; padding: 8px; overflow: visible; }
-#workspace-shell .ws-workspace-picker { max-height: none; padding: 8px; }
+#workspace-shell { position: static; width: 340px; border-radius: 0; padding: 12px; overflow: visible; }
+/* Firefox supplies the frame. Keep the shared sidebar selection and field accents. */
+#workspace-shell .ws-workspace-picker {
+  max-height: none; padding: 0; border: 0; background: transparent; color: inherit;
+}
+#workspace-shell .ws-workspace-picker input.ws-picker-search:focus { background: var(--ws-hover); }
+#workspace-shell .ws-picker-result[aria-selected="true"] { color: var(--ws-current-text); }
+#workspace-shell .ws-picker-result[aria-selected="true"] .ws-picker-detail { color: inherit; opacity: .9; }
 #workspace-shell .ws-picker-results { max-height: 300px; }
 #workspace-shell #picker-status { margin: 8px; }
