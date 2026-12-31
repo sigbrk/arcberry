@@ -241,6 +241,17 @@ function init() {
   const bookmarkKey = id => `b:${id}`
   const selectionArgs = () => ({tabIds:[...selected].filter(k=>k.startsWith('t:')).map(k=>Number(k.slice(2))),
     bookmarkIds:[...selected].filter(k=>k.startsWith('b:')).map(k=>k.slice(2))})
+  // Each open sidebar receives the request. Only the target window may answer.
+  browser.runtime.onMessageExternal?.addListener((message,sender)=>{
+    if(message?.action!=='getTabSelection'||message.version!==1||message.windowId!==win.id)return
+    if(!sender.id||sender.tab||!sender.url?.startsWith('moz-extension://'))return
+    return browser.windows.getCurrent({populate:true}).then(current=>{
+      if(!current.focused||current.incognito||current.type!=='normal'||current.id!==win.id||
+          !state?.workspace||classicMode||shell.hidden)return
+      const live=new Set(current.tabs.filter(t=>!t.incognito).map(t=>t.id))
+      return {version:1,tabIds:selectionArgs().tabIds.filter(id=>live.has(id))}
+    })
+  })
   function updateSelection() {
     const resolve=selectionRowKeyResolver(state?.tabs??[],renderedBookmarks)
     for (const row of shell.querySelectorAll('[data-selection-key]')) {

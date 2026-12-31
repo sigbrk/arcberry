@@ -2,6 +2,10 @@
 
 This records the standalone Arcbery development releases. For current behavior, use the [user guide](WORKSPACES.md). Older implementation notes may describe behavior superseded by later versions.
 
+## v0.59
+
+- Let other Firefox extensions request the focused workspace's selected live tab IDs through the read-only [selection API](WORKSPACES.md#selection-api). Firefox's native highlights and the active tab stay unchanged.
+
 ## v0.58
 
 - Group multiple selected tabs or bookmarks inside their deepest common containing folder instead of moving them to the bookmark shelf root. Temporary live bookmark children inherit their saved ancestor's containing folder. Preserve explicit destinations, single-branch saving and undo/redo.

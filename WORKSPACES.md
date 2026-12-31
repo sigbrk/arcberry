@@ -1,6 +1,6 @@
 # Arcbery — user guide
 
-Current development release: **v0.58**. The maintained extension is the standalone `preview/` build for Firefox 128 or later (some newer browser features require newer Firefox versions). See the [project repository](https://github.com/KRIEGER-04/arcberry) for source, issues and release history.
+Current development release: **v0.59**. The maintained extension is the standalone `preview/` build for Firefox 128 or later (some newer browser features require newer Firefox versions). See the [project repository](https://github.com/KRIEGER-04/arcberry) for source, issues and release history.
 
 ## Install and upgrade
 
@@ -56,6 +56,21 @@ Opening or closing a bookmark folder or live tab branch keeps the clicked row at
 - **Close selected tabs or unload selected folders** closes explicitly selected live tabs and discards eligible live descendants of selected folders. Unopened bookmarks are ignored and folder contents are not deleted. Protected explicit closures require confirmation. With no valid focused-sidebar or explicit active-branch selection, the shortcut falls back to closing the current ordinary tab in the managed window. Modifier selection explicitly focuses the sidebar list and preserves that focus through redraws. For Cmd+W to dispatch Arcbery's batch close command, clear Firefox's native Close Tab binding in `about:keyboard` and assign Cmd+W to the extension command. The native shortcut does not know about Arcbery's independent selection; if remapping is unavailable, use another extension shortcut or the selection context menu.
 - Double-click a tab, bookmark or folder label to rename it; workspace header names use a single click. The editor starts with select-all, then permits ordinary caret placement and mouse text selection. Enter or blur saves; Escape cancels. Dragging rows is disabled while editing. Ordinary tab names are custom labels, independent of the website title. Newly saved, unrenamed page bookmarks automatically follow the saved page’s title; the last observed title remains visible after unloading or closing. Renaming a bookmark fixes its displayed title. Existing and older imported bookmarks have no reliable title-provenance information and retain their names; use **Follow page title** in the bookmark context menu to opt in, or **Keep current title** to stop following. Automatic title changes do not rewrite native bookmark titles, URLs or folder names, or add undo entries. Portable v1 backups preserve following titles in optional metadata; old backups remain importable.
 - The single-live-tab menu includes Copy URL, Mute/Unmute, Move to workspace, Protect/Remove protection, New child tab, Reload, Hard reload and **Unload tab**. Unloading discards the page without closing its native tab or changing the tree or bookmark. With a multi-selection, **Unload N tabs** applies to selected live tabs, retaining protected, loading, audible, sharing and otherwise ineligible tabs. **Unload tab tree** appears immediately below **Unload tab** for unpinned parents and unloads their entire live subtree, including folded children, with the same eligibility checks. The multi-selection menu applies reload, hard reload, mute/unmute and protection to explicitly selected live tabs (not unopened bookmarks or folder descendants). Mixed mute/protection toggles enable the state on all selected tabs; when all have it enabled, the toggle disables it. The audio/protection and close controls on a selected live row also respect the range. Native browser commands cannot be intercepted universally; the five assignable Arcbery tab-action shortcuts use the same focused-sidebar or explicit active-branch selection rule as batch close and otherwise target the active tab.
+
+## Selection API
+
+An installed Firefox extension can query the open workspace sidebar from its background page or toolbar popup. Pass the Firefox window ID of the focused normal window. The sidebar accepts requests from extension pages outside tabs. It ignores content scripts, web pages, private windows, other windows and unsupported versions.
+
+```js
+const { id: windowId } = await browser.windows.getCurrent()
+const selection = await browser.runtime.sendMessage(
+  'workspace-preview-dev@local.invalid',
+  { action: 'getTabSelection', version: 1, windowId }
+).catch(() => undefined)
+// Example response: { version: 1, tabIds: [17, 31] }
+```
+
+An empty selection returns an empty array. Only selected rows with an open Firefox tab are included, including live bookmarks. Unopened bookmarks, folders and unselected children are excluded. The request does not activate, highlight or load anything. A missing reply means the selection is unavailable. Callers should bound their wait, recheck tab membership in the requested window and use their own permissions to read any tab data. IDs are temporary and must not be reused across browser sessions.
 
 ## Keyboard shortcuts
 

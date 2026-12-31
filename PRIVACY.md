@@ -4,6 +4,8 @@ This describes the maintained standalone Arcbery extension, not the retained ups
 
 ## Local data
 
+While the sidebar is open, other installed extensions can request the selected tab IDs for the focused, non-private Firefox window from a background page or popup. This local, read-only API returns the protocol version and tab IDs only. It sends no titles, URLs, bookmark IDs or workspace details. Extensions with their own tab access may associate those IDs with browsing activity.
+
 Arcbery uses Firefox's native tab, bookmark, contextual identity and session APIs. It stores workspace identities, names, URLs, titles, tree relationships, bookmark associations, appearance/settings, cached site icons and recovery metadata locally. Saved bookmark trees are native Firefox bookmarks. The extension does not implement telemetry, advertising, remote synchronization or an external favicon lookup service. It uses site icons supplied by Firefox rather than querying a third-party favicon provider. The preview manifest declares no required data collection.
 
 Firefox's own features, such as bookmark synchronization, downloads, network requests and site storage, are governed by the browser's settings and the relevant services; they are not disabled by Arcbery.

@@ -3,6 +3,7 @@ Run: python tests/workspace/sidebar_ui_test.py (requires Playwright + Chromium).
 """
 import json
 import os
+import sys
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
@@ -50,9 +51,11 @@ const activeSignal=tabId=>listeners.forEach(fn=>fn({workspaceActiveTab:true,wind
 window.harness = {calls, state, toggle:()=>{toggle();emit()}, emit, activeSignal, activationGate:null, clipboard:'', closeShortcut:async(windowId=1,activeTabId=state.tabs.find(t=>t.active)?.id)=>{for(const fn of listeners){const result=await fn({workspaceCloseShortcut:true,windowId,activeTabId});if(result!==undefined)return result}return null}, bookmarkShortcut:async()=>{for(const fn of listeners){const result=await fn({workspaceBookmarkShortcut:true,windowId:1,activeTabId:state.tabs.find(t=>t.active)?.id});if(result!==undefined)return result}return null}, reorderShortcut:async(windowId=1,activeTabId=state.tabs.find(t=>t.active)?.id)=>{for(const fn of listeners){const result=await fn({workspaceReorderShortcut:true,windowId,activeTabId});if(result!==undefined)return result}return null}, tabActionShortcut:async(activeTabId=state.tabs.find(t=>t.active)?.id)=>{for(const fn of listeners){const result=await fn({workspaceTabActionShortcut:true,windowId:1,activeTabId});if(result!==undefined)return result}return null}, closeResult:m=>listeners.forEach(fn=>fn({workspaceCommandResult:true,windowId:1,error:'',...m}))};
 Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{harness.clipboard=text}}});
 const browser = {
-  windows:{getCurrent:async()=>({id:1,type:'normal',incognito:false})},
+  windows:{getCurrent:async()=>({id:1,type:'normal',incognito:false,focused:true,tabs:state.tabs,...harness.windowChanges})},
   sidebarAction:{close:async()=>{}},
   runtime:{getURL:p=>'moz-extension://test/'+p, connect:({name})=>({onDisconnect:{addListener(){}},onMessage:{addListener(fn){harness.branchShortcut=tabId=>fn({workspaceSelectBranchShortcut:true,workspaceId:state.workspace.id,tabId});harness.pickerShortcut=(mode,activeTabId=state.tabs.find(t=>t.active)?.id,allowSelection=true)=>fn({workspacePickerShortcut:true,workspaceId:state.workspace.id,mode,activeTabId,allowSelection});harness.pickerStep=direction=>fn({workspacePickerStep:true,workspaceId:state.workspace.id,pickerId:harness.navigationOrder?.pickerId,direction})}},postMessage:message=>{harness.navigationOrder=message;harness.navigationPortName=name}}), openOptionsPage:async()=>{calls.push({openOptionsPage:true})}, onMessage:{addListener:fn=>listeners.push(fn)},
+    onMessageExternal:{addListener:fn=>{harness.external=(patch={},sender={id:'reader@example.org',url:'moz-extension://reader/background.html'})=>
+      fn({action:'getTabSelection',version:1,windowId:1,...patch},sender)}},
     sendMessage:async m=>{
       if(m.workspaceAction==='state'){harness.stateReads=(harness.stateReads??0)+1;return structuredClone(state);}
       calls.push(structuredClone(m));
@@ -92,7 +95,7 @@ with sync_playwright() as p:
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
     # Verify startup and live surfaces using the actual standalone HTML.
-    startup=page.context.new_page()
+    startup=browser.new_page()
     startup.set_viewport_size({'width':360,'height':780})
     preview_html=(root/'preview/sidebar.html').read_text()
     startup.set_content(preview_html.replace('<link rel="stylesheet" href="workspace/sidebar.css">','<style>'+(source/'sidebar.css').read_text()+'</style>').replace('<script type="module" src="workspace/sidebar.mjs"></script>',''))
@@ -139,6 +142,27 @@ with sync_playwright() as p:
             page.emulate_media(color_scheme=original_scheme)
     assert (root/'preview/workspace/sidebar.css').read_bytes() == (source/'sidebar.css').read_bytes()
     assert (root/'preview/workspace/sidebar.mjs').read_bytes() == (source/'sidebar.mjs').read_bytes()
+    # Query the actual multi-selection, including a live bookmark but excluding an unopened one.
+    page.locator('.ws-content').focus()
+    page.keyboard.press('Escape')
+    for selector in ('[data-tab-id="1"]','[data-tab-id="3"]','[data-bookmark-id="root-b"]'):
+        page.locator(selector+' .ws-main').click(modifiers=['Meta'])
+    assert page.evaluate("harness.external()")=={'version':1,'tabIds':[1,3]}
+    for patch in [{'windowId':2},{'version':2},{'action':'closeSelection'}]:
+        assert page.evaluate("patch=>harness.external(patch)",patch) is None
+    for sender in [{},{'id':'reader','url':'https://example.org'},{'id':'reader','url':'moz-extension://reader/page','tab':{'id':1}}]:
+        assert page.evaluate("sender=>harness.external({},sender)",sender) is None
+    for changes in [{'focused':False},{'incognito':True},{'type':'popup'}]:
+        assert page.evaluate("changes=>{harness.windowChanges=changes;return harness.external()}",changes) is None
+    assert page.evaluate("()=>{harness.windowChanges={tabs:[{id:3}]};return harness.external()}")=={'version':1,'tabIds':[3]}
+    page.evaluate("delete harness.windowChanges")
+    page.keyboard.press('Escape')
+    assert page.evaluate("harness.external()")=={'version':1,'tabIds':[]}
+    print('PASS: external selection is read-only and window scoped')
+    if '--selection-api' in sys.argv:
+        assert not errors, errors
+        browser.close()
+        sys.exit(0)
     # Keep one native activation reply pending while switching away. A
     # loading-driven passive refresh between down/up must not lose the click.
     page.evaluate("harness.activationGate={tabId:6};harness.state.tabs.find(t=>t.id===6).loading=true;harness.emit()")

@@ -6,7 +6,7 @@
 
 Arcbery is a standalone Firefox extension designed for a workspace-centric browsing workflow. Each workspace occupies a Firefox window and has an assigned container, persistent bookmark shelf and live tab tree. Saved research stays organized even when its pages are unloaded or its window is closed.
 
-**Current development release:** v0.58 · Firefox 128+ · unsigned temporary add-on.
+**Current development release:** v0.59 · Firefox 128+ · unsigned temporary add-on.
 
 ## Features
 
@@ -15,6 +15,7 @@ Arcbery is a standalone Firefox extension designed for a workspace-centric brows
 - **Live bookmarks:** native bookmark folders, on-demand opening, temporary child tabs, explicit branch saving, bulk link import and Markdown export.
 - **Tree tabs:** nested live children, subtree-preserving drag-and-drop and workspace moves; closing a parent promotes surviving children.
 - **Fast interaction:** prioritized commands, virtualized large trees, sidebar-order keyboard navigation, range and multi-selection, selection-aware close/unload.
+- **Extension integration:** other Firefox add-ons can read selected live tab IDs in the focused workspace through the [selection API](WORKSPACES.md#selection-api).
 - **Organization:** inline renaming, plain-text URL copying, per-folder colors, configurable unloading, protected tabs and supported undo/redo.
 - **Appearance:** light/dark pill highlights, indented borders, stable icon alignment, adjustable text size, row height/spacing and optional fixed workspace header.
 - **Recovery:** portable JSON backups, rotating local automatic backups, interrupted-operation checkpoints and an offline Zen Browser migration tool.
@@ -26,7 +27,7 @@ Use a dedicated Firefox profile for development testing. Download an install ZIP
 ```sh
 git clone https://github.com/KRIEGER-04/arcberry.git
 cd arcberry
-python3 tools/package-preview.py arcbery-install-v0.58.zip
+python3 tools/package-preview.py arcbery-install-v0.59.zip
 ```
 
 Open `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on**, then choose the generated ZIP or `preview/manifest.json` in the checkout. Click the Arcbery toolbar button to open the sidebar. The repository/source ZIP itself is not an installable extension.
@@ -103,7 +104,7 @@ python3 tests/workspace/zen_import_test.py
 python3 tests/workspace/zen_anonymize_test.py
 
 # Build a ZIP with the extension manifest at its root
-python3 tools/package-preview.py arcbery-install-v0.58.zip
+python3 tools/package-preview.py arcbery-install-v0.59.zip
 ```
 
 Optional browser UI tests use Python Playwright and Chromium; see [Contributing](CONTRIBUTING.md). Keep shared files in `src/workspace/` and `preview/workspace/` synchronized. The packaging script enforces this. See [validation notes](docs/workspace/test-results.txt).
