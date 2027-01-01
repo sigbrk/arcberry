@@ -4168,3 +4168,37 @@ test('native picker open failure restores normal toolbar click and falls back to
   assert.equal(sidebar.messages[0].mode,'move')
   assert.equal(f.wins.size,1)
 })
+
+for(const cross of [false,true])test('workspace move inserts an ordered batch before ordinary roots, after native pins, cross identity='+cross,async()=>{
+  const f=await fixture(),id=f.first.id,cid=f.identity.cookieStoreId
+  await f.api.tabs.create({windowId:id,cookieStoreId:cid,url:'https://second.example/',active:false})
+  const w=f.addWindow();await f.settle()
+  await f.cmd(w.id,'initialize',{name:'Target',...(cross?{newIdentity:'Destination'}:{})})
+  const target=await f.state(w.id),existing=target.tabs[0]
+  const pin=await f.api.tabs.create({windowId:w.id,index:0,cookieStoreId:target.workspace.containerId,pinned:true,active:false,url:'https://pinned.example/'})
+  await f.settle()
+  const source=(await f.state(id)).tabs
+  await f.cmd(id,'transfer',{workspaceId:target.workspace.id,tabIds:source.map(t=>t.id).reverse()});await f.settle()
+  const moved=await f.state(w.id),expected=[pin.url,...source.map(t=>t.url),existing.url]
+  assert.deepEqual((await f.api.tabs.query({windowId:w.id})).map(t=>t.url),expected)
+  assert.deepEqual(projectSidebarRows(moved.tabs,moved.root).tabRows.map(r=>r.tab.url),expected)
+})
+
+test('native move picker asks the source sidebar for saved selections even without a published navigation order',async()=>{
+  const f=await fixture(),id=f.first.id,a=(await f.state(id)).tabs[0]
+  await f.cmd(id,'saveActiveTab')
+  const source=await f.state(id),saved=source.root.children[0]
+  const closed=f.seedLegacyBookmark({parentId:source.root.id,title:'Closed',url:'https://closed.example/'})
+  const ui=installToolbarPicker(f)
+  f.api.runtime.sendMessage=async m=>{
+    if(m.workspacePickerSelection&&m.windowId===id&&m.allowSelection)return {workspaceId:source.workspace.id,arg:{tabIds:[],bookmarkIds:[saved.id,closed.id]},selectionKey:'batch'}
+  }
+  f.api.commands.onCommand.emit('workspace_move_to_workspace',await f.api.tabs.get(a.id));await f.settle()
+  ui.ports[0].submit('');await f.settle()
+  const dest=await f.state([...f.wins.keys()].find(w=>w!==id))
+  assert.deepEqual(dest.root.children.map(b=>b.id),[saved.id,closed.id])
+  assert.deepEqual((await f.state(id)).root.children,[])
+  assert.equal(dest.tabs.find(t=>t.id===a.id).bookmarkId,saved.id)
+  assert.ok(!dest.tabs.some(t=>t.url===closed.url))
+  ui.ports[0].close()
+})

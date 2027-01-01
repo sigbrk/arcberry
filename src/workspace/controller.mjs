@@ -2219,18 +2219,24 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
         sourceBlank = (await createTab({windowId:id,cookieStoreId:ws.containerId,active:true})).id
         undo.push(() => api.tabs.remove(sourceBlank))
       }
-      // Recreate cross-container tabs before any original is destroyed.
-      for (const t of selected.filter(t=>t.cookieStoreId !== cid)) {
-        const next = await createRestoredTab(reopenOptions(t,destId,cid), t, t.discarded && !t.protected)
-        map.set(t.id,next.id); replacements.push(t.id); undo.push(()=>api.tabs.remove(next.id))
-      }
-      for (const t of selected.filter(t=>t.cookieStoreId === cid)) {
-        const native = await api.tabs.get(t.id)
-        const destIndex = t.pinned ? (await api.tabs.query({windowId:destId})).filter(x=>x.pinned).length : -1
-        await api.tabs.move(t.id,{windowId:destId,index:destIndex})
-        undo.push(()=>api.tabs.move(t.id,{windowId:id,index:native.index}))
-        if ((await api.tabs.get(t.id)).windowId !== destId) throw Error('Firefox did not move the tab.')
-        map.set(t.id,t.id)
+      // Insert manual transfers in source order at the native pin boundary.
+      // Use the same cursor for moved and recreated tabs in mixed containers.
+      // Originals stay available for rollback until all writes are verified.
+      let cursor=!reverse&&!autoRoute&&selected.length?await firstOrdinaryIndex(destId):null
+      for (const t of selected) {
+        const index=cursor!==null?cursor++:t.pinned?await firstOrdinaryIndex(destId):undefined
+        if(t.cookieStoreId!==cid){
+          const options=reopenOptions(t,destId,cid)
+          if(index!==undefined)options.index=index
+          const next=await createRestoredTab(options,t,t.discarded&&!t.protected)
+          map.set(t.id,next.id);replacements.push(t.id);undo.push(()=>api.tabs.remove(next.id))
+        }else{
+          const native=await api.tabs.get(t.id)
+          await api.tabs.move(t.id,{windowId:destId,index:index??-1})
+          undo.push(()=>api.tabs.move(t.id,{windowId:id,index:native.index}))
+          if((await api.tabs.get(t.id)).windowId!==destId)throw Error('Firefox did not move the tab.')
+          map.set(t.id,t.id)
+        }
       }
       // For a folder promoted into a new workspace, use that folder itself as
       // the workspace root. Existing destinations receive it as a nested folder.
@@ -3200,9 +3206,10 @@ export function createWorkspaceController(api, { uuid = () => crypto.randomUUID(
     const existing=toolbarPickers.get(id)
     if(existing){if(!existing.closing)postPicker(existing,{focus:true});return}
     // Capture explicit logical selections before Firefox moves native focus.
-    const allowSelection=displayedNavigation.get(id)?.workspaceId===ws.id
-    const askSelection=activeTabId=>mode==='move'&&allowSelection?api.runtime.sendMessage({
-      workspacePickerSelection:true,windowId:id,workspaceId:ws.id,activeTabId,allowSelection
+    // Selection belongs to the sidebar even while its navigation port is
+    // reconnecting. The window-scoped listener checks focus and ownership.
+    const askSelection=activeTabId=>mode==='move'?api.runtime.sendMessage({
+      workspacePickerSelection:true,windowId:id,workspaceId:ws.id,activeTabId,allowSelection:true
     }).catch(()=>undefined):null
     const selection=Number.isInteger(tabId)?askSelection(tabId):null
     const session={id,mode,workspaceId:ws.id,url:toolbarPickerUrl+'#'+(++toolbarPickerSequence),port:null,closing:false,busy:false}

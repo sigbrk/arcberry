@@ -298,6 +298,9 @@ function init() {
   }
   function selectTab(e, tab, activate) { selectItem(e,tabKey(tab.id),activate) }
   function selectForContext(key) {
+    // A saved row can attach or detach between rendering and right-click.
+    // Compare its current logical key with the already reconciled selection.
+    key=selectionRowKeyResolver(state.tabs,renderedBookmarks)(key)
     bookmarkSelectionOwner=null
     if (!selected.has(key)) { selected = new Set([key]); anchor = key; followActiveAnchor=false;branchSelection=false;branchShortcutRoot=null; updateSelection() }
   }

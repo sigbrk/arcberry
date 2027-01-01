@@ -1433,8 +1433,16 @@ with sync_playwright() as p:
     p.wait_for_function("harness.stateReads>harness.readsBefore")
     assert p.locator('[data-tab-id="5"]').count()==0
     assert set(p.evaluate('harness.bookmarkShortcut()')['bookmarkIds'])=={'discarded','other'}
+    # The old bookmark row must still identify the selected live attachment.
+    p.locator('[data-bookmark-id="other"]').dispatch_event('contextmenu',{'clientX':30,'clientY':60})
     p.evaluate("document.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,isPrimary:true,pointerId:99}))")
+    p.get_by_role('menuitem',name='Move to workspace…').click()
     p.locator('[data-tab-id="5"].ws-selected').wait_for()
+    assert p.locator('.ws-selection-count').inner_text()=='2 selected'
+    p.get_by_role('combobox',name='Search workspaces').press('Enter')
+    p.wait_for_function("harness.calls.some(m=>m.workspaceAction==='transfer')")
+    moved=p.evaluate("harness.calls.find(m=>m.workspaceAction==='transfer').arg")
+    assert set(moved['bookmarkIds'])=={'discarded','other'} and moved['tabIds']==[]
     p.close()
     print('PASS: Cmd+D ranges with loaded, discarded and unopened pages, focus loss, and held-pointer attachment changes')
 
